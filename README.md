@@ -1,0 +1,19 @@
+# Underpants Game
+
+![1. Collect underpants, 2. Your agent, 3. Profit!](assets/gnome-comic-strip.jpg)
+
+A turn-based game where clans of gnomes compete to haul underpants home. Teams instruct AI agents to implement clans in TypeScript on Deno.
+
+> Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.
+
+## Overview
+
+- **4 clans per game** on a 48 × 48 symmetrical grid
+- **300 turns per game**, 20 ms per clan per turn
+- **Central brain:** each turn your clan receives visible game state (gnomes, stash, walls, underpants, enemy gnomes, burrows) and returns movement orders and whether to recruit
+- **Winning:** the clan with the most pairs of underpants in its stash after 300 turns wins
+
+## Docs
+
+- [DESIGN.md](DESIGN.md) — full game rules, round structure, and architecture notes
+- [CLAUDE.md](CLAUDE.md) — project conventions and worktree workflow
