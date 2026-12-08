@@ -1,0 +1,16 @@
+{
+  "imports": {
+    "@std/assert": "jsr:@std/assert@1"
+  },
+  "tasks": {
+    "play": "deno run --allow-run --allow-read --allow-write play.ts",
+    "test": "deno test --allow-run --allow-read",
+    "check": "deno check play.ts clans/*.ts engine/*.ts && deno lint && deno fmt --check"
+  },
+  "fmt": {
+    "lineWidth": 100,
+    "exclude": [
+      "*.md"
+    ]
+  }
+}
