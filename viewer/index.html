@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Underpants Game replay</title>
+    <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      background: #20241f;
+      color: #eee;
+      font: 15px/1.3 system-ui, sans-serif;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    header,
+    footer {
+      display: flex;
+      align-items: center;
+      gap: 1.2em;
+      padding: 0.5em 1em;
+      flex-wrap: wrap;
+    }
+    header {
+      justify-content: center;
+      font-size: 18px;
+    }
+    .clan {
+      display: flex;
+      align-items: center;
+      gap: 0.4em;
+    }
+    .swatch {
+      width: 0.9em;
+      height: 0.9em;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .stash {
+      font-weight: bold;
+      font-variant-numeric: tabular-nums;
+      min-width: 2.5em;
+    }
+    #turn {
+      font-variant-numeric: tabular-nums;
+      min-width: 8em;
+      text-align: center;
+    }
+    main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    footer {
+      justify-content: center;
+    }
+    #scrub {
+      flex: 1;
+      max-width: 40em;
+    }
+    button {
+      min-width: 3em;
+      font: inherit;
+    }
+    #error {
+      color: #f88;
+    }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="clan"><span class="swatch" id="sw0"></span><span id="name0"></span>
+        <span class="stash" id="stash0"></span></span>
+      <span id="turn"></span>
+      <span class="clan"><span class="stash" id="stash1"></span><span id="name1"></span><span
+          class="swatch"
+          id="sw1"
+        ></span></span>
+    </header>
+    <main><canvas id="board"></canvas><span id="error"></span></main>
+    <footer>
+      <button id="back" title="Step back (left arrow)">&#9664;&#9664;</button>
+      <button id="play" title="Play / pause (space)">&#9654;</button>
+      <button id="fwd" title="Step forward (right arrow)">&#9654;&#9654;</button>
+      <input id="scrub" type="range" min="0" value="0">
+      <label>speed <select id="speed">
+          <option value="2">2/s</option>
+          <option value="5">5/s</option>
+          <option value="10" selected>10/s</option>
+          <option value="20">20/s</option>
+          <option value="50">50/s</option>
+        </select></label>
+    </footer>
+    <script>
+    "use strict";
+    const CLAN_COLORS = ["#f0a030", "#40a0f0"];
+    const $ = (id) => document.getElementById(id);
+    const canvas = $("board");
+    const ctx = canvas.getContext("2d");
+    let header = null; // the start event: Replay without frames
+    let frames = []; // frame events so far
+    let end = null; // the end event: { scores, winner, stats }
+    let frame = 0;
+    let playing = false;
+    let timer = null;
+    let tile = 10;
+
+    function basename(p) {
+      return p.split(/[\\/]/).pop();
+    }
+
+    // A pair of underpants centred on (cx, cy), w wide.
+    function underpants(cx, cy, w, fill) {
+      const h = w * 0.7;
+      const x = cx - w / 2;
+      const y = cy - h / 2;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + w, y);
+      ctx.lineTo(x + w, y + h);
+      ctx.lineTo(x + w * 0.62, y + h);
+      ctx.lineTo(cx, y + h * 0.45);
+      ctx.lineTo(x + w * 0.38, y + h);
+      ctx.lineTo(x, y + h);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, w * 0.08);
+      ctx.strokeStyle = "#555";
+      ctx.stroke();
+    }
+
+    function resize() {
+      if (!frames.length) return;
+      const main = document.querySelector("main");
+      tile = Math.max(
+        2,
+        Math.floor(Math.min(main.clientWidth / header.width, main.clientHeight / header.height)),
+      );
+      const dpr = window.devicePixelRatio || 1;
+      canvas.style.width = `${tile * header.width}px`;
+      canvas.style.height = `${tile * header.height}px`;
+      canvas.width = Math.round(tile * header.width * dpr);
+      canvas.height = Math.round(tile * header.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      draw();
+    }
+
+    function draw() {
+      const f = frames[frame];
+      const t = tile;
+      // Ground and walls.
+      ctx.fillStyle = "#6b8f4e";
+      ctx.fillRect(0, 0, header.width * t, header.height * t);
+      ctx.fillStyle = "#3a3a34";
+      header.walls.forEach((row, y) => {
+        for (let x = 0; x < row.length; x++) {
+          if (row[x] === "#") ctx.fillRect(x * t, y * t, t, t);
+        }
+      });
+      // Burrows: a dome in the clan's colour with a dark entrance.
+      header.burrows.forEach((b, c) => {
+        const cx = (b.x + 0.5) * t;
+        const cy = (b.y + 0.5) * t;
+        ctx.fillStyle = CLAN_COLORS[c];
+        ctx.beginPath();
+        ctx.arc(cx, cy + t * 0.3, t * 0.9, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = "#1a120a";
+        ctx.beginPath();
+        ctx.arc(cx, cy + t * 0.3, t * 0.4, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+      });
+      // Underpants piles: up to three pairs stacked, and the count when more than one.
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (const [x, y, pairs] of f.underpants) {
+        for (let i = Math.min(pairs, 3) - 1; i >= 0; i--) {
+          underpants((x + 0.5) * t, (y + 0.55 - 0.12 * i) * t, t * 0.8, "#f4f0ff");
+        }
+        if (pairs > 1 && t >= 8) {
+          ctx.font = `bold ${Math.ceil(t * 0.6)}px system-ui, sans-serif`;
+          ctx.lineWidth = Math.max(2, t * 0.15);
+          ctx.strokeStyle = "#222";
+          ctx.strokeText(String(pairs), (x + 0.9) * t, (y + 0.85) * t);
+          ctx.fillStyle = "#fff";
+          ctx.fillText(String(pairs), (x + 0.9) * t, (y + 0.85) * t);
+        }
+      }
+      // Gnomes: a body in the clan's colour with a pointed hat. A carrier
+      // holds a pair of underpants over its head and has a white outline.
+      for (const [, clan, x, y, carrying] of f.gnomes) {
+        const cx = (x + 0.5) * t;
+        const cy = (y + 0.5) * t;
+        ctx.fillStyle = CLAN_COLORS[clan];
+        ctx.beginPath();
+        ctx.arc(cx, cy + t * 0.12, t * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+        if (carrying) {
+          ctx.lineWidth = Math.max(1.5, t * 0.1);
+          ctx.strokeStyle = "#fff";
+          ctx.stroke();
+          underpants(cx, cy - t * 0.2, t * 0.6, "#ff7ab8");
+        } else {
+          ctx.fillStyle = "#c0303a";
+          ctx.beginPath();
+          ctx.moveTo(cx - t * 0.25, cy - t * 0.05);
+          ctx.lineTo(cx + t * 0.25, cy - t * 0.05);
+          ctx.lineTo(cx, cy - t * 0.5);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      // Header and controls.
+      const last = frame === frames.length - 1;
+      let status = `turn ${f.turn} / ${header.config.turns}`;
+      if (last && end) {
+        status += end.winner === null ? ", tie" : `, ${basename(header.clans[end.winner])} wins`;
+      }
+      $("turn").textContent = status;
+      $("stash0").textContent = f.stashes[0];
+      $("stash1").textContent = f.stashes[1];
+      $("scrub").max = String(frames.length - 1);
+      $("scrub").value = String(frame);
+    }
+
+    function show(n) {
+      if (!frames.length) return;
+      frame = Math.max(0, Math.min(frames.length - 1, n));
+      draw();
+    }
+
+    // Playing shows each frame as it arrives; after a pause or scrub it plays
+    // the frames already here at the chosen speed until it catches up.
+    function setPlaying(on) {
+      playing = on;
+      $("play").innerHTML = on ? "&#10074;&#10074;" : "&#9654;";
+      clearTimeout(timer);
+      if (on) tick();
+    }
+
+    function tick() {
+      if (!playing || frame >= frames.length - 1) {
+        if (end && frame >= frames.length - 1) setPlaying(false);
+        return;
+      }
+      show(frame + 1);
+      timer = setTimeout(tick, 1000 / Number($("speed").value));
+    }
+
+    $("play").onclick = () => {
+      if (!playing && end && frame >= frames.length - 1) show(0);
+      setPlaying(!playing);
+    };
+    $("back").onclick = () => {
+      setPlaying(false);
+      show(frame - 1);
+    };
+    $("fwd").onclick = () => {
+      setPlaying(false);
+      show(frame + 1);
+    };
+    $("scrub").oninput = (e) => {
+      setPlaying(false);
+      show(Number(e.target.value));
+    };
+    $("speed").onchange = () => $("speed").blur();
+    window.addEventListener("resize", resize);
+    window.addEventListener("keydown", (e) => {
+      if (!header || e.target.tagName === "SELECT") return;
+      if (e.key === " ") $("play").click();
+      else if (e.key === "ArrowLeft") $("back").click();
+      else if (e.key === "ArrowRight") $("fwd").click();
+      else return;
+      // Keep a focused button or slider from also acting on the key.
+      e.preventDefault();
+      document.activeElement?.blur();
+    });
+
+    // The game arrives as Server-Sent Events: start, frame..., end.
+    const source = new EventSource("events");
+    source.addEventListener("start", (e) => {
+      header = JSON.parse(e.data);
+      frames = [];
+      frame = 0;
+      end = null;
+      header.clans.forEach((p, c) => {
+        $(`name${c}`).textContent = basename(p);
+        $(`sw${c}`).style.background = CLAN_COLORS[c];
+      });
+      document.title = `${header.clans.map(basename).join(" vs ")} (seed ${header.seed})`;
+      $("error").textContent = "";
+      setPlaying(true);
+    });
+    source.addEventListener("frame", (e) => {
+      frames.push(JSON.parse(e.data));
+      if (frames.length === 1) resize();
+      else if (playing && frame === frames.length - 2) show(frame + 1);
+      else $("scrub").max = String(frames.length - 1);
+    });
+    source.addEventListener("end", (e) => {
+      end = JSON.parse(e.data);
+      // Stop here, or EventSource reconnects and the game starts over.
+      source.close();
+      if (frame === frames.length - 1) setPlaying(false);
+      if (frames.length) draw();
+    });
+    source.onerror = () => {
+      if (!end) $("error").textContent = "connection lost, retrying";
+    };
+    </script>
+  </body>
+</html>

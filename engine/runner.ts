@@ -135,7 +135,28 @@ class ClanProcess {
   }
 }
 
-function snapshot(game: Game): Replay["frames"][number] {
+/** A replay without its frames: the map and who plays. */
+export type ReplayHeader = Omit<Replay, "frames">;
+export type Frame = Replay["frames"][number];
+
+export function replayHeader(game: Game, clanPaths: string[]): ReplayHeader {
+  return {
+    seed: game.config.seed,
+    config: game.config,
+    clans: clanPaths,
+    width: game.map.width,
+    height: game.map.height,
+    walls: Array.from({ length: game.map.height }, (_, y) =>
+      Array.from(
+        { length: game.map.width },
+        (_, x) => (game.map.walls[y * game.map.width + x] ? "#" : "."),
+      ).join("")),
+    burrows: game.map.burrows,
+  };
+}
+
+/** The state of the game now, as a replay frame. */
+export function snapshot(game: Game): Frame {
   const underpants: [number, number, number][] = [];
   game.underpants.forEach((n, i) => {
     if (n) underpants.push([i % game.map.width, Math.floor(i / game.map.width), n]);
@@ -158,20 +179,7 @@ export async function runGame(
   if (clanPaths.length !== game.clans) {
     throw new Error(`the map has ${game.clans} seats, got ${clanPaths.length} clans`);
   }
-  const replay: Replay = {
-    seed: game.config.seed,
-    config: game.config,
-    clans: clanPaths,
-    width: game.map.width,
-    height: game.map.height,
-    walls: Array.from({ length: game.map.height }, (_, y) =>
-      Array.from(
-        { length: game.map.width },
-        (_, x) => (game.map.walls[y * game.map.width + x] ? "#" : "."),
-      ).join("")),
-    burrows: game.map.burrows,
-    frames: [snapshot(game)],
-  };
+  const replay: Replay = { ...replayHeader(game, clanPaths), frames: [snapshot(game)] };
 
   const procs = clanPaths.map((p, c) =>
     new ClanProcess(p, (game.config.seed * 7919 + c + 1) >>> 0)

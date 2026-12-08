@@ -9,18 +9,21 @@
 //   --replay FILE   write the replay as JSON
 //   --watch MS      draw the board every turn, pausing MS between turns
 //   --show          draw the board at the end
+//   --view          stream the game live to a browser viewer on localhost
+//   --pace MS       with --view, time between frames sent to a viewer (default 100)
 
 import { type Game, render } from "./engine/game.ts";
-import { runGame } from "./engine/runner.ts";
+import { replayHeader, runGame, snapshot } from "./engine/runner.ts";
+import { GameFeed, serveGame } from "./engine/stream.ts";
 
 const usage = "usage: deno task play [--seed N] [--turns N] [--timeout MS] " +
-  "[--replay FILE] [--watch MS] [--show] <clan-a.ts> <clan-b.ts>";
+  "[--replay FILE] [--watch MS] [--show] [--view] [--pace MS] <clan-a.ts> <clan-b.ts>";
 
 const flags: Record<string, string | true> = {};
 const clans: string[] = [];
 for (let i = 0; i < Deno.args.length; i++) {
   const arg = Deno.args[i];
-  if (arg === "--show" || arg === "--help") flags[arg.slice(2)] = true;
+  if (arg === "--show" || arg === "--view" || arg === "--help") flags[arg.slice(2)] = true;
   else if (arg.startsWith("--")) flags[arg.slice(2)] = Deno.args[++i] ?? "";
   else clans.push(arg);
 }
@@ -43,8 +46,11 @@ const seed = num("seed") ?? Math.floor(Math.random() * 2 ** 31);
 const turns = num("turns");
 const timeoutMs = num("timeout");
 const watch = num("watch");
+const pace = num("pace");
 const paths = clans.map((c) => Deno.realPathSync(c));
 let final: Game | undefined;
+// With --view, the game is streamed as it is played.
+let feed: GameFeed | undefined;
 
 const result = await runGame(
   paths,
@@ -53,6 +59,16 @@ const result = await runGame(
     ...(timeoutMs !== undefined && { timeoutMs }),
     onTurn: async (game) => {
       final = game;
+      if (flags.view) {
+        if (!feed) {
+          feed = new GameFeed();
+          const url = await serveGame(replayHeader(game, paths), feed, {
+            ...(pace !== undefined && { paceMs: pace }),
+          });
+          console.log(`viewer: ${url}  (Ctrl-C to stop)`);
+        }
+        feed.push(snapshot(game));
+      }
       if (watch === undefined) return;
       const header = `turn ${game.turn}/${game.config.turns}   ` +
         game.stashes.map((s, c) => `${"ab"[c]}: ${s}`).join("   ");
@@ -84,3 +100,5 @@ if (typeof flags.replay === "string" && flags.replay) {
   await Deno.writeTextFile(flags.replay, JSON.stringify(result.replay));
   console.log(`replay written to ${flags.replay}`);
 }
+
+feed?.finish({ scores: result.scores, winner: result.winner, stats: result.stats });
