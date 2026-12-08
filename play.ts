@@ -7,7 +7,7 @@
 //   --turns N       game length (default 300)
 //   --timeout MS    time per turn per clan (default 20)
 //   --replay FILE   write the replay as JSON
-//   --watch MS      draw the board every turn, pausing MS between turns
+//   --watch MS      draw the board in colour every turn, pausing MS between turns
 //   --show          draw the board at the end
 //   --view          stream the game live to a browser viewer on localhost
 //   --pace MS       with --view, time between frames sent to a viewer (default 100)
@@ -15,6 +15,7 @@
 import { type Game, render } from "./engine/game.ts";
 import { replayHeader, runGame, snapshot } from "./engine/runner.ts";
 import { GameFeed, serveGame } from "./engine/stream.ts";
+import { renderFrame } from "./engine/terminal.ts";
 
 const usage = "usage: deno task play [--seed N] [--turns N] [--timeout MS] " +
   "[--replay FILE] [--watch MS] [--show] [--view] [--pace MS] <clan-a.ts> <clan-b.ts>";
@@ -51,6 +52,9 @@ const paths = clans.map((c) => Deno.realPathSync(c));
 let final: Game | undefined;
 // With --view, the game is streamed as it is played.
 let feed: GameFeed | undefined;
+// With --watch, the colour renderer needs the same header object every frame.
+let watchHeader: ReturnType<typeof replayHeader> | undefined;
+const watchHistory: number[][] = [];
 
 const result = await runGame(
   paths,
@@ -70,9 +74,10 @@ const result = await runGame(
         feed.push(snapshot(game));
       }
       if (watch === undefined) return;
-      const header = `turn ${game.turn}/${game.config.turns}   ` +
-        game.stashes.map((s, c) => `${"ab"[c]}: ${s}`).join("   ");
-      console.log(`\x1b[H\x1b[2J${header}\n${render(game)}`);
+      watchHeader ??= replayHeader(game, paths);
+      watchHistory.push([...game.stashes]);
+      const frame = renderFrame(watchHeader, snapshot(game), { history: watchHistory });
+      console.log(`\x1b[H${frame}\x1b[J`);
       await new Promise((r) => setTimeout(r, watch));
     },
   },

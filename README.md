@@ -5,10 +5,11 @@ A simple engine for the game in `DESIGN.md`, for two clans. Needs Deno (`mise in
 ```sh
 deno task play clans/starter.ts clans/random.ts            # one game, random seed
 deno task play --seed 7 --show clans/starter.ts clans/starter.ts
-deno task play --seed 7 --watch 50 clans/starter.ts clans/random.ts
+deno task play --seed 7 --watch 50 clans/starter.ts clans/random.ts   # colour, in the terminal
 deno task play --seed 7 --replay replay.json a.ts b.ts
 deno task play --seed 7 --view clans/starter.ts clans/random.ts   # stream live to a browser
 deno task view --pace 50 replay.json                      # stream a saved replay
+deno task watch http://127.0.0.1:8000/                    # watch a stream in the terminal
 deno task test
 deno task check                                           # types, lint, format
 ```
@@ -25,12 +26,15 @@ deno task check                                           # types, lint, format
 | `clans/` | Reference clans: `starter` (gathers) and `random` |
 | `engine/stream.ts` | Streams a game over Server-Sent Events on 127.0.0.1 (port 8000, or the next free) |
 | `viewer/index.html` | Browser viewer: a thin `EventSource` client of `/events` |
+| `engine/terminal.ts` | Colour terminal renderer of one frame (half blocks, 48×48 fits 80×30) |
+| `watch.ts` | Terminal viewer: a thin client of `/events` using `engine/terminal.ts` |
 | `play.ts` | Command line for one local game |
 | `view.ts` | Command line to stream a saved replay |
 
 ## Viewing a game
 
-`--view` and `deno task view` print a URL; open it in a browser. `GET /` is the viewer and
+`--view` and `deno task view` print a URL; open it in a browser, or pass it to `deno task watch`
+for the terminal. `GET /` is the viewer and
 `GET /events` the game as Server-Sent Events, one JSON object per `data:` line:
 
 - `event: start`, the replay header: `Replay` from `engine/runner.ts` without `frames`

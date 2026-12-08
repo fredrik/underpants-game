@@ -3,10 +3,11 @@
     "@std/assert": "jsr:@std/assert@1"
   },
   "tasks": {
-    "play": "deno run --allow-run --allow-read --allow-write --allow-net=127.0.0.1 play.ts",
+    "play": "deno run --allow-run --allow-read --allow-write --allow-net=127.0.0.1 --allow-env=COLORTERM,NO_COLOR play.ts",
     "view": "deno run --allow-read --allow-net=127.0.0.1 view.ts",
+    "watch": "deno run --allow-net=127.0.0.1 --allow-env=COLORTERM,NO_COLOR watch.ts",
     "test": "deno test --allow-run --allow-read",
-    "check": "deno check play.ts view.ts clans/*.ts engine/*.ts && deno lint && deno fmt --check"
+    "check": "deno check play.ts view.ts watch.ts clans/*.ts engine/*.ts && deno lint && deno fmt --check"
   },
   "fmt": {
     "lineWidth": 100,
