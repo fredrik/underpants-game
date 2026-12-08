@@ -12,27 +12,42 @@ This is a working design. Numbers are starting values to be tuned once the engin
 
 - A square grid with a wall around the edge. Tiles are open or wall.
 - Four clans per game. Maps have four-fold rotational symmetry, so every seat is equal.
-- Each clan has one burrow tile. Nobody can stand on a burrow except a gnome that has just been recruited there.
-- At most one gnome per tile.
+- Each clan has one burrow tile. Nobody can move onto a burrow, their own included. A recruit appears on its burrow and may stay there, but nobody can be recruited while it does, and once it steps off it cannot return.
+- Burrows are far apart: no tile is next to two of them.
+- At most one gnome per tile. A tile can hold any number of pairs of underpants.
+- "Next to" always means the 8 surrounding tiles.
 - Maps are generated fresh for each round.
 
 ### A turn
 
 The clan is a central brain: it gets one call per turn and returns orders for all its gnomes.
 
-1. **Orders:** each clan sees its gnomes, its stash, and everything within 6 tiles of any of its gnomes: walls, underpants, enemy gnomes and burrows. It answers with one move per gnome (north, east, south, west or stay) and whether to recruit a new gnome.
-2. **Move:** all gnomes move at once. If two gnomes want the same tile, or want to swap places, neither moves.
-3. **Fight:** a gnome is knocked out of the game if the enemy fighters in the 8 tiles around it outnumber the friendly fighters there, counting itself. A gnome carrying underpants is not a fighter. Ties knock out nobody.
+1. **Orders:** each clan sees its gnomes, its stash, and everything in the 13 × 13 square around each of its gnomes, which is 6 tiles in every direction, diagonals included. That covers walls, underpants and how many pairs, enemy gnomes and whether they carry, and burrows. Walls do not block sight. The clan answers with one move per gnome (north, east, south, west or stay) and whether to recruit a new gnome. A missing or invalid order means stay.
+2. **Move:** all gnomes move at once, and the rule is the same for friends and enemies.
+   - A move into a wall or a burrow fails.
+   - If several gnomes want the same tile, or two want to swap places, none of them moves.
+   - A gnome may step onto a tile that another gnome is leaving, but only if that gnome does leave. A gnome whose move fails stays put and blocks whoever was following it.
+   - A ring of gnomes, each stepping onto the next one's tile, does move.
+3. **Fight:** all fights are settled at once, from where the gnomes stand after the move. A gnome is knocked out of the game if the enemy fighters next to it outnumber the friendly fighters next to it, counting itself. Enemies are the gnomes of all other clans, counted together. A gnome carrying underpants is not a fighter. Ties knock out nobody.
 4. **Drop:** a knocked-out gnome's underpants stay on its tile.
-5. **Carry:** an empty-handed gnome on a tile with underpants picks up one pair. A carrying gnome next to its own burrow adds its pair to the stash. An empty-handed gnome next to an enemy burrow steals one pair from that burrow's stash.
-6. **Recruit:** if ordered and the burrow tile is free, the clan pays 3 pairs and a new gnome appears on the burrow.
+5. **Carry:** three things happen, in this order.
+   - **Pick up:** an empty-handed gnome on a tile with underpants picks up one pair.
+   - **Deliver:** a carrying gnome next to its own burrow adds its pair to the stash. That includes a pair picked up this turn.
+   - **Steal:** an empty-handed gnome next to an enemy burrow takes one pair from that stash and now carries it. The pair scores only when it is delivered home. Pairs are handed out in rounds, one per round to each clan that still has a raider waiting. A round the stash cannot cover is not played, and those pairs stay. Within a clan, the gnome with the lowest id is served first.
+6. **Recruit:** if ordered, and the burrow tile is free, and the stash holds at least 3 pairs after the Carry step, the clan pays 3 pairs and a new gnome appears on the burrow. Otherwise nothing happens. At most one gnome is recruited per turn.
 7. **Laundry:** new underpants appear in baskets of several pairs, at the same spot in all four quarters of the map.
 
 Every clan's stash is public throughout the game.
 
+### What a clan knows
+
+- **From the first turn:** the map size, the number of turns, its own burrow's position, and the rules, including the symmetry. So it can work out where the other three burrows are, and every wall it sees tells it about three more.
+- **Each turn:** the turn number, every clan's stash, and what its gnomes see (step 1). Each gnome has an id that stays the same through the game.
+- **Memory:** nothing is remembered for the clan. What it saw on earlier turns is its own job to keep.
+
 ### Winning
 
-A game lasts 300 turns. The score is the number of pairs in the stash at the end. Gnomes are worth nothing, so every recruit is an investment that has to pay back, and a raid moves score directly from one clan to another. No clan is ever eliminated.
+A game lasts 300 turns. The score is the number of pairs in the stash at the end. Pairs still being carried count for nothing. Gnomes are worth nothing, so every recruit is an investment that has to pay back. A raid that gets home moves score from one clan to another. No clan is ever eliminated.
 
 ### Starting values
 
@@ -79,7 +94,7 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 
 - **Language:** TypeScript on Deno, one language for everyone. A clan is a module that exports one function from game state to orders. It may keep its own memory between turns within a game.
 - **Isolation:** each clan runs in its own process with no file or network access, and gets a fresh process for each game.
-- **Local play:** the engine ships to the teams with reference clans and takes a seed, so any game can be replayed exactly.
+- **Local play:** the engine ships to the teams with reference clans. A seed fixes the map and the laundry, and the replay file records every clan's orders, so any game that has been played plays back exactly. Running a seed again gives the same game only if every clan is deterministic and none times out.
 - **Starter kit:** the engine, reference clans, a starter clan, and an instruction file that tells the team's agent the rules and how to play, submit and read results. The starter clan gathers underpants and does nothing else well, so every team finds early wins.
 - **Submitting:** a clan is a single file. One command uploads it with the team's token, and the server uses each team's latest upload when the round starts. No git access to set up.
 - **Feedback:** each round publishes JSON per clan: points, stash over time, gnomes lost by cause, recruits, raids, timeouts and crashes. Every game also has a replay file.
