@@ -1,9 +1,10 @@
 // Streams a game to browser viewers over Server-Sent Events.
 //
-//   GET /           the page (viewer/browser/index.html)
-//   GET /viewer.js  the page's script (viewer/browser/viewer.js)
-//   GET /sight.js   what a clan sees, which the script imports (viewer/browser/sight.js)
-//   GET /events     the game:
+//   GET /                    the page (viewer/browser/index.html)
+//   GET /viewer.js           the page's script (viewer/browser/viewer.js)
+//   GET /sight.js            what a clan sees, which the script imports (viewer/browser/sight.js)
+//   GET /sprites/<name>.png  the pixel-art sprite sheets (viewer/browser/sprites/)
+//   GET /events              the game:
 //     event: start  data: GameStart
 //     event: frame  data: Frame, frame 0 first, then one per turn
 //     event: end    data: { frames: number }
@@ -153,6 +154,22 @@ const PAGE_FILES: Record<string, { file: URL; type: string }> = {
   "/sight.js": {
     file: new URL("./browser/sight.js", import.meta.url),
     type: "text/javascript; charset=utf-8",
+  },
+  "/sprites/gnomes.png": {
+    file: new URL("./browser/sprites/gnomes.png", import.meta.url),
+    type: "image/png",
+  },
+  "/sprites/underpants.png": {
+    file: new URL("./browser/sprites/underpants.png", import.meta.url),
+    type: "image/png",
+  },
+  "/sprites/burrows.png": {
+    file: new URL("./browser/sprites/burrows.png", import.meta.url),
+    type: "image/png",
+  },
+  "/sprites/tiles.png": {
+    file: new URL("./browser/sprites/tiles.png", import.meta.url),
+    type: "image/png",
   },
 };
 
