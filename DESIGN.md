@@ -15,10 +15,10 @@ This is a working design. Numbers are starting values to be tuned once the engin
 - Each clan has one burrow tile. Nobody can move onto a burrow, their own included. When a gnome is recruited or wakes up, it appears on a free tile next to its burrow; if all 8 are occupied, it waits.
 - Burrows are far apart: no tile is next to two of them. The 8 tiles next to a burrow are always open.
 - The three starting gnomes stand next to their burrow, at spots that match under the map's rotation.
-- Every passage is at least two tiles wide, so a single gnome cannot seal one.
+- Every open tile is reachable from every other open tile, with multiple routes between areas, and every passage is at least two tiles wide.
 - At most one gnome per tile. A tile can hold any number of pairs of underpants.
 - "Next to" always means the 8 surrounding tiles.
-- Maps are generated fresh for each round.
+- Fresh maps are generated for each round—a different map for each game in the round.
 
 ### A turn
 
@@ -58,7 +58,7 @@ We are deliberate about which mechanics we spell out to contestants and which st
 
 - **Burrow spawn tile:** contestants are told that waking and recruited gnomes appear on an open tile next to their burrow, avoiding enemies when possible. Internally, the server picks the free tile among the 8 around the burrow with the fewest adjacent enemy fighters, breaking ties in a fixed clockwise order rotated with the map's four-fold symmetry.
 - **Laundry spawning:** contestants are told that baskets appear symmetrically across the four quarters and favor contested areas. Exact center/border weights, basket sizes and spawn cadence stay server details.
-- **Map generation:** contestants know the symmetry and minimum passage width; the layout algorithm stays a server detail.
+- **Map generation:** contestants know the symmetry, full connectivity and minimum passage width; the layout algorithm stays a server detail.
 
 ### Winning
 
@@ -78,18 +78,18 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 | Burrow healing | 1 HP / turn |
 | Sleep after a knockout | 20 turns |
 | Vision | 6 tiles |
-| Time per turn | 20 ms per clan |
+| Time budget | 500 ms on turn 1, then 50 ms/turn (3 s total bank) |
 
 ## Rounds
 
-- A round is a batch of games, not one game. Each team plays three games per round, in different seatings on different maps. Reference clans fill empty seats.
-- Games in a batch run in parallel. A game takes 6 seconds at worst (300 turns × 20 ms), since the four clans think at the same time.
+- A round is a batch of games, not one game. Each team plays four games per round, in different seatings on different maps. Because 4 × N is always divisible by 4, no reference clans are needed once at least four teams are entered (reference clans only fill seats below four teams).
+- Games in a batch run in parallel. A game takes about 3.5 seconds at worst (500 ms turn-1 warmup plus a 3-second game time bank), since the four clans think at the same time.
 - Each game gives 3, 2, 1 and 0 points by rank, with ties sharing. The ladder shows each team's points over the last 5 rounds, so an improved clan climbs within minutes.
-- A clan that crashes or runs out of time leaves its gnomes standing still that turn. It is reported, not disqualified.
+- A clan that crashes or exceeds the per-turn time cap leaves its gnomes standing still that turn; its process is killed and restarted fresh for the next turn (losing its in-memory state), so an infinite loop cannot stall a game. A clan that exhausts its total time bank stands still for the rest of the game. Timeouts and crashes are reported, not penalized with disqualification.
 
 ## The day
 
-- Up to 20 people in 5 to 10 teams of 2 to 4. That is 4 to 8 games per round.
+- Up to 20 people in 5 to 10 teams of 2 to 4. That is 5 to 10 games per round.
 - The hack is 60 to 90 minutes, so a team gets perhaps 10 to 15 improvements in. Nothing can be spent on setup.
 - Every team starts with the same starter clan already entered, so the ladder is live from the first round.
 - Rounds are practice and feed the live ladder. The final decides the ranking.
@@ -111,22 +111,22 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 ## For the teams
 
 - **Language:** TypeScript on Deno, one language for everyone. A clan is a module that exports one function from game state to orders. It may keep its own memory between turns within a game.
-- **Isolation:** each clan runs in its own process with no file or network access, and gets a fresh process for each game.
+- **Isolation:** each clan runs in its own process with no file or network access, a V8 memory cap (e.g. 128 MB) and no web workers, and gets a fresh process for each game.
 - **Local play:** the engine ships to the teams with reference clans. A seed fixes the map and the laundry, and the replay file records every clan's orders, so any game that has been played plays back exactly. Running a seed again gives the same game only if every clan is deterministic and none times out.
 - **Starter kit:** the engine, reference clans, a starter clan, and an instruction file that tells the team's agent the rules and how to play, submit and read results. The starter clan gathers underpants and does nothing else well, so every team finds early wins.
 - **Submitting:** a clan is a single file. One command uploads it with the team's token, and the server uses each team's latest upload when the round starts. No git access to set up.
-- **Feedback:** each round publishes JSON per clan: points, stash over time, knockouts given and taken, recruits, timeouts and crashes. Every game also has a replay file.
+- **Feedback:** each round publishes JSON per clan: points, stash over time, economy breakdown (pairs picked up, delivered, dropped on knockout), movement efficiency (failed moves split by self-collision vs. enemy block, and idle gnome-turns), knockouts given and taken, recruits, turn timing (`p50`, `p95` and `max` ms), and timeouts and crashes. Every game also has a replay file.
 - **Visibility:** replays are public to all teams. Source is not.
 - **Agent spend:** not capped. There is no practical way to limit it.
 - **Viewer:** a web page with the ladder and a replay of one game per round, for the big screen.
 
 ## Why TypeScript on Deno
 
-The server runs agent-written code from up to 10 teams, in fresh processes, under a 20 ms budget.
+The server runs agent-written code from up to 10 teams, in fresh processes, under a tight per-turn budget.
 
 - **Sandboxed by default:** a Deno process has no file, network, environment or subprocess access unless it is granted. Node or Python would need containers for the same isolation.
 - **No build step:** a single TypeScript file runs as is, with no package file and no install. That fits a clan being one uploaded file.
-- **Speed within the budget:** in 20 ms, JavaScript on V8 does far more pathfinding than CPython. With Python, teams would spend the hour fighting timeouts instead of improving strategy.
+- **Speed within the budget:** within a few milliseconds per turn, JavaScript on V8 does far more pathfinding than CPython. With Python, teams would spend the hour fighting timeouts instead of improving strategy.
 - **One language end to end:** the engine, the local simulator and the browser replay viewer share code and types.
 - **Types as the spec:** the state and orders types are the interface the agent reads, and a type check catches mistakes before upload.
 - **Easy install:** Deno is a single binary, which keeps team setup short.
@@ -138,7 +138,7 @@ Clans talk to the engine as JSON over stdin and stdout, so the engine does not d
 ## Server
 
 - An Azure VM with 16 virtual CPUs, started for the dry run and for the day. The laptop is for development and is the fallback.
-- A game needs four cores while its clans think. How many games the VM can run side by side without the 20 ms budget becoming unfair is measured at the dry run. Even two at a time finishes a full round of 8 games in about 24 seconds.
+- A game needs four cores while its clans think. How many games the VM can run side by side without the time budget becoming unfair is measured at the dry run. Even two at a time finishes a full round of 10 games in under 20 seconds.
 - The server serves the ladder, the replays and the upload endpoint over one public address.
 
 ## Background
