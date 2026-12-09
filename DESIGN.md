@@ -32,7 +32,7 @@ The clan is a central brain: it gets one call per turn and returns orders for al
    - Every move that is left then happens. So a gnome may step onto a tile that another gnome leaves, and four or more gnomes may rotate in a ring.
 3. **Fight:** all fights are settled at once, from where the gnomes stand after the move.
    - Every gnome starts and wakes with 3 HP.
-   - A fighter is an empty-handed gnome that is moving or staying. A gnome carrying underpants (even if ordering `drop`) or ordering `pickup` is not a fighter and deals no damage this turn.
+   - A fighter is an empty-handed gnome that is moving or staying. A gnome carrying underpants (even if ordering `drop`) or ordering `pickup` is not a fighter and deals no damage this turn. An empty-handed gnome ordering `drop` counts as staying.
    - All other clans are hostile. Each gnome takes 1 damage for every enemy fighter next to it.
 4. **Knocked out:** any gnome at 0 HP or less drops its underpants on its tile, leaves the map, and sleeps in its burrow for 20 turns.
 5. **Carry:** three things happen, in this order.
@@ -97,7 +97,7 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 - Games in a batch run in parallel. A game takes about 3.5 seconds at worst (500 ms turn-1 warmup plus a 3-second game time bank), plus the time to start the clan processes, since the four clans think at the same time.
 - The clock is the server's. It runs from sending the state to receiving the reply, so it includes handling the JSON and passing it between processes. Starting a process is off the clock: the server waits for a ready signal before turn 1 and after a restart.
 - Each game gives 3, 2, 1 and 0 points by rank, with ties sharing. The ladder shows each team's points over the last 5 rounds, so an improved clan climbs within minutes.
-- A clan that crashes or exceeds the per-turn time cap leaves its gnomes standing still that turn; its process is killed and restarted fresh for the next turn (losing its in-memory state), so an infinite loop cannot stall a game. A clan that exhausts its total time bank stands still for the rest of the game. Timeouts and crashes are reported, not penalized with disqualification.
+- A clan that exceeds the per-turn time cap leaves its gnomes standing still that turn; its process is killed and restarted fresh for the next turn (losing its in-memory state), so an infinite loop cannot stall a game. A clan whose function throws also stands still that turn, but keeps its process and its memory; if the process itself dies, it is restarted fresh. A reply that is not an orders object means standing still too. A clan that exhausts its total time bank stands still for the rest of the game. Timeouts, crashes and invalid replies are reported, not penalized with disqualification.
 
 ## The day
 
@@ -123,7 +123,7 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 ## For the teams
 
 - **Language:** TypeScript on Deno, one language for everyone. A clan is a module that exports one function from game state to orders. The function may be async. It may keep its own memory between turns within a game.
-- **Isolation:** each clan runs in its own process with no file or network access, a V8 memory cap (e.g. 128 MB) and no web workers, and gets a fresh process for each game.
+- **Isolation:** each clan runs in its own process with no file or network access, a V8 memory cap (e.g. 128 MB) and no web workers, and gets a fresh process for each game. Between its turns the process is paused, so a clan cannot think off the clock.
 - **Local play:** whether the teams get the engine to play games on their own machines is undecided. A seed fixes the map and the laundry. The replay file records the seed, the map, the team names and every clan's orders, so any game that has been played plays back exactly. Running a seed again gives the same game only if every clan is deterministic and none times out.
 - **Starter kit:** only what a team needs to write its first clan: a starter clan and an instruction file that tells the team's agent the rules and how to submit and read results. The engine is not part of it. The starter clan gathers underpants and does nothing else well, so every team finds early wins.
 - **Submitting:** a clan is a single file. One command uploads it with the team's token, and the server uses each team's latest upload when the round starts. No git access to set up.

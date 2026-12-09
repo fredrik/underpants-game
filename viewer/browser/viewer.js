@@ -1,0 +1,1178 @@
+// deno-lint-ignore-file no-window no-window-prefix -- this runs in a browser, where `window` is the global.
+// @ts-check
+/// <reference no-default-lib="true" />
+/// <reference lib="dom" />
+/// <reference lib="dom.iterable" />
+/// <reference lib="esnext" />
+
+// The browser viewer. It reads the game from /events, keeps every frame, and
+// plays them back at its own pace. Plain JavaScript, so the page needs no build
+// step; the JSDoc types let `deno check viewer/browser/viewer.js` check it
+// against the engine's types.
+
+/** @typedef {import("../../engine/types.ts").Pos} Pos */
+/** @typedef {import("../../engine/types.ts").Frame} Frame */
+/** @typedef {import("../../engine/types.ts").FrameGnome} FrameGnome */
+/** @typedef {import("../../engine/types.ts").GameMap} GameMap */
+/** @typedef {import("../../engine/types.ts").Config} Config */
+/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; config: Config }} GameStart */
+
+/**
+ * Something drawn over the map for a while after a turn's event. `start` and
+ * `dur` are in ms on the page's clock; `frame` is the frame it belongs to.
+ * Hits and knockouts leave a faint mark while their frame is on screen.
+ *
+ * @typedef {{ kind: "hit"; at: Pos; from: Pos[]; damage: number }
+ *   | { kind: "knockout"; at: Pos; from: Pos; clan: number; carrying: boolean }
+ *   | { kind: "deliver"; at: Pos; to: Pos; clan: number }
+ *   | { kind: "laundry"; at: Pos; pairs: number }
+ *   | { kind: "arrive"; at: Pos; clan: number; recruit: boolean }
+ *   | { kind: "heal"; at: Pos }} EffectShape
+ * @typedef {EffectShape & { start: number; dur: number; frame: number }} Effect
+ */
+
+export {};
+
+/** By clan. Chosen to stay distinct for colour-blind viewers; the terminal viewer uses the same. */
+const CLAN_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
+const GROUND = "#2a303b";
+const GROUND_ALT = "#2d3440";
+const WALL = "#12141a";
+const WALL_EDGE = "#4b5468";
+const PANTS = "#f4f1ec";
+const PANTS_EDGE = "#3a3a44";
+const HIT = "#ff4b3e";
+const SKIN = "#f1c7a0";
+const BEARD = "#f4f4f4";
+
+/** Movement is animated only when a turn lasts at least this long on screen. */
+const ANIMATE_MIN_MS = 50;
+/** How long a single step by hand takes to animate. */
+const MANUAL_STEP_MS = 240;
+
+// ---------------------------------------------------------------------------
+// Elements
+// ---------------------------------------------------------------------------
+
+/**
+ * @template {HTMLElement} T
+ * @param {string} id
+ * @param {new () => T} type
+ * @returns {T}
+ */
+function $(id, type) {
+  const el = document.getElementById(id);
+  if (!(el instanceof type)) throw new Error(`#${id} is missing`);
+  return el;
+}
+
+const stage = $("stage", HTMLElement);
+const canvas = $("map", HTMLCanvasElement);
+const chart = $("chart", HTMLCanvasElement);
+const message = $("message", HTMLElement);
+const finalBox = $("final", HTMLElement);
+const ranking = $("ranking", HTMLOListElement);
+const turnEl = $("turn", HTMLElement);
+const turnsEl = $("turns", HTMLElement);
+const liveEl = $("live", HTMLElement);
+const clansEl = $("clans", HTMLElement);
+const scrub = $("scrub", HTMLElement);
+const speedEl = $("speed", HTMLSelectElement);
+const playIcon = /** @type {SVGPathElement} */ (/** @type {unknown} */ (
+  document.getElementById("playicon")
+));
+
+const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
+const chartCtx = /** @type {CanvasRenderingContext2D} */ (chart.getContext("2d"));
+
+// ---------------------------------------------------------------------------
+// The game as received, and where playback is
+// ---------------------------------------------------------------------------
+
+/** @type {GameStart | null} */
+let game = null;
+/** @type {Frame[]} */
+let frames = [];
+let ended = false;
+
+/** The frame on screen. */
+let pos = 0;
+/** False until the first frame has been shown. */
+let shown = false;
+let playing = true;
+/** Jump to each new frame as it arrives, ignoring the speed. */
+let live = false;
+/** Turns per second. */
+let speed = Number(speedEl.value);
+/** Time banked towards the next step while playing, in ms. */
+let banked = 0;
+
+// The step being animated: from frame `stepFrom` to `pos`, starting at
+// `stepStart` and lasting `stepMs`. `stepFrom` is -1 when the frame was reached
+// by a jump and nothing should move.
+let stepFrom = -1;
+let stepStart = 0;
+let stepMs = 0;
+
+/** @type {Effect[]} */
+let effects = [];
+
+/** Device pixels per tile. A whole number, so tile edges land on pixel edges. */
+let tilePx = 1;
+/** The map's ground and walls, drawn once per size. */
+let background = document.createElement("canvas");
+
+/** Scrubber knob and bars, found once. */
+const scrubParts = {
+  buffered: /** @type {HTMLElement} */ (scrub.querySelector(".buffered")),
+  played: /** @type {HTMLElement} */ (scrub.querySelector(".played")),
+  knob: /** @type {HTMLElement} */ (scrub.querySelector(".knob")),
+};
+
+/** @type {{ rank: HTMLElement; stash: HTMLElement; stats: HTMLElement }[]} */
+let rows = [];
+
+/** @param {{ clan: number; id: number }} g */
+const key = (g) => `${g.clan}:${g.id}`;
+
+/** @param {number} v @param {number} lo @param {number} hi */
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/** @param {number} t */
+const easeOut = (t) => 1 - (1 - t) * (1 - t);
+
+/** @param {number} t */
+const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t));
+
+/** A clan colour with alpha. @param {string} hex @param {number} alpha */
+function rgba(hex, alpha) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+/** A clan colour darkened by `amount`, 0 to 1. @param {string} hex @param {number} amount */
+function shade(hex, amount) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = 1 - amount;
+  return `rgb(${Math.round((n >> 16) * f)}, ${Math.round(((n >> 8) & 255) * f)}, ${
+    Math.round((n & 255) * f)
+  })`;
+}
+
+/** The last frame that has arrived. */
+const lastIndex = () => frames.length - 1;
+
+/** The scrubber's length in turns: the whole game, or what there is once it has ended. */
+function scrubLength() {
+  if (!game) return 1;
+  return Math.max(1, ended ? lastIndex() : Math.max(game.config.turns, lastIndex()));
+}
+
+/** Ms a turn stays on screen while playing. */
+const interval = () => 1000 / speed;
+
+// ---------------------------------------------------------------------------
+// Moving through the frames
+// ---------------------------------------------------------------------------
+
+/**
+ * Shows frame `i`. A single step forward with `animate` moves the gnomes
+ * smoothly and plays the turn's effects; anything else lands on the frame as is.
+ *
+ * @param {number} i
+ * @param {boolean} animate
+ */
+function show(i, animate) {
+  if (!frames.length) return;
+  i = clamp(Math.round(i), 0, lastIndex());
+  if (shown && i === pos) {
+    updatePanel();
+    return;
+  }
+  shown = true;
+  const now = performance.now();
+  const forward = i === pos + 1;
+
+  if (!forward) effects = [];
+  const manual = !playing && !live;
+  const ms = manual ? MANUAL_STEP_MS : Math.min(interval() * 0.8, 400);
+  const moving = animate && forward && (manual || interval() >= ANIMATE_MIN_MS);
+  stepFrom = moving ? pos : -1;
+  stepStart = now;
+  stepMs = ms;
+  pos = i;
+  addEffects(i, now, animate && forward, moving ? ms * 0.5 : 0);
+  updatePanel();
+}
+
+/** @param {boolean} on */
+function setPlaying(on) {
+  if (on && ended && pos >= lastIndex()) show(0, false);
+  playing = on;
+  banked = 0;
+  playIcon.setAttribute("d", on ? "M3 2h3.5v12H3zM9.5 2H13v12H9.5z" : "M3 2v12l11-6z");
+}
+
+/** @param {boolean} on */
+function setLive(on) {
+  live = on && !ended;
+  if (live) {
+    setPlaying(true);
+    show(lastIndex(), false);
+  }
+  updatePanel();
+}
+
+/** Steps by hand: pauses and leaves live mode. @param {number} by */
+function step(by) {
+  setPlaying(false);
+  live = false;
+  show(pos + by, Math.abs(by) === 1);
+}
+
+/** @param {number} turn */
+function jump(turn) {
+  setPlaying(false);
+  live = false;
+  show(turn, false);
+}
+
+/** @param {number} dir +1 for faster, -1 for slower */
+function changeSpeed(dir) {
+  speedEl.selectedIndex = clamp(speedEl.selectedIndex + dir, 0, speedEl.options.length - 1);
+  speed = Number(speedEl.value);
+}
+
+// ---------------------------------------------------------------------------
+// Effects
+// ---------------------------------------------------------------------------
+
+/**
+ * Turns frame `i`'s events into effects starting at `now + delay`. Without
+ * `animate` they start already finished, so only the lasting marks show.
+ *
+ * @param {number} i
+ * @param {number} now
+ * @param {boolean} animate
+ * @param {number} delay
+ */
+function addEffects(i, now, animate, delay) {
+  if (!game) return;
+  const f = frames[i];
+  const prev = i > 0 ? frames[i - 1] : null;
+  // Fights and deliveries happen where the gnomes stand after the move, which
+  // is where this frame has them. A knocked-out gnome is gone, so its event says.
+  /** @type {Map<string, Pos>} */
+  const at = new Map();
+  for (const g of f.gnomes) at.set(key(g), g);
+  for (const e of f.events) if (e.type === "knockout") at.set(key(e), { x: e.x, y: e.y });
+  /** @type {Map<string, FrameGnome>} */
+  const before = new Map();
+  if (prev) { for (const g of prev.gnomes) before.set(key(g), g); }
+
+  // Longer when playing slowly, so a flash is seen; shorter when fast, so they do not pile up.
+  const scale = clamp(interval() / 120, 0.45, 1.4);
+  const start = now + delay;
+  /** @param {EffectShape} shape @param {number} ms */
+  const add = (shape, ms) => {
+    const dur = ms * scale;
+    effects.push({ ...shape, start: animate ? start : now - dur, dur, frame: i });
+  };
+
+  for (const e of f.events) {
+    switch (e.type) {
+      case "hit": {
+        const victim = at.get(key(e));
+        if (!victim) break;
+        const from = e.by.flatMap((g) => at.get(key(g)) ?? []);
+        add({ kind: "hit", at: victim, from, damage: e.damage }, 650);
+        break;
+      }
+      case "knockout": {
+        const was = before.get(key(e));
+        const at = { x: e.x, y: e.y };
+        const carrying = was?.carrying ?? e.droppedPair;
+        add({ kind: "knockout", at, from: was ?? at, clan: e.clan, carrying }, 1100);
+        break;
+      }
+      case "deliver": {
+        const g = at.get(key(e));
+        if (g) add({ kind: "deliver", at: g, to: game.map.burrows[e.clan], clan: e.clan }, 600);
+        break;
+      }
+      case "laundry":
+        add({ kind: "laundry", at: { x: e.x, y: e.y }, pairs: e.pairs }, 1000);
+        break;
+      case "wake":
+      case "recruit":
+        add(
+          { kind: "arrive", at: { x: e.x, y: e.y }, clan: e.clan, recruit: e.type === "recruit" },
+          700,
+        );
+        break;
+      case "heal": {
+        const g = at.get(key(e));
+        if (g) add({ kind: "heal", at: g }, 500);
+        break;
+      }
+    }
+  }
+  // A long fast run must not keep thousands of old effects around.
+  if (effects.length > 400) effects = effects.slice(-400);
+}
+
+// ---------------------------------------------------------------------------
+// Drawing the map
+// ---------------------------------------------------------------------------
+
+function resize() {
+  if (!game) return;
+  const n = game.map.size;
+  const dpr = window.devicePixelRatio || 1;
+  const style = getComputedStyle(stage);
+  const width = stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const height = stage.clientHeight - parseFloat(style.paddingTop) -
+    parseFloat(style.paddingBottom);
+  tilePx = Math.max(2, Math.floor((Math.min(width, height) * dpr) / n));
+  const px = tilePx * n;
+  canvas.width = px;
+  canvas.height = px;
+  canvas.style.width = `${px / dpr}px`;
+  canvas.style.height = `${px / dpr}px`;
+  drawBackground();
+  drawChart();
+}
+
+/** Ground, walls and each burrow's home tiles, which never change. */
+function drawBackground() {
+  if (!game) return;
+  const { size, rows, burrows } = game.map;
+  const px = tilePx * size;
+  background = document.createElement("canvas");
+  background.width = px;
+  background.height = px;
+  const b = /** @type {CanvasRenderingContext2D} */ (background.getContext("2d"));
+  const t = tilePx;
+  const wall = (/** @type {number} */ x, /** @type {number} */ y) =>
+    x < 0 || y < 0 || x >= size || y >= size || rows[y][x] === "#";
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      b.fillStyle = wall(x, y) ? WALL : (x + y) % 2 ? GROUND_ALT : GROUND;
+      b.fillRect(x * t, y * t, t, t);
+    }
+  }
+  // A light edge where a wall meets open ground makes the walls read as raised.
+  const edge = Math.max(1, Math.round(t * 0.08));
+  b.fillStyle = WALL_EDGE;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (!wall(x, y)) continue;
+      if (!wall(x, y - 1)) b.fillRect(x * t, y * t, t, edge);
+      if (!wall(x, y + 1)) b.fillRect(x * t, (y + 1) * t - edge, t, edge);
+      if (!wall(x - 1, y)) b.fillRect(x * t, y * t, edge, t);
+      if (!wall(x + 1, y)) b.fillRect((x + 1) * t - edge, y * t, edge, t);
+    }
+  }
+  // The 8 tiles next to a burrow, where its gnomes heal and appear.
+  game.teams.forEach((_, c) => {
+    const p = burrows[c];
+    if (!p) return;
+    b.fillStyle = rgba(CLAN_COLORS[c], 0.16);
+    b.fillRect((p.x - 1) * t, (p.y - 1) * t, 3 * t, 3 * t);
+    b.strokeStyle = rgba(CLAN_COLORS[c], 0.45);
+    b.lineWidth = Math.max(1, Math.round(t * 0.05));
+    b.strokeRect((p.x - 1) * t + 0.5, (p.y - 1) * t + 0.5, 3 * t - 1, 3 * t - 1);
+  });
+}
+
+/**
+ * Text at a point in tile units, drawn in device pixels so it stays sharp at
+ * any tile size.
+ *
+ * @param {string} text
+ * @param {number} x
+ * @param {number} y
+ * @param {number} size in tiles
+ * @param {string} fill
+ */
+function label(text, x, y, size, fill) {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const px = Math.max(9, size * tilePx);
+  ctx.font = `700 ${px}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = px * 0.24;
+  ctx.strokeStyle = "rgba(10, 12, 16, 0.9)";
+  ctx.strokeText(text, x * tilePx, y * tilePx);
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x * tilePx, y * tilePx);
+  ctx.restore();
+}
+
+/**
+ * A pair of underpants centred on (cx, cy), `w` tiles wide.
+ *
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} w
+ * @param {string} fill
+ */
+function pants(cx, cy, w, fill) {
+  const h = w * 0.72;
+  const x = cx - w / 2;
+  const y = cy - h / 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + w * 0.6, y + h);
+  ctx.lineTo(cx, y + h * 0.42);
+  ctx.lineTo(x + w * 0.4, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineJoin = "round";
+  ctx.lineWidth = w * 0.09;
+  ctx.strokeStyle = PANTS_EDGE;
+  ctx.stroke();
+  // The waistband.
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.05, y + h * 0.2);
+  ctx.lineTo(x + w * 0.95, y + h * 0.2);
+  ctx.lineWidth = w * 0.06;
+  ctx.stroke();
+}
+
+/** @param {Pos} p @param {number} clan @param {number} pulse 0 to 1 after a delivery */
+function drawBurrow(p, clan, pulse) {
+  const color = CLAN_COLORS[clan];
+  const cx = p.x + 0.5;
+  const base = p.y + 0.86;
+  ctx.beginPath();
+  ctx.arc(cx, base, 0.5 + 0.08 * pulse, Math.PI, 0);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineWidth = 0.06;
+  ctx.strokeStyle = shade(color, 0.55);
+  ctx.stroke();
+  // The way in.
+  ctx.beginPath();
+  ctx.arc(cx, base, 0.22, Math.PI, 0);
+  ctx.closePath();
+  ctx.fillStyle = "#0b0c10";
+  ctx.fill();
+}
+
+/** @param {number} x @param {number} y @param {number} pairs */
+function drawPile(x, y, pairs) {
+  const cx = x + 0.5;
+  const cy = y + 0.55;
+  // Bigger with more pairs, up to five; the number says exactly how many.
+  const w = 0.5 + 0.08 * Math.min(pairs - 1, 5);
+  if (pairs > 1) pants(cx + 0.07, cy - 0.09, w, "#c9c4bc");
+  pants(cx, cy, w, PANTS);
+  if (pairs > 1) label(String(pairs), x + 0.82, y + 0.8, 0.5, "#ffffff");
+}
+
+/**
+ * A gnome centred on (cx, cy) in tile units: a body and pointed hat in its
+ * clan's colour, a face and a white beard. A carrier holds a pair of underpants
+ * up in front of it.
+ *
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} clan
+ * @param {boolean} carrying
+ */
+function drawGnome(cx, cy, clan, carrying) {
+  const color = CLAN_COLORS[clan];
+  const dark = shade(color, 0.6);
+  ctx.lineJoin = "round";
+
+  // Shadow.
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 0.4, 0.3, 0.08, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+  ctx.fill();
+
+  // Body.
+  ctx.beginPath();
+  ctx.moveTo(cx - 0.3, cy + 0.4);
+  ctx.quadraticCurveTo(cx - 0.3, cy - 0.04, cx, cy - 0.04);
+  ctx.quadraticCurveTo(cx + 0.3, cy - 0.04, cx + 0.3, cy + 0.4);
+  ctx.closePath();
+  ctx.fillStyle = shade(color, 0.25);
+  ctx.fill();
+  ctx.lineWidth = 0.05;
+  ctx.strokeStyle = dark;
+  ctx.stroke();
+
+  // Face and beard.
+  ctx.beginPath();
+  ctx.arc(cx, cy - 0.06, 0.13, 0, Math.PI * 2);
+  ctx.fillStyle = SKIN;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx - 0.14, cy - 0.04);
+  ctx.lineTo(cx + 0.14, cy - 0.04);
+  ctx.lineTo(cx, cy + 0.24);
+  ctx.closePath();
+  ctx.fillStyle = BEARD;
+  ctx.fill();
+
+  // Hat, leaning a little.
+  ctx.beginPath();
+  ctx.moveTo(cx - 0.21, cy - 0.11);
+  ctx.lineTo(cx + 0.21, cy - 0.11);
+  ctx.lineTo(cx + 0.06, cy - 0.5);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.lineWidth = 0.05;
+  ctx.strokeStyle = dark;
+  ctx.stroke();
+
+  if (carrying) pants(cx + 0.16, cy + 0.18, 0.44, PANTS);
+}
+
+/** HP pips under a hurt gnome. @param {number} cx @param {number} cy @param {number} hp @param {number} max */
+function drawHp(cx, cy, hp, max) {
+  const width = 0.76;
+  const height = 0.13;
+  const gap = 0.04;
+  const x = cx - width / 2;
+  const y = cy + 0.33;
+  ctx.fillStyle = "rgba(8, 9, 12, 0.92)";
+  ctx.fillRect(x - 0.03, y - 0.03, width + 0.06, height + 0.06);
+  const pip = (width - gap * (max - 1)) / max;
+  for (let i = 0; i < max; i++) {
+    ctx.fillStyle = i < hp ? "#ffffff" : "#6b2020";
+    ctx.fillRect(x + i * (pip + gap), y, pip, height);
+  }
+}
+
+/**
+ * The 8 spikes of a burst, from radius r0 to r1.
+ *
+ * @param {Pos} at
+ * @param {number} r0
+ * @param {number} r1
+ */
+function spikes(at, r0, r1) {
+  const cx = at.x + 0.5;
+  const cy = at.y + 0.5;
+  ctx.beginPath();
+  for (let k = 0; k < 8; k++) {
+    const a = (k * Math.PI) / 4 + Math.PI / 8;
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+  }
+  ctx.stroke();
+}
+
+/** @param {Pos} at @param {number} r */
+function ring(at, r) {
+  ctx.beginPath();
+  ctx.arc(at.x + 0.5, at.y + 0.5, Math.max(0.01, r), 0, Math.PI * 2);
+}
+
+/**
+ * Effects under the gnomes: rings and lasting marks.
+ *
+ * @param {Effect} e
+ * @param {number} t progress, 0 to 1, or more once it has finished
+ */
+function drawEffectUnder(e, t) {
+  const done = t >= 1;
+  // Only hits and knockouts leave a mark. The rest must stop here: the canvas
+  // ignores a negative alpha and would draw them at full strength.
+  if (done && e.kind !== "hit" && e.kind !== "knockout") return;
+  ctx.lineCap = "round";
+  switch (e.kind) {
+    case "hit": {
+      if (done) {
+        ctx.globalAlpha = 0.75;
+        ctx.strokeStyle = HIT;
+        ctx.lineWidth = 0.08;
+        ring(e.at, 0.5);
+        ctx.stroke();
+        break;
+      }
+      // A ring snapping outwards, and a streak from each fighter that dealt a blow.
+      ctx.globalAlpha = 1 - t;
+      ctx.strokeStyle = HIT;
+      ctx.lineWidth = 0.14 * (1 - t) + 0.04;
+      ring(e.at, 0.35 + 0.5 * easeOut(t));
+      ctx.stroke();
+      ctx.lineWidth = 0.1;
+      for (const f of e.from) {
+        const k = 0.35 + 0.4 * easeOut(Math.min(1, t * 2));
+        ctx.beginPath();
+        ctx.moveTo(f.x + 0.5, f.y + 0.5);
+        ctx.lineTo(f.x + 0.5 + (e.at.x - f.x) * k, f.y + 0.5 + (e.at.y - f.y) * k);
+        ctx.stroke();
+      }
+      break;
+    }
+    case "knockout": {
+      if (done) {
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = HIT;
+        ctx.lineWidth = 0.12;
+        const cx = e.at.x + 0.5;
+        const cy = e.at.y + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(cx - 0.28, cy - 0.28);
+        ctx.lineTo(cx + 0.28, cy + 0.28);
+        ctx.moveTo(cx + 0.28, cy - 0.28);
+        ctx.lineTo(cx - 0.28, cy + 0.28);
+        ctx.stroke();
+        break;
+      }
+      ctx.globalAlpha = 1 - t;
+      ctx.strokeStyle = CLAN_COLORS[e.clan];
+      ctx.lineWidth = 0.12;
+      ring(e.at, 0.4 + 1.3 * easeOut(t));
+      ctx.stroke();
+      break;
+    }
+    case "laundry": {
+      ctx.globalAlpha = (1 - t) * 0.9;
+      ctx.strokeStyle = PANTS;
+      ctx.lineWidth = 0.07;
+      ring(e.at, 0.3 + 0.9 * easeOut(t));
+      ctx.stroke();
+      break;
+    }
+    case "arrive": {
+      // A ring closing in on the tile the gnome appears on.
+      ctx.globalAlpha = 1 - t * t;
+      ctx.strokeStyle = CLAN_COLORS[e.clan];
+      ctx.lineWidth = 0.09;
+      ring(e.at, 1.1 - 0.6 * easeOut(t));
+      ctx.stroke();
+      break;
+    }
+    case "deliver": {
+      // The burrow's rim lights up as the pair arrives.
+      const k = clamp((t - 0.5) / 0.5, 0, 1);
+      if (k <= 0) break;
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = CLAN_COLORS[e.clan];
+      ctx.lineWidth = 0.08;
+      ring(e.to, 0.55 + 0.6 * k);
+      ctx.stroke();
+      break;
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+/**
+ * Effects over the gnomes: bursts, flying pairs and numbers.
+ *
+ * @param {Effect} e
+ * @param {number} t progress, 0 to 1; below 0 before it starts
+ * @param {number} move progress of the step's movement, 0 to 1
+ */
+function drawEffectOver(e, t, move) {
+  if (t >= 1) return;
+  if (t < 0) {
+    if (e.kind === "knockout") {
+      const x = e.from.x + (e.at.x - e.from.x) * move;
+      const y = e.from.y + (e.at.y - e.from.y) * move;
+      drawGnome(x + 0.5, y + 0.5, e.clan, e.carrying);
+    }
+    return;
+  }
+  ctx.lineCap = "round";
+  switch (e.kind) {
+    case "hit": {
+      // A white flash on the gnome, then the damage rising.
+      if (t < 0.35) {
+        ctx.globalAlpha = 0.85 * (1 - t / 0.35);
+        ctx.fillStyle = "#ffffff";
+        ring(e.at, 0.42);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1 - easeInOut(t);
+      label(`-${e.damage}`, e.at.x + 0.5, e.at.y - 0.05 - 0.5 * t, 0.62, HIT);
+      break;
+    }
+    case "knockout": {
+      // The gnome tips over and fades while a burst goes off.
+      const fall = easeOut(Math.min(1, t * 2));
+      ctx.save();
+      ctx.globalAlpha = 1 - t;
+      ctx.translate(e.at.x + 0.5, e.at.y + 0.5);
+      ctx.rotate((fall * Math.PI) / 2);
+      drawGnome(0, 0, e.clan, e.carrying && t < 0.15);
+      ctx.restore();
+      ctx.globalAlpha = 1 - t;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 0.1;
+      spikes(e.at, 0.3 + 0.6 * easeOut(t), 0.55 + 1.0 * easeOut(t));
+      ctx.strokeStyle = HIT;
+      ctx.lineWidth = 0.07;
+      spikes(e.at, 0.25 + 0.5 * easeOut(t), 0.45 + 0.8 * easeOut(t));
+      break;
+    }
+    case "deliver": {
+      // The pair hops from the gnome into the burrow.
+      const k = easeInOut(Math.min(1, t / 0.6));
+      if (k >= 1) break;
+      const x = e.at.x + (e.to.x - e.at.x) * k + 0.5;
+      const y = e.at.y + (e.to.y - e.at.y) * k + 0.4 - Math.sin(k * Math.PI) * 0.5;
+      pants(x, y, 0.42 * (1 - 0.4 * k), PANTS);
+      break;
+    }
+    case "laundry": {
+      if (t < 0.6) {
+        ctx.globalAlpha = 1 - t / 0.6;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 0.05;
+        spikes(e.at, 0.45, 0.45 + 0.35 * easeOut(t / 0.6));
+      }
+      break;
+    }
+    case "arrive": {
+      if (e.recruit) {
+        ctx.globalAlpha = 1 - easeInOut(t);
+        label("+", e.at.x + 0.5, e.at.y - 0.1 - 0.4 * t, 0.8, CLAN_COLORS[e.clan]);
+      }
+      break;
+    }
+    case "heal": {
+      ctx.globalAlpha = 0.7 * (1 - t);
+      label("+", e.at.x + 0.85, e.at.y + 0.1 - 0.3 * t, 0.42, "#bff5c8");
+      break;
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** @param {number} now */
+function draw(now) {
+  if (!game || !frames.length) return;
+  const f = frames[pos];
+  const maxHp = game.config.maxHp;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(background, 0, 0);
+  // From here on, one unit is one tile.
+  ctx.setTransform(tilePx, 0, 0, tilePx, 0, 0);
+
+  // Progress of the current step's movement: 1 means everyone is where the frame says.
+  const moving = stepFrom >= 0 && now < stepStart + stepMs;
+  const move = moving ? easeInOut(clamp((now - stepStart) / stepMs, 0, 1)) : 1;
+  /** @type {Map<string, FrameGnome>} */
+  const before = new Map();
+  if (moving) { for (const g of frames[stepFrom].gnomes) before.set(key(g), g); }
+
+  // Effects that are still going, and the lasting marks of the frame on screen.
+  effects = effects.filter((e) => now < e.start + e.dur || e.frame === pos);
+  // A gnome knocked out this turn is not in the frame, so its knockout draws it
+  // walking to where it falls until the effect starts.
+  const active = effects.map((e) => ({ e, t: (now - e.start) / e.dur }))
+    .filter(({ e, t }) => t >= 0 || (e.kind === "knockout" && e.frame === pos));
+
+  const pulses = new Array(game.teams.length).fill(0);
+  for (const { e, t } of active) {
+    if (e.kind === "deliver" && t > 0.5 && t < 1) {
+      pulses[e.clan] = Math.max(pulses[e.clan], Math.sin(((t - 0.5) / 0.5) * Math.PI));
+    }
+  }
+  game.teams.forEach((_, c) => {
+    const p = game?.map.burrows[c];
+    if (p) drawBurrow(p, c, pulses[c]);
+  });
+
+  for (const p of f.underpants) drawPile(p.x, p.y, p.pairs);
+
+  for (const { e, t } of active) if (t >= 0) drawEffectUnder(e, t);
+
+  for (const g of f.gnomes) {
+    let x = g.x;
+    let y = g.y;
+    let alpha = 1;
+    if (moving) {
+      const b = before.get(key(g));
+      // Only a one-tile step is a move; anything else (there should be none) snaps.
+      if (b && Math.abs(b.x - g.x) + Math.abs(b.y - g.y) === 1) {
+        x = b.x + (g.x - b.x) * move;
+        y = b.y + (g.y - b.y) * move;
+      } else if (!b) {
+        alpha = move;
+      }
+    }
+    ctx.globalAlpha = alpha;
+    drawGnome(x + 0.5, y + 0.5, g.clan, g.carrying);
+    if (g.hp < maxHp) drawHp(x + 0.5, y + 0.5, g.hp, maxHp);
+    ctx.globalAlpha = 1;
+  }
+
+  for (const { e, t } of active) drawEffectOver(e, t, move);
+}
+
+// ---------------------------------------------------------------------------
+// The panel
+// ---------------------------------------------------------------------------
+
+/** Ranks with ties sharing a place: 10, 7, 7, 3 gives 1, 2, 2, 4. @param {number[]} stashes */
+function ranks(stashes) {
+  return stashes.map((s) => 1 + stashes.filter((o) => o > s).length);
+}
+
+function buildPanel() {
+  if (!game) return;
+  clansEl.replaceChildren();
+  rows = game.teams.map((name, c) => {
+    const row = document.createElement("div");
+    row.className = "clan";
+    row.style.setProperty("--clan", CLAN_COLORS[c]);
+    const rank = document.createElement("div");
+    rank.className = "rank";
+    const who = document.createElement("div");
+    const nameEl = document.createElement("div");
+    nameEl.className = "name";
+    nameEl.textContent = name;
+    nameEl.title = name;
+    const stats = document.createElement("div");
+    stats.className = "stats";
+    who.append(nameEl, stats);
+    const stash = document.createElement("div");
+    stash.className = "stash";
+    stash.title = "Stash";
+    row.append(rank, who, stash);
+    clansEl.append(row);
+    return { rank, stash, stats };
+  });
+  document.title = `${game.teams.join(" · ")} · Underpants Game`;
+}
+
+/** @param {HTMLElement} el @param {[number, string][]} parts */
+function setStats(el, parts) {
+  el.replaceChildren();
+  parts.forEach(([n, word], i) => {
+    if (i) el.append(" · ");
+    const b = document.createElement("b");
+    b.textContent = String(n);
+    el.append(b, ` ${word}`);
+  });
+}
+
+function updatePanel() {
+  if (!game || !frames.length) return;
+  const f = frames[pos];
+  const place = ranks(f.stashes);
+  rows.forEach((row, c) => {
+    const awake = f.gnomes.filter((g) => g.clan === c);
+    const asleep = f.sleeping.filter((g) => g.clan === c).length;
+    const carried = awake.filter((g) => g.carrying).length;
+    row.rank.textContent = String(place[c]);
+    row.stash.textContent = String(f.stashes[c] ?? 0);
+    setStats(row.stats, [[awake.length, "awake"], [asleep, "asleep"], [carried, "carried"]]);
+  });
+  turnEl.textContent = String(f.turn);
+  turnsEl.textContent = `/ ${game.config.turns}`;
+  liveEl.hidden = ended;
+  liveEl.classList.toggle("on", live);
+
+  const length = scrubLength();
+  const played = (100 * pos) / length;
+  scrubParts.played.style.width = `${played}%`;
+  scrubParts.knob.style.left = `${played}%`;
+  scrubParts.buffered.style.width = `${(100 * lastIndex()) / length}%`;
+
+  const over = ended && pos === lastIndex();
+  finalBox.hidden = !over;
+  if (over) {
+    const order = game.teams.map((_, c) => c).sort((a, b) => place[a] - place[b] || a - b);
+    ranking.replaceChildren(...order.map((c) => {
+      const li = document.createElement("li");
+      const placeEl = document.createElement("span");
+      placeEl.className = "place";
+      placeEl.textContent = `${place[c]}.`;
+      const dot = document.createElement("span");
+      dot.style.cssText = `width: 0.8em; height: 0.8em; border-radius: 50%; background: ${
+        CLAN_COLORS[c]
+      }`;
+      const name = document.createElement("span");
+      name.textContent = game?.teams[c] ?? "";
+      name.style.color = CLAN_COLORS[c];
+      const pairs = document.createElement("span");
+      pairs.className = "pairs";
+      pairs.textContent = `${f.stashes[c]} pairs`;
+      li.append(placeEl, dot, name, pairs);
+      return li;
+    }));
+  }
+  drawChart();
+}
+
+/** Every clan's stash over the turns shown so far, never past the frame on screen. */
+function drawChart() {
+  if (!game || !frames.length) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(chart.clientWidth * dpr));
+  const h = Math.max(1, Math.round(chart.clientHeight * dpr));
+  if (chart.width !== w || chart.height !== h) {
+    chart.width = w;
+    chart.height = h;
+  }
+  const c = chartCtx;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, w, h);
+
+  // Labels follow the panel's text size, which grows with the screen.
+  const font = Math.round(parseFloat(getComputedStyle(chart).fontSize) * 0.65 * dpr);
+  const left = font * 2.6;
+  const right = 6 * dpr;
+  const top = font * 0.8;
+  const bottom = font * 1.8;
+  const plotW = w - left - right;
+  const plotH = h - top - bottom;
+  if (plotW < 10 || plotH < 10) return;
+
+  let most = 0;
+  for (let i = 0; i <= pos; i++) for (const s of frames[i].stashes) most = Math.max(most, s);
+  // A round top: 10, 20, 50, 100, 200 ...
+  let yMax = 10;
+  for (let k = 1; yMax < most; k++) yMax = [1, 2, 5][k % 3] * 10 ** (1 + Math.floor(k / 3));
+  const xMax = Math.max(1, game.config.turns, lastIndex());
+  const X = (/** @type {number} */ turn) => left + (plotW * turn) / xMax;
+  const Y = (/** @type {number} */ v) => top + plotH * (1 - v / yMax);
+
+  c.font = `${font}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  c.fillStyle = "#6f788a";
+  c.strokeStyle = "#252a35";
+  c.lineWidth = dpr;
+  c.textBaseline = "middle";
+  c.textAlign = "right";
+  for (const v of [0, yMax / 2, yMax]) {
+    c.beginPath();
+    c.moveTo(left, Math.round(Y(v)) + 0.5);
+    c.lineTo(w - right, Math.round(Y(v)) + 0.5);
+    c.stroke();
+    c.fillText(String(v), left - font * 0.5, Y(v));
+  }
+  c.textBaseline = "top";
+  c.textAlign = "left";
+  c.fillText("0", left, h - bottom + font * 0.5);
+  c.textAlign = "right";
+  c.fillText(`turn ${xMax}`, w - right, h - bottom + font * 0.5);
+  c.textAlign = "center";
+  c.fillText("stash", left + plotW / 2, h - bottom + font * 0.5);
+
+  // Stepped lines: a stash changes at a turn and holds until the next change.
+  c.lineWidth = 2.5 * dpr;
+  c.lineJoin = "round";
+  game.teams.forEach((_, clan) => {
+    c.strokeStyle = CLAN_COLORS[clan];
+    c.beginPath();
+    c.moveTo(X(0), Y(frames[0].stashes[clan] ?? 0));
+    for (let i = 1; i <= pos; i++) {
+      c.lineTo(X(i), Y(frames[i - 1].stashes[clan] ?? 0));
+      c.lineTo(X(i), Y(frames[i].stashes[clan] ?? 0));
+    }
+    c.stroke();
+  });
+  c.strokeStyle = "#6f788a";
+  c.lineWidth = dpr;
+  c.beginPath();
+  c.moveTo(Math.round(X(pos)) + 0.5, top);
+  c.lineTo(Math.round(X(pos)) + 0.5, top + plotH);
+  c.stroke();
+}
+
+// ---------------------------------------------------------------------------
+// The loop
+// ---------------------------------------------------------------------------
+
+let lastTick = performance.now();
+
+/** @param {number} now */
+function tick(now) {
+  // A hidden tab gets no frames; do not make up for the whole gap on return.
+  const dt = Math.min(now - lastTick, 250);
+  lastTick = now;
+  if (game && frames.length) {
+    if (live) {
+      if (pos < lastIndex()) show(lastIndex(), true);
+    } else if (playing) {
+      const ms = interval();
+      banked += dt;
+      if (pos >= lastIndex()) {
+        // Waiting at the newest frame: show the next one as soon as it arrives.
+        banked = Math.min(banked, ms);
+        if (ended) setPlaying(false);
+      }
+      while (banked >= ms && pos < lastIndex()) {
+        banked -= ms;
+        show(pos + 1, true);
+      }
+    }
+    draw(now);
+  }
+  requestAnimationFrame(tick);
+}
+
+// ---------------------------------------------------------------------------
+// Controls
+// ---------------------------------------------------------------------------
+
+$("play", HTMLButtonElement).onclick = () => {
+  if (live) live = false;
+  setPlaying(!playing);
+  updatePanel();
+};
+$("back", HTMLButtonElement).onclick = () => step(-1);
+$("fwd", HTMLButtonElement).onclick = () => step(1);
+$("first", HTMLButtonElement).onclick = () => jump(0);
+$("last", HTMLButtonElement).onclick = () => (ended ? jump(lastIndex()) : setLive(true));
+liveEl.onclick = () => setLive(!live);
+speedEl.onchange = () => {
+  speed = Number(speedEl.value);
+  speedEl.blur();
+};
+
+/** @param {PointerEvent} e */
+function scrubTo(e) {
+  const r = scrub.getBoundingClientRect();
+  jump(clamp((e.clientX - r.left) / r.width, 0, 1) * scrubLength());
+}
+scrub.addEventListener("pointerdown", (e) => {
+  scrub.setPointerCapture(e.pointerId);
+  scrubTo(e);
+});
+scrub.addEventListener("pointermove", (e) => {
+  if (scrub.hasPointerCapture(e.pointerId)) scrubTo(e);
+});
+
+window.addEventListener("keydown", (e) => {
+  if (!game || e.metaKey || e.ctrlKey || e.altKey) return;
+  const by = e.shiftKey ? 10 : 1;
+  switch (e.key) {
+    case " ":
+      $("play", HTMLButtonElement).click();
+      break;
+    case "ArrowLeft":
+      step(-by);
+      break;
+    case "ArrowRight":
+      step(by);
+      break;
+    case "ArrowUp":
+      changeSpeed(1);
+      break;
+    case "ArrowDown":
+      changeSpeed(-1);
+      break;
+    case "Home":
+      jump(0);
+      break;
+    case "End":
+      jump(lastIndex());
+      break;
+    case "l":
+    case "L":
+      setLive(!live);
+      break;
+    case "f":
+    case "F":
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+      break;
+    default:
+      return;
+  }
+  // Keep a focused button or the speed list from also acting on the key.
+  e.preventDefault();
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+});
+
+// The controls fade when the mouse rests, so they do not distract on the big screen.
+let idleTimer = 0;
+function wakeControls() {
+  document.body.classList.remove("idle");
+  window.clearTimeout(idleTimer);
+  idleTimer = window.setTimeout(() => document.body.classList.add("idle"), 3000);
+}
+window.addEventListener("pointermove", wakeControls);
+wakeControls();
+
+new ResizeObserver(resize).observe(stage);
+new ResizeObserver(drawChart).observe(chart);
+// Moving the window to a screen with another pixel density changes no sizes.
+(function watchDensity() {
+  matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
+    resize();
+    watchDensity();
+  }, { once: true });
+})();
+
+// ---------------------------------------------------------------------------
+// The feed: start, then frame after frame, then end
+// ---------------------------------------------------------------------------
+
+const source = new EventSource("events");
+
+source.addEventListener("start", (e) => {
+  const start = /** @type {GameStart} */ (JSON.parse(e.data));
+  // A reconnect to the same game resends it from the start; keep what we have.
+  if (game && JSON.stringify(start) === JSON.stringify(game)) return;
+  game = start;
+  frames = [];
+  ended = false;
+  pos = 0;
+  shown = false;
+  stepFrom = -1;
+  effects = [];
+  live = false;
+  setPlaying(true);
+  buildPanel();
+  resize();
+  message.textContent = "Waiting for the first turn…";
+});
+
+// `?turn=N` in the address opens the game paused on that turn, so a moment can be linked to.
+let openAt = Number(new URLSearchParams(location.search).get("turn") ?? NaN);
+
+source.addEventListener("frame", (e) => {
+  const f = /** @type {Frame} */ (JSON.parse(e.data));
+  // Frame i is the result of turn i, so a resent frame lands on itself.
+  if (f.turn > frames.length) return;
+  frames[f.turn] = f;
+  if (f.turn === openAt && openAt > 0) {
+    openAt = NaN;
+    message.textContent = "";
+    // The turn before first, so the turn asked for arrives as a step and shows its events.
+    jump(f.turn - 1);
+    step(1);
+    return;
+  }
+  if (frames.length === 1) {
+    message.textContent = "";
+    show(0, false);
+  }
+  updatePanel();
+});
+
+source.addEventListener("end", () => {
+  ended = true;
+  live = false;
+  // Stop here, or EventSource reconnects and asks for the game again.
+  source.close();
+  updatePanel();
+});
+
+source.onerror = () => {
+  if (!ended && !frames.length) message.textContent = "Connection lost, retrying…";
+};
+
+requestAnimationFrame(tick);
