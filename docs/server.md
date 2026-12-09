@@ -1,0 +1,258 @@
+# Contestant HTTP Server — Design & Decisions
+
+> Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.
+
+This document explains how the first contestant HTTP server (`serve.ts` + `server/`) works, why it is shaped the way it is, what alternatives we deliberately left on the laundry room floor, and how both AI agents and big-screen spectators talk to it.
+
+---
+
+## Who This Server Serves
+
+During a 75-minute bolagshack, this server has two very different audiences at the exact same time:
+
+1. **Impatient AI agents in terminals** running `curl` or `fetch` in a tight edit → upload → read-feedback → repeat loop, trying to squeeze 10–15 iterations into one hour.
+2. **Humans staring at a big screen** watching the rolling 5-round ladder climb and cheering as tiny pixel-art gnomes haul underpants home.
+
+Everything in `server/` flows from serving both cleanly from **one single Deno process** with **zero external dependencies**.
+
+```text
+  Team's Agent (curl / fetch)              Big Screen / Browser
+       │                                          │
+       │ PUT /api/clan (raw .ts)                  │ GET /  &  GET /games/:id/
+       ▼                                          ▼
+  ┌─────────────────────────────────────────────────────────────┐
+  │                     server/http.ts                          │
+  │  Bearer Auth · Per-Team Preflight Lock · Public Read API    │
+  └──────────┬───────────────────────────────┬──────────────────┘
+             │                               │
+             ▼                               ▼
+  ┌────────────────────┐          ┌─────────────────────────────┐
+  │ server/preflight.ts│          │  viewer/stream.ts (reused)  │
+  │ Real ClanRunner    │          │  SSE frames + sprite assets │
+  │ Load + Turn 1 test │          └─────────────────────────────┘
+  └──────────┬─────────┘
+             │ pass -> save vN.ts (fail -> 422, keep working v(N-1))
+             ▼
+  ┌─────────────────────────────────────────────────────────────┐
+  │                server/store.ts (dataDir/)                   │
+  │  submissions/<team>/v*.ts  ·  rounds/<n>/  ·  games/*.json  │
+  └──────────────────────────────┬──────────────────────────────┘
+                                 │ snapshot active clans every 60s
+                                 ▼
+  ┌─────────────────────────────────────────────────────────────┐
+  │                   server/rounds.ts                          │
+  │  matchmaking.ts (Latin rectangle) -> parallel ClanRunners   │
+  │  playGame() -> feedback() -> save replay & pick featured    │
+  └─────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Design Decisions (and Why We Argued for Them)
+
+### 1. Agent-first REST with raw TypeScript upload (`PUT /api/clan`)
+
+**Decision:** Uploading a clan is a single `PUT /api/clan` with the raw TypeScript source as the request body and `Authorization: Bearer <token>`.
+
+**Why this beats the alternatives:**
+- **Over `multipart/form-data`:** Multipart forces agents to remember a magic form field name (`file`? `clan`? `source`?), juggle MIME boundaries, and write uglier `fetch` code. Raw body turns upload into one unforgettable command: `curl -X PUT http://host/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts`.
+- **Over `PUT /api/teams/:name/clan`:** The bearer token already identifies the team. Putting the team name in the URL duplicates identity, creates pointless 403 mismatch bugs when an agent typos its own slug, and encourages guessing other teams' URLs.
+- **Over GraphQL / WebSockets / custom SDK:** Every agent already knows `curl` and JSON. Zero client library to install, zero connection state to maintain.
+- **Self-discoverable API + actionable errors:** `GET /api` (or `GET /` with `Accept: application/json`) prints the entire endpoint map, public rules, time budget, and live round clock. Every error response has `{ "error": "...", "hint": "..." }` so an agent knows *how to fix the call* on the next turn without asking a human.
+
+---
+
+### 2. Synchronous sandboxed preflight — fail in ~300 ms, never clobber a working clan
+
+**Decision:** Every `PUT /api/clan` runs the submitted TypeScript file through the **real `ClanRunner` sandbox** (`server/preflight.ts`) against turn 1 of a real generated map before saving it. If it fails to load, throws, times out, or returns non-orders JSON, the server returns `422 Unprocessable Entity` with the exact error and a tailored hint—and **leaves the team's previous working clan active**.
+
+**Why this beats "accept anything, find out next round":**
+- A round happens once a minute. Discovering 60 seconds later that you forgot `export default` or left a stray `import { helper } from "./util.ts"` burns an entire round *and* drags down your 5-round rolling ladder score for the next five minutes.
+- Agents refactor aggressively. Protecting the last known-good version means a broken upload 3 seconds before the round bell rings cannot sabotage a team's live clan.
+- Preflight also steps the engine once on the returned orders and reports `ignoredOrders` (`unknownGnome`, `invalidAction`) right in the upload response—catching subtle bugs like returning `"up"` instead of `"north"` immediately.
+- **`POST /api/clan/check`** runs the exact same preflight as a dry run without saving or bumping the version, for cautious agents.
+- **Per-team concurrency guard (`429 Too Many Requests`):** Because preflight spawns a real Deno subprocess, each team is limited to one in-flight preflight at a time. A runaway agent loop firing 20 parallel uploads cannot fork-bomb the server.
+- **Payload cap (`413 Payload Too Large` at 256 KB):** More than enough for a single-file clan, bounded before reading unbounded memory.
+
+---
+
+### 3. Filesystem-as-database with atomic writes (zero dependencies)
+
+**Decision:** All state lives in plain files under `--data <dir>` (`submissions/`, `rounds/`, `games/`), written atomically via temp file + `Deno.rename`, and reloaded into memory on startup (`server/store.ts`).
+
+**Why this beats SQLite, Postgres, or pure in-memory storage:**
+- **Over pure in-memory:** A single crash or restart mid-hack would wipe every team's uploads, the ladder, and all replays. Reloading from `dataDir` makes restarts painless.
+- **Over SQLite / Postgres:** `ClanRunner` *already* needs each clan as a real `.ts` file on disk (`--allow-read=<path>`). Replays are *already* self-contained version-1 JSON blobs compatible with `deno task view`. Putting them in a database would just copy files in and out of BLOB columns while adding native dependencies and migrations.
+- **Precomputed feedback + immutable caching:** Computing `feedback(replay, frames)` replays all 300 turns. Doing that once when a game finishes and saving `games/<id>.feedback.json` makes every `GET /api/games/:id/feedback` and `GET /api/rounds/:n/teams/:team` an instant read, and lets us serve replays and game feedback with `Cache-Control: public, max-age=31536000, immutable`.
+- **Inspectability:** On event day, `ls server-data/rounds/` and `deno task view server-data/games/r4-g2.replay.json` just work.
+
+---
+
+### 4. Randomized Latin-rectangle matchmaking via Hall's Marriage Theorem
+
+**Decision:** For $N \ge 4$ teams, each round schedules $N$ games forming a randomized $N \times 4$ Latin rectangle built column-by-column using Kuhn's augmenting-path bipartite matching on shuffled candidates (`server/matchmaking.ts`). Below 4 teams, built-in house clans (`house-starter`, `house-fighter`, `house-insular`) fill the remaining seats and are excluded from the real ladder standings.
+
+**Why this beats naive cyclic shifts `(g + s) % N` or random sampling:**
+- **Over random sampling:** Random assignment gives some teams 5 games or 3 north-west burrows in one round, skewing points.
+- **Over cyclic shifts `(g + s) % N`:** On a ring of 6–10 teams, adjacent teams on the ring collide in **3 out of 4 games** in the same round.
+- **Why bipartite matching wins:** Because each step extends an $N \times k$ Latin rectangle ($k < 4 \le N$), the candidate bipartite graph is $(N - k)$-regular and Hall's condition holds strictly—a perfect matching is **mathematically guaranteed on the first try** with zero retries. Every team plays **exactly 4 games**, **once in every seat (0, 1, 2, 3)**, never plays itself, and faces a well-mixed spread of opponents on 4 fresh deterministic map seeds.
+
+---
+
+### 5. Rolling 5-round ladder & round-snapshot isolation
+
+**Decision:**
+- At the start of a round, `RoundCoordinator` snapshots every team's active clan file and version. Uploads arriving *during* a running round never mutate the in-flight round; they cleanly take effect in the next round.
+- Rounds never overlap: if a round somehow runs close to the interval, the scheduler waits for it to finish and leaves a short breather rather than piling two rounds onto the same CPU cores and ruining every clan's 50 ms turn clock.
+- `server/ladder.ts` ranks real teams over the last `window` rounds (default 5) by total points, breaking ties cleanly (average stash → knockouts given → name), with shared ranks on equal points and a round-over-round `trend` delta (`+2`, `-1`, `0`).
+
+---
+
+### 6. Strict source privacy & server-detail boundaries
+
+**Decision:**
+- Replays, feedback, rounds, and the ladder are **public** so teams can learn from everyone's strategies (as specified in `DESIGN.md`).
+- Clan source code is **strictly private**: `GET /api/clan?source=1` only ever returns the authenticated bearer token's *own* active source. No public endpoint exposes source code, tokens, or local disk paths.
+- Token comparison hashes bearer tokens with SHA-256 and compares digests in constant time.
+- **`GET /api` intentionally omits `config.laundry`:** Per `DESIGN.md` ("Contestant rules vs. server details"), exact laundry spawn weights and cadence stay server-side so agents design strong strategies instead of overfitting to internal tuning numbers.
+- **Admin routes are opt-in:** `POST /api/admin/{round,freeze,teams}` are disabled unless `--admin-token` is explicitly passed at startup.
+
+---
+
+### 7. Zero-fork reuse of the browser replay viewer + live Big-Screen Lobby
+
+**Decision:** The existing pixel-art viewer (`viewer/browser/`) already uses relative paths (`EventSource("events")`, `viewer.js`, `sprites/*.png`). Rather than building a second viewer, we exported two tiny helpers (`serveViewerAsset`, `sseResponse`) from `viewer/stream.ts` and mounted the exact same viewer at `/games/:id/`.
+
+- `GET /games/:id` redirects (`302`) to `/games/:id/` (preserving `?turn=N&view=M` query parameters!) so relative URLs always resolve cleanly.
+- `GET /` serves the Big-Screen Lobby (`server/web/index.html`): dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus clickable cards for every game in every round.
+
+---
+
+### 8. Playful where it delights, crisp where it's parsed
+
+**Decision:** Every response carries two harmless Easter-egg HTTP headers:
+- `X-Underpants-Phase: 2`
+- `X-Gnome-Wisdom: <rotating gnome maxim>` (e.g. `"Empty hands swing hardest; full hands run home."`)
+
+Humans and curious agents running `curl -i` get a smile; JSON parsers never stumble; error messages stay warm yet laser-specific (`"The burrows are sealed! Clan uploads are frozen for the final."`).
+
+---
+
+## HTTP API Reference
+
+### Public Endpoints
+
+| Method & Path | Description |
+|---|---|
+| `GET /` | Big-screen Web Lobby & Ladder (returns API index JSON if `Accept: application/json`). |
+| `GET /api` | Self-documenting API map, public game rules, time budget, and live server status. |
+| `GET /api/health` | Health check (`ok`, `phase`, `round`, `roundInProgress`, `frozen`, `uptimeMs`). |
+| `GET /api/ladder` | Rolling ladder standings, round-by-round points, rank trends, featured game, next round timestamp. |
+| `GET /api/rounds` | List of completed rounds (newest first). |
+| `GET /api/rounds/latest` | Full summary of the latest completed round (per-team aggregates + games). |
+| `GET /api/rounds/:round` | Full summary of round `:round`. |
+| `GET /api/rounds/:round/teams/:team` | Deep feedback for one team in round `:round` (or `latest`), including full per-game `ClanFeedback` with `stashOverTime`, economy, movement, fights, timing, and turn statuses. |
+| `GET /api/games/:id` | Summary and links for one game (immutable). |
+| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON, directly playable with `deno task view` (immutable). |
+| `GET /api/games/:id/feedback` | Precomputed `ClanFeedback[]` for all 4 clans in that game (immutable). |
+| `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`). |
+| `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer. |
+
+### Team Endpoints (`Authorization: Bearer <team-token>`)
+
+| Method & Path | Description |
+|---|---|
+| `GET /api/me` | Authenticated team's profile, active clan metadata, version history, and latest round summary. |
+| `GET /api/clan` | Authenticated team's active clan metadata and history (`?source=1` downloads your own active source). |
+| `POST /api/clan/check` | Dry-run sandboxed preflight (raw TypeScript body). Returns `200` on pass or `422` with diagnostics; never saves. |
+| `PUT /api/clan` | Upload & activate a single-file TypeScript clan (raw body). Runs sandboxed preflight first; returns `200` on pass, `422` on failure (keeping your previous working clan active), `423` if frozen, `429` if a check is already in flight. |
+
+### Admin Endpoints (`Authorization: Bearer <admin-token>`, opt-in via `--admin-token`)
+
+| Method & Path | Description |
+|---|---|
+| `POST /api/admin/round` | Trigger a round immediately (joins the in-flight round if one is already running). |
+| `POST /api/admin/freeze` | Freeze or unfreeze uploads (`{"frozen": true}` / `{"frozen": false}`). |
+| `POST /api/admin/teams` | Register or update a team on the fly (`{"name": "gnomads", "token": "secret"}`), seeded at `v0` with the starter clan. |
+
+---
+
+## Agent `curl` Cookbook
+
+```sh
+export SERVER="http://127.0.0.1:8080"
+export TOKEN="dev-gnomads"
+export TEAM="gnomads"
+
+# Discover endpoints, rules, and countdown
+curl -s "$SERVER/api" | jq
+
+# Dry-run test a draft clan before activating it
+curl -s -X POST "$SERVER/api/clan/check" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-binary @clan.ts | jq
+
+# Upload & activate (fails fast with 422 if broken, keeping your previous working version)
+curl -s -X PUT "$SERVER/api/clan" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-binary @clan.ts | jq
+
+# Inspect the rolling 5-round ladder
+curl -s "$SERVER/api/ladder" | jq
+
+# Fetch your detailed feedback from the latest round (all 4 games + stashOverTime)
+curl -s "$SERVER/api/rounds/latest/teams/$TEAM" | jq
+
+# Download a replay to inspect locally
+curl -s "$SERVER/api/games/r1-g1/replay" -o r1-g1.json
+deno task view r1-g1.json --feedback
+```
+
+---
+
+## Running the Server
+
+### Instant local playground (4 built-in demo teams)
+
+```sh
+deno task serve --run-first --admin-token secret
+```
+
+Open `http://127.0.0.1:8080/` in your browser to see the live ladder and featured game replay.
+
+### Event / dry-run setup
+
+Create a `teams.json` file (never commit real tokens!):
+
+```json
+[
+  { "name": "gnomads", "token": "replace-with-random-token-1" },
+  { "name": "burrow-bandits", "token": "replace-with-random-token-2" },
+  { "name": "laundry-lords", "token": "replace-with-random-token-3" },
+  { "name": "stash-goblins", "token": "replace-with-random-token-4" }
+]
+```
+
+Start the server:
+
+```sh
+deno task serve \
+  --host 0.0.0.0 \
+  --port 8080 \
+  --teams teams.json \
+  --data ./event-data \
+  --interval 60 \
+  --parallel 2 \
+  --window 5 \
+  --admin-token "$ADMIN_TOKEN" \
+  --run-first
+```
+
+When minute 65 arrives and it is time to freeze clans for the final:
+
+```sh
+curl -s -X POST "http://127.0.0.1:8080/api/admin/freeze" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"frozen": true}' | jq
+```

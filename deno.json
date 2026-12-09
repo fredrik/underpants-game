@@ -1,7 +1,8 @@
 {
   "exclude": [
     ".worktrees/",
-    "replays/"
+    "replays/",
+    "server-data/"
   ],
   "imports": {
     "@std/assert": "jsr:@std/assert@1"
@@ -9,13 +10,14 @@
   "tasks": {
     "play": "deno run --allow-read --allow-run --allow-write --allow-env=COLORTERM,NO_COLOR,TERM --allow-net=127.0.0.1 play.ts",
     "view": "deno run --allow-read --allow-env=COLORTERM,NO_COLOR,TERM --allow-net=127.0.0.1 view.ts",
-    "test": "deno test --allow-read --allow-run --allow-net=127.0.0.1",
-    "check": "deno check *.ts engine/*.ts runner/*.ts play/*.ts viewer/*.ts clans/*.ts && deno check viewer/browser/viewer.js && deno lint && deno fmt --check"
+    "serve": "deno run --allow-read --allow-write --allow-run --allow-net serve.ts",
+    "test": "deno test --allow-read --allow-write --allow-run --allow-net=127.0.0.1",
+    "check": "deno check *.ts engine/*.ts runner/*.ts play/*.ts viewer/*.ts clans/*.ts server/*.ts && deno check viewer/browser/viewer.js && deno lint && deno fmt --check"
   },
   "fmt": {
     "lineWidth": 100,
     "exclude": [
-      "*.md"
+      "**/*.md"
     ]
   }
 }

@@ -151,7 +151,10 @@ Clans talk to the engine as JSON over stdin and stdout, so the engine does not d
 
 - An Azure VM with 16 virtual CPUs, started for the dry run and for the day. The laptop is for development and is the fallback.
 - A game needs four cores while its clans think. How many games the VM can run side by side without the time budget becoming unfair is measured at the dry run. Even two at a time finishes a full round of 10 games in under 20 seconds.
-- The server serves the ladder, the replays and the upload endpoint over one public address.
+- The server serves the ladder, the replays, the browser replay viewer (`/games/:id/`), and the upload endpoint (`PUT /api/clan`) over one public address.
+- Uploads run a synchronous sandboxed turn-1 preflight via `ClanRunner`: broken uploads fail fast (`422`) with diagnostics and never overwrite the team's previous working clan.
+- State (versioned submissions, rounds, replays, and precomputed feedback) is persisted atomically as plain files under a data directory so restarts mid-event lose nothing.
+- Full server architecture, design decisions, and HTTP API reference live in [docs/server.md](docs/server.md).
 
 ## Background
 

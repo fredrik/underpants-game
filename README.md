@@ -25,6 +25,7 @@ deno task play --serve               # and watch in a browser at http://127.0.0.
 deno task view replays/7.json        # play a replay back in the terminal
 deno task view replays/7.json --serve       # or in a browser
 deno task view replays/7.json --feedback    # every clan's feedback figures as JSON
+deno task serve --run-first          # contestant HTTP server + live ladder at http://127.0.0.1:8080/
 deno task test
 deno task check
 ```
@@ -39,10 +40,12 @@ Every clan runs in its own sandboxed process on the real time budget. A game wri
 | `runner/` | Runs one clan in a sandboxed Deno process: time caps, the bank, restarts. |
 | `play/` | The game loop, replays, the feedback figures and terminal playback. |
 | `viewer/` | The terminal renderer, and the browser page with its event stream. |
+| `server/` | The contestant HTTP server: upload preflight, matchmaking, round scheduler, rolling ladder, and big-screen lobby. |
 | `clans/` | The starter clan, reference clans and a bench that plays many games. |
 | `starter-kit/` | What the teams get. Not built yet. |
 
 ## Docs
 
 - [DESIGN.md](DESIGN.md) — full game rules, round structure, and architecture notes
+- [docs/server.md](docs/server.md) — contestant HTTP server design decisions, arguments, and API reference
 - [CLAUDE.md](CLAUDE.md) — project conventions and worktree workflow

@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Underpants Game — Live Ladder</title>
+    <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: #111318;
+      color: #e8eaf0;
+      font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    a {
+      color: #56b4e9;
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    /* Header */
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 1rem;
+      padding: 1rem 1.8rem;
+      background: #161922;
+      border-bottom: 1px solid #262c38;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .gnome-badge {
+      width: 44px;
+      height: 44px;
+      background-image: url("/sprites/gnomes.png");
+      background-size: 1200% 400%;
+      background-position: 90.9% 0%;
+      background-repeat: no-repeat;
+      image-rendering: pixelated;
+      flex: none;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .brand .tagline {
+      margin: 0;
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+    .clock {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: #1f2430;
+      border: 1px solid #333b4c;
+      color: #c9cfdb;
+    }
+    .pill.live {
+      background: #0f3a2c;
+      border-color: #009e73;
+      color: #7df3c9;
+    }
+    .pill.running {
+      background: #3d2c0a;
+      border-color: #e69f00;
+      color: #ffd573;
+    }
+    .pill.frozen {
+      background: #3b1c24;
+      border-color: #e05263;
+      color: #ff9ba7;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    #countdown {
+      font-variant-numeric: tabular-nums;
+      font-weight: 650;
+      color: #e8eaf0;
+      min-width: 11ch;
+      text-align: right;
+    }
+
+    /* Main two-column layout */
+    main {
+      display: grid;
+      grid-template-columns: minmax(340px, 1.05fr) minmax(400px, 1.25fr);
+      gap: 1.4rem;
+      padding: 1.4rem 1.8rem 2rem;
+      max-width: 1800px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1050px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: #171b24;
+      border: 1px solid #262c38;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.85rem 1.15rem;
+      border-bottom: 1px solid #242a36;
+      background: #1a1f2a;
+    }
+    .card-head h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #b4bccb;
+    }
+    .card-head .meta {
+      font-size: 0.82rem;
+      color: #8c95a8;
+    }
+
+    /* Ladder table */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th,
+    td {
+      padding: 0.65rem 0.9rem;
+      text-align: left;
+      border-bottom: 1px solid #222733;
+      font-variant-numeric: tabular-nums;
+    }
+    th {
+      font-size: 0.75rem;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: #7d8699;
+      font-weight: 650;
+    }
+    tr:last-child td {
+      border-bottom: 0;
+    }
+    td.num,
+    th.num {
+      text-align: right;
+    }
+    .rank {
+      font-weight: 800;
+      font-size: 1.15rem;
+      width: 2.6rem;
+    }
+    .rank-1 {
+      color: #f0e442;
+    }
+    .rank-2 {
+      color: #d5dce8;
+    }
+    .rank-3 {
+      color: #e69f00;
+    }
+    .team-cell {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .team-name {
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: #f3f5fa;
+    }
+    .ver {
+      font-size: 0.72rem;
+      padding: 0.08rem 0.42rem;
+      border-radius: 4px;
+      background: #242b3a;
+      color: #9aa3b5;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .trend {
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+    .trend.up {
+      color: #00c48c;
+    }
+    .trend.down {
+      color: #ff6b6b;
+    }
+    .trend.flat {
+      color: #5e6678;
+    }
+    .history {
+      display: flex;
+      gap: 0.28rem;
+      justify-content: flex-end;
+    }
+    .rpill {
+      display: inline-block;
+      min-width: 2.3ch;
+      padding: 0.1rem 0.35rem;
+      border-radius: 4px;
+      background: #222836;
+      color: #c9cfdb;
+      font-size: 0.78rem;
+      text-align: center;
+    }
+    .rpill.empty {
+      color: #525a6a;
+    }
+    .points-big {
+      font-size: 1.3rem;
+      font-weight: 800;
+      color: #ffffff;
+    }
+
+    /* Featured replay */
+    .right-col {
+      display: flex;
+      flex-direction: column;
+      gap: 1.4rem;
+    }
+    .viewer-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      min-height: 360px;
+      background: #0e1015;
+    }
+    .viewer-wrap iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+    .empty-stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.6rem;
+      height: 100%;
+      color: #8c95a8;
+      text-align: center;
+      padding: 2rem;
+    }
+    .empty-stage strong {
+      color: #e8eaf0;
+      font-size: 1.1rem;
+    }
+
+    /* Round games grid */
+    .games-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 0.75rem;
+      padding: 1rem;
+    }
+    .game-card {
+      background: #1d222e;
+      border: 1px solid #2b3242;
+      border-radius: 9px;
+      padding: 0.75rem 0.9rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .game-card.featured {
+      border-color: #56b4e9;
+      box-shadow: 0 0 0 1px #56b4e944;
+    }
+    .game-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.8rem;
+      color: #9aa3b5;
+    }
+    .game-top strong {
+      color: #e8eaf0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .seat-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 0.25rem;
+    }
+    .seat-list li {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.86rem;
+    }
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      flex: none;
+    }
+    .seat-score {
+      margin-left: auto;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .seat-pts {
+      color: #8c95a8;
+      font-size: 0.78rem;
+      min-width: 4ch;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    .game-links {
+      display: flex;
+      gap: 0.7rem;
+      font-size: 0.8rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid #282f3e;
+    }
+    select {
+      font: inherit;
+      font-size: 0.85rem;
+      color: #e8eaf0;
+      background: #232936;
+      border: 1px solid #394256;
+      border-radius: 6px;
+      padding: 0.25rem 0.5rem;
+    }
+
+    /* Agent cheat-sheet */
+    details.cheatsheet {
+      margin: 0 1.8rem 2rem;
+      max-width: calc(1800px - 3.6rem);
+      background: #171b24;
+      border: 1px solid #262c38;
+      border-radius: 12px;
+      padding: 0.8rem 1.15rem;
+    }
+    @media (min-width: 1800px) {
+      details.cheatsheet {
+        margin-left: auto;
+        margin-right: auto;
+      }
+    }
+    details.cheatsheet summary {
+      cursor: pointer;
+      font-weight: 650;
+      color: #b4bccb;
+      letter-spacing: 0.04em;
+    }
+    pre {
+      margin: 0.75rem 0 0;
+      padding: 0.85rem 1rem;
+      background: #0f1218;
+      border: 1px solid #242a36;
+      border-radius: 8px;
+      overflow-x: auto;
+      font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #d6dde8;
+    }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="gnome-badge" aria-hidden="true"></span>
+        <div>
+          <h1>Underpants Game</h1>
+          <p
+            class="tagline">Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit</p>
+        </div>
+      </div>
+      <div class="clock">
+        <span id="round-pill" class="pill">Round 0</span>
+        <span id="status-pill" class="pill live"><span class="dot"></span>Live</span>
+        <span id="countdown">Waiting&hellip;</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="card">
+        <div class="card-head">
+          <h2>Rolling Ladder</h2>
+          <span id="window-meta" class="meta">Last 5 rounds</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Team</th>
+              <th class="num">Rounds</th>
+              <th class="num">Avg Stash</th>
+              <th class="num">Points</th>
+            </tr>
+          </thead>
+          <tbody id="ladder-body">
+            <tr>
+              <td colspan="5" style="color: #8c95a8; padding: 1.5rem">Loading ladder&hellip;</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <div class="right-col">
+        <section class="card">
+          <div class="card-head">
+            <h2>Featured Game</h2>
+            <span id="featured-links" class="meta">Waiting for round 1</span>
+          </div>
+          <div id="viewer-wrap" class="viewer-wrap">
+            <div class="empty-stage">
+              <strong>The laundry baskets are warming up&hellip;</strong>
+              <span>Once round 1 finishes, the most eventful game plays right here.</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Round Games</h2>
+            <div>
+              <select id="round-select" aria-label="Choose round" hidden></select>
+            </div>
+          </div>
+          <div id="games-grid" class="games-grid">
+            <div style="color: #8c95a8">No games played yet.</div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <details class="cheatsheet">
+      <summary>Contestant Agent API Quickstart</summary>
+      <pre id="curl-help"></pre>
+    </details>
+
+    <script>
+    const CLAN_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
+    const ladderBody = document.getElementById("ladder-body");
+    const windowMeta = document.getElementById("window-meta");
+    const roundPill = document.getElementById("round-pill");
+    const statusPill = document.getElementById("status-pill");
+    const countdownEl = document.getElementById("countdown");
+    const viewerWrap = document.getElementById("viewer-wrap");
+    const featuredLinks = document.getElementById("featured-links");
+    const gamesGrid = document.getElementById("games-grid");
+    const roundSelect = document.getElementById("round-select");
+    const curlHelp = document.getElementById("curl-help");
+
+    const origin = location.origin;
+    curlHelp.textContent = [
+      `# 1. Discover endpoints and rules`,
+      `curl -s ${origin}/api | jq`,
+      ``,
+      `# 2. Dry-run check your clan before activating it`,
+      `curl -s -X POST ${origin}/api/clan/check -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
+      ``,
+      `# 3. Upload & activate your clan (runs a sandboxed turn-1 preflight first)`,
+      `curl -s -X PUT ${origin}/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
+      ``,
+      `# 4. Read the rolling ladder & your latest round feedback`,
+      `curl -s ${origin}/api/ladder | jq`,
+      `curl -s ${origin}/api/rounds/latest/teams/$TEAM | jq`,
+    ].join("\n");
+
+    let nextRoundAt = null;
+    let roundInProgress = false;
+    let shownFeaturedId = null;
+    let selectedRound = null;
+    let knownLatestRound = 0;
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c]);
+    }
+
+    function updateCountdown() {
+      if (roundInProgress) {
+        countdownEl.textContent = "Playing round…";
+        return;
+      }
+      if (!nextRoundAt) {
+        countdownEl.textContent = "Manual mode";
+        return;
+      }
+      const sec = Math.max(0, Math.ceil((Date.parse(nextRoundAt) - Date.now()) / 1000));
+      const m = Math.floor(sec / 60);
+      const s = String(sec % 60).padStart(2, "0");
+      countdownEl.textContent = `Next in ${m}:${s}`;
+    }
+
+    function renderLadder(data) {
+      nextRoundAt = data.nextRoundAt;
+      roundInProgress = data.roundInProgress;
+      roundPill.textContent = `Round ${data.currentRound}`;
+
+      if (data.frozen) {
+        statusPill.className = "pill frozen";
+        statusPill.innerHTML = '<span class="dot"></span>Burrows Sealed';
+      } else if (data.roundInProgress) {
+        statusPill.className = "pill running";
+        statusPill.innerHTML = '<span class="dot"></span>Running';
+      } else {
+        statusPill.className = "pill live";
+        statusPill.innerHTML = '<span class="dot"></span>Live';
+      }
+
+      if (data.roundsIncluded.length > 0) {
+        const first = data.roundsIncluded[0];
+        const last = data.roundsIncluded[data.roundsIncluded.length - 1];
+        windowMeta.textContent = first === last
+          ? `Round ${last} (window: ${data.windowRounds})`
+          : `Rounds ${first}–${last} (last ${data.windowRounds})`;
+      } else {
+        windowMeta.textContent = `Window: last ${data.windowRounds} rounds`;
+      }
+
+      if (data.standings.length === 0) {
+        ladderBody.innerHTML =
+          '<tr><td colspan="5" style="color:#8c95a8;padding:1.5rem">No teams registered yet.</td></tr>';
+      } else {
+        ladderBody.innerHTML = data.standings.map((row) => {
+          const rankClass = row.rank <= 3 ? `rank rank-${row.rank}` : "rank";
+          let trendHtml = '<span class="trend flat">&middot;</span>';
+          if (row.trend !== null && row.trend > 0) {
+            trendHtml = `<span class="trend up">&#9650;${row.trend}</span>`;
+          } else if (row.trend !== null && row.trend < 0) {
+            trendHtml = `<span class="trend down">&#9660;${Math.abs(row.trend)}</span>`;
+          }
+          const pills = row.roundPoints.map((p) =>
+            p === null ? '<span class="rpill empty">&ndash;</span>' : `<span class="rpill">${p}</span>`
+          ).join("");
+          return `<tr>
+            <td class="${rankClass}">${row.rank}</td>
+            <td>
+              <div class="team-cell">
+                <span class="team-name">${esc(row.team)}</span>
+                <span class="ver">v${row.activeVersion}</span>
+                ${trendHtml}
+              </div>
+            </td>
+            <td class="num"><div class="history">${
+            pills || '<span class="rpill empty">&ndash;</span>'
+          }</div></td>
+            <td class="num">${row.avgStash}</td>
+            <td class="num points-big">${row.points}</td>
+          </tr>`;
+        }).join("");
+      }
+
+      if (data.featuredGameId && data.featuredGameId !== shownFeaturedId) {
+        shownFeaturedId = data.featuredGameId;
+        viewerWrap.innerHTML = `<iframe src="/games/${esc(shownFeaturedId)}/" title="Featured game ${
+          esc(shownFeaturedId)
+        }"></iframe>`;
+        featuredLinks.innerHTML =
+          `<a href="/games/${
+            esc(shownFeaturedId)
+          }/" target="_blank">Full screen &#8599;</a> &middot; ` +
+          `<a href="/api/games/${esc(shownFeaturedId)}/feedback" target="_blank">Feedback JSON</a>`;
+      }
+      updateCountdown();
+    }
+
+    function renderRoundGames(round) {
+      if (!round || !round.games.length) {
+        gamesGrid.innerHTML = '<div style="color:#8c95a8">No games played yet.</div>';
+        return;
+      }
+      gamesGrid.innerHTML = round.games.map((g) => {
+        const isFeatured = g.id === round.featuredGameId;
+        const seats = g.teams.map((team, seat) => {
+          const ver = g.referenceSeats[seat] ? "house" : `v${g.versions[seat]}`;
+          return `<li>
+            <span class="swatch" style="background:${CLAN_COLORS[seat % CLAN_COLORS.length]}"></span>
+            <span>${esc(team)} <span class="ver">${ver}</span></span>
+            <span class="seat-score">${g.stashes[seat]}</span>
+            <span class="seat-pts">${g.points[seat]}pt</span>
+          </li>`;
+        }).join("");
+        return `<article class="game-card ${isFeatured ? "featured" : ""}">
+          <div class="game-top">
+            <strong>${esc(g.id)}</strong>
+            <span>seed ${g.seed}${isFeatured ? " &middot; featured" : ""}</span>
+          </div>
+          <ul class="seat-list">${seats}</ul>
+          <div class="game-links">
+            <a href="/games/${esc(g.id)}/" target="_blank">Watch</a>
+            <a href="/api/games/${esc(g.id)}/feedback" target="_blank">Feedback</a>
+            <a href="/api/games/${esc(g.id)}/replay" target="_blank">Replay</a>
+          </div>
+        </article>`;
+      }).join("");
+    }
+
+    async function loadRound(roundNumber) {
+      const res = await fetch(`/api/rounds/${roundNumber}`);
+      if (!res.ok) return;
+      renderRoundGames(await res.json());
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch("/api/ladder");
+        if (!res.ok) return;
+        const ladder = await res.json();
+        renderLadder(ladder);
+
+        if (ladder.currentRound > 0 && ladder.currentRound !== knownLatestRound) {
+          const followLatest = selectedRound === null || selectedRound === knownLatestRound;
+          knownLatestRound = ladder.currentRound;
+          roundSelect.hidden = false;
+          roundSelect.innerHTML = Array.from({ length: knownLatestRound }, (_, i) => {
+            const r = knownLatestRound - i;
+            return `<option value="${r}">Round ${r}</option>`;
+          }).join("");
+          if (followLatest) {
+            selectedRound = knownLatestRound;
+          }
+          roundSelect.value = String(selectedRound);
+          await loadRound(selectedRound);
+        }
+      } catch {
+        // Retry on the next tick.
+      }
+    }
+
+    roundSelect.addEventListener("change", () => {
+      selectedRound = Number(roundSelect.value);
+      loadRound(selectedRound);
+    });
+
+    refresh();
+    setInterval(refresh, 3000);
+    setInterval(updateCountdown, 1000);
+    </script>
+  </body>
+</html>

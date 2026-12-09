@@ -1,0 +1,686 @@
+// Contestant HTTP server: agent-first JSON API, sandboxed upload preflight,
+// rolling ladder, public replays, embedded browser replay viewer, and the
+// big-screen lobby page.
+
+import type { Config, TimeBudget } from "../engine/types.ts";
+import { replayFrames } from "../play/replay.ts";
+import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
+import { computeLadder } from "./ladder.ts";
+import { runPreflight } from "./preflight.ts";
+import type { RoundCoordinator } from "./rounds.ts";
+import { isValidTeamName, type ServerStore, sha256Hex } from "./store.ts";
+import type { LadderSnapshot, TeamRoundDetail } from "./types.ts";
+
+const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
+const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
+
+const GNOME_WISDOM = [
+  "Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.",
+  "Empty hands swing hardest; full hands run home.",
+  "Four burrows, one grid, infinite ambition.",
+  "Never leave underpants behind.",
+  "A gnome knocked out today wakes wiser in 20 turns.",
+  "Symmetry is a gift to gnomes who pay attention.",
+  "Every recruit must earn back its three underpants.",
+  "Two gnomes wanting the same tile go nowhere together.",
+];
+
+export type HttpServerOptions = {
+  store: ServerStore;
+  coordinator: RoundCoordinator;
+  config: Config;
+  budget: TimeBudget;
+  windowRounds: number;
+  adminToken?: string;
+  maxUploadBytes?: number;
+  signal?: AbortSignal;
+};
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function extractBearer(req: Request): string | null {
+  const header = req.headers.get("authorization");
+  if (!header) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? match[1].trim() : null;
+}
+
+async function readBoundedText(
+  req: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; status: number; error: string }> {
+  const lengthHeader = req.headers.get("content-length");
+  if (lengthHeader !== null) {
+    const declared = Number(lengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return {
+        ok: false,
+        status: 413,
+        error: `clan file is too large (limit is ${maxBytes} bytes)`,
+      };
+    }
+  }
+  if (!req.body) return { ok: true, text: "" };
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return {
+          ok: false,
+          status: 413,
+          error: `clan file is too large (limit is ${maxBytes} bytes)`,
+        };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
+}
+
+/** Public game parameters safe to share with contestants (omits internal laundry weights). */
+function publicRules(config: Config) {
+  return {
+    size: config.size,
+    clans: config.clans,
+    turns: config.turns,
+    startGnomes: config.startGnomes,
+    startStash: config.startStash,
+    recruitCost: config.recruitCost,
+    maxHp: config.maxHp,
+    healing: config.healing,
+    sleepTurns: config.sleepTurns,
+    vision: config.vision,
+  };
+}
+
+/** Builds the Fetch handler for the contestant HTTP server. */
+export function createServerHandler(
+  options: HttpServerOptions,
+): (req: Request) => Promise<Response> {
+  const {
+    store,
+    coordinator,
+    config,
+    budget,
+    windowRounds,
+    adminToken,
+    maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
+    signal,
+  } = options;
+
+  const startedAt = Date.now();
+  const inFlightPreflight = new Set<string>();
+  const adminHashPromise = adminToken ? sha256Hex(adminToken) : null;
+  let wisdomCounter = 0;
+
+  function gnomeHeaders(extra: Record<string, string> = {}): Headers {
+    const headers = new Headers(extra);
+    headers.set("x-underpants-phase", "2");
+    headers.set("x-gnome-wisdom", GNOME_WISDOM[wisdomCounter++ % GNOME_WISDOM.length]);
+    return headers;
+  }
+
+  function json(
+    body: unknown,
+    status = 200,
+    extra: Record<string, string> = {},
+  ): Response {
+    const headers = gnomeHeaders({
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...extra,
+    });
+    return new Response(JSON.stringify(body, null, 2) + "\n", { status, headers });
+  }
+
+  function publicJson(
+    body: unknown,
+    status = 200,
+    extra: Record<string, string> = {},
+  ): Response {
+    return json(body, status, { "access-control-allow-origin": "*", ...extra });
+  }
+
+  function apiError(status: number, error: string, hint?: string): Response {
+    return publicJson(hint ? { error, hint } : { error }, status);
+  }
+
+  async function requireTeam(req: Request): Promise<string | Response> {
+    const token = extractBearer(req);
+    if (!token) {
+      return apiError(
+        401,
+        "missing bearer token",
+        "Pass `Authorization: Bearer <your-team-token>`.",
+      );
+    }
+    const team = await store.authenticateTeam(token);
+    if (!team) {
+      return apiError(
+        401,
+        "unknown team token",
+        "Check that your Authorization Bearer token matches the one given to your team.",
+      );
+    }
+    return team;
+  }
+
+  async function requireAdmin(req: Request): Promise<Response | null> {
+    if (!adminHashPromise) {
+      return apiError(
+        503,
+        "admin endpoints are disabled",
+        "Start the server with `--admin-token <token>` to enable admin routes.",
+      );
+    }
+    const token = extractBearer(req);
+    if (!token) return apiError(401, "missing admin bearer token");
+    const expected = await adminHashPromise;
+    const actual = await sha256Hex(token);
+    if (!constantTimeEqual(actual, expected)) {
+      return apiError(403, "invalid admin token");
+    }
+    return null;
+  }
+
+  function buildLadder(): LadderSnapshot {
+    const rounds = store.allRounds();
+    const { roundsIncluded, standings } = computeLadder(rounds, store.ladderTeams(), windowRounds);
+    const latest = store.latestRound();
+    return {
+      currentRound: store.currentRound,
+      windowRounds,
+      roundsIncluded,
+      roundInProgress: coordinator.roundInProgress,
+      nextRoundAt: coordinator.nextRoundAt,
+      frozen: coordinator.frozen,
+      featuredGameId: latest?.featuredGameId ?? null,
+      standings,
+    };
+  }
+
+  function buildApiIndex() {
+    return {
+      name: "Underpants Game Server",
+      tagline: "Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.",
+      phase: 2,
+      status: {
+        currentRound: store.currentRound,
+        roundInProgress: coordinator.roundInProgress,
+        nextRoundAt: coordinator.nextRoundAt,
+        frozen: coordinator.frozen,
+        teams: store.teamNames().length,
+      },
+      rules: publicRules(config),
+      budget,
+      endpoints: {
+        lobby: "GET /",
+        health: "GET /api/health",
+        ladder: "GET /api/ladder",
+        rounds: "GET /api/rounds",
+        latestRound: "GET /api/rounds/latest",
+        roundDetail: "GET /api/rounds/:round",
+        teamRoundFeedback: "GET /api/rounds/:round/teams/:team",
+        gameSummary: "GET /api/games/:id",
+        gameReplay: "GET /api/games/:id/replay",
+        gameFeedback: "GET /api/games/:id/feedback",
+        gameViewer: "GET /games/:id/",
+        myProfile: "GET /api/me  (Authorization: Bearer <token>)",
+        myClanMeta: "GET /api/clan  (Authorization: Bearer <token>)",
+        myClanSource: "GET /api/clan?source=1  (Authorization: Bearer <token>)",
+        uploadClan: "PUT /api/clan  (Authorization: Bearer <token>, raw TypeScript body)",
+        dryRunCheck: "POST /api/clan/check  (Authorization: Bearer <token>, raw TypeScript body)",
+      },
+    };
+  }
+
+  async function handlePreflightAndUpload(
+    req: Request,
+    team: string,
+    save: boolean,
+  ): Promise<Response> {
+    if (save && coordinator.frozen) {
+      return apiError(
+        423,
+        "clans are frozen for the final",
+        "The burrows are sealed! No more uploads until the organizer unfreezes submissions.",
+      );
+    }
+    if (inFlightPreflight.has(team)) {
+      return apiError(
+        429,
+        "a preflight check is already running for your team",
+        "Hold your gnomes! Wait for your previous upload or check request to finish.",
+      );
+    }
+
+    const read = await readBoundedText(req, maxUploadBytes);
+    if (!read.ok) {
+      return apiError(read.status, read.error, "Keep your single-file clan under 256 KB.");
+    }
+    const source = read.text;
+    if (source.trim().length === 0) {
+      return apiError(
+        400,
+        "empty clan upload",
+        "Send the raw TypeScript source of your clan in the request body (e.g. `curl --data-binary @clan.ts`).",
+      );
+    }
+
+    inFlightPreflight.add(team);
+    try {
+      const preflight = await store.withTempClanFile(
+        source,
+        (path) => runPreflight(path, config, budget),
+      );
+
+      if (!preflight.ok) {
+        const current = store.teamSubmissions(team);
+        return json(
+          {
+            error: preflight.error ?? "clan failed preflight",
+            hint: preflight.hint,
+            preflight,
+            keptVersion: current?.active.version ?? 0,
+          },
+          422,
+        );
+      }
+
+      if (!save) {
+        return json({
+          team,
+          ok: true,
+          saved: false,
+          bytes: new TextEncoder().encode(source).byteLength,
+          preflight,
+          message: "Preflight passed! Your gnomes are ready to march when you PUT /api/clan.",
+        });
+      }
+
+      const submission = await store.saveSubmission(team, source, preflight);
+      const activeFromRound = store.currentRound + (coordinator.roundInProgress ? 2 : 1);
+      return json({
+        team,
+        activeFromRound,
+        submission,
+        message:
+          `Clan v${submission.version} passed preflight in ${preflight.ms} ms and is queued for round ${activeFromRound}!`,
+      });
+    } finally {
+      inFlightPreflight.delete(team);
+    }
+  }
+
+  return async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
+    const { pathname } = url;
+    const method = req.method;
+
+    // CORS preflight for agent/browser tools.
+    if (method === "OPTIONS" && pathname.startsWith("/api")) {
+      return new Response(null, {
+        status: 204,
+        headers: gnomeHeaders({
+          "access-control-allow-origin": "*",
+          "access-control-allow-methods": "GET, HEAD, PUT, POST, OPTIONS",
+          "access-control-allow-headers": "Authorization, Content-Type",
+        }),
+      });
+    }
+
+    // Lobby / Big-Screen UI (or API index if caller explicitly asks for JSON).
+    if (pathname === "/") {
+      if (method !== "GET" && method !== "HEAD") {
+        return apiError(405, "method not allowed");
+      }
+      const accept = req.headers.get("accept") ?? "";
+      if (accept.includes("application/json") && !accept.includes("text/html")) {
+        return publicJson(buildApiIndex());
+      }
+      const html = await Deno.readFile(LOBBY_HTML);
+      return new Response(html, {
+        headers: gnomeHeaders({
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+
+    // Reused sprites for the lobby page.
+    if (pathname.startsWith("/sprites/") && (method === "GET" || method === "HEAD")) {
+      const asset = await serveViewerAsset(pathname);
+      if (asset) return asset;
+    }
+
+    // Self-documenting API index.
+    if (pathname === "/api" || pathname === "/api/") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return publicJson(buildApiIndex());
+    }
+
+    if (pathname === "/api/health") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return publicJson({
+        ok: true,
+        phase: 2,
+        round: store.currentRound,
+        roundInProgress: coordinator.roundInProgress,
+        frozen: coordinator.frozen,
+        uptimeMs: Date.now() - startedAt,
+      });
+    }
+
+    if (pathname === "/api/ladder") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return publicJson(buildLadder());
+    }
+
+    if (pathname === "/api/rounds") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const rounds = store.allRounds().reverse().map((r) => {
+        const leader = r.teams.find((t) => !t.isReference) ?? r.teams[0] ?? null;
+        return {
+          round: r.round,
+          startedAt: r.startedAt,
+          finishedAt: r.finishedAt,
+          durationMs: r.durationMs,
+          featuredGameId: r.featuredGameId,
+          gameCount: r.games.length,
+          leader: leader ? { team: leader.team, points: leader.points } : null,
+        };
+      });
+      return publicJson({
+        currentRound: store.currentRound,
+        roundInProgress: coordinator.roundInProgress,
+        nextRoundAt: coordinator.nextRoundAt,
+        rounds,
+      });
+    }
+
+    // GET /api/rounds/:round and GET /api/rounds/:round/teams/:team
+    const roundTeamMatch = /^\/api\/rounds\/(latest|[0-9]+)\/teams\/([^/]+)$/.exec(pathname);
+    if (roundTeamMatch) {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const [, roundArg, rawTeam] = roundTeamMatch;
+      const team = decodeURIComponent(rawTeam);
+      const round = roundArg === "latest" ? store.latestRound() : store.getRound(Number(roundArg));
+      if (!round) {
+        return apiError(
+          404,
+          roundArg === "latest" ? "no rounds have finished yet" : `round ${roundArg} not found`,
+          "Check `GET /api/rounds` to see completed rounds.",
+        );
+      }
+      const teamSummary = round.teams.find((t) => t.team === team);
+      if (!teamSummary) {
+        return apiError(
+          404,
+          `team "${team}" did not play in round ${round.round}`,
+          `Teams in round ${round.round}: ${round.teams.map((t) => t.team).join(", ")}.`,
+        );
+      }
+      const games: TeamRoundDetail["games"] = [];
+      for (const entry of teamSummary.games) {
+        const doc = await store.readGameFeedback(entry.gameId);
+        if (!doc) continue;
+        games.push({
+          gameId: entry.gameId,
+          seed: doc.seed,
+          seat: entry.seat,
+          teams: doc.teams,
+          versions: doc.versions,
+          feedback: doc.clans[entry.seat],
+          replayUrl: `/api/games/${entry.gameId}/replay`,
+          viewerUrl: `/games/${entry.gameId}/?view=${entry.seat + 1}`,
+        });
+      }
+      const detail: TeamRoundDetail = {
+        round: round.round,
+        summary: teamSummary,
+        games,
+      };
+      return publicJson(detail);
+    }
+
+    const roundMatch = /^\/api\/rounds\/(latest|[0-9]+)$/.exec(pathname);
+    if (roundMatch) {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const roundArg = roundMatch[1];
+      const round = roundArg === "latest" ? store.latestRound() : store.getRound(Number(roundArg));
+      if (!round) {
+        return apiError(
+          404,
+          roundArg === "latest" ? "no rounds have finished yet" : `round ${roundArg} not found`,
+          "Wait for the first round to finish, then try again.",
+        );
+      }
+      return publicJson(round);
+    }
+
+    // GET /api/games/:id, /replay, /feedback
+    const gameMatch = /^\/api\/games\/([a-zA-Z0-9_-]+)(?:\/(replay|feedback))?$/.exec(pathname);
+    if (gameMatch) {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const [, gameId, sub] = gameMatch;
+      const summary = store.getGameSummary(gameId);
+      if (!summary) {
+        return apiError(404, `game "${gameId}" not found`);
+      }
+      const immutable = { "cache-control": "public, max-age=31536000, immutable" };
+      if (!sub) {
+        return publicJson(
+          {
+            ...summary,
+            replayUrl: `/api/games/${gameId}/replay`,
+            feedbackUrl: `/api/games/${gameId}/feedback`,
+            viewerUrl: `/games/${gameId}/`,
+          },
+          200,
+          immutable,
+        );
+      }
+      if (sub === "replay") {
+        const replay = await store.readReplay(gameId);
+        if (!replay) return apiError(404, `replay for "${gameId}" not found`);
+        return publicJson(replay, 200, immutable);
+      }
+      if (sub === "feedback") {
+        const doc = await store.readGameFeedback(gameId);
+        if (!doc) return apiError(404, `feedback for "${gameId}" not found`);
+        return publicJson(doc, 200, immutable);
+      }
+    }
+
+    // Embedded browser replay viewer at /games/:id/
+    const viewerRedirect = /^\/games\/([a-zA-Z0-9_-]+)$/.exec(pathname);
+    if (viewerRedirect) {
+      const gameId = viewerRedirect[1];
+      if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
+      return new Response(null, {
+        status: 302,
+        headers: gnomeHeaders({ location: `/games/${gameId}/${url.search}` }),
+      });
+    }
+
+    const viewerMatch = /^\/games\/([a-zA-Z0-9_-]+)(\/.*)$/.exec(pathname);
+    if (viewerMatch) {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const [, gameId, subpath] = viewerMatch;
+      if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
+      if (subpath === "/events") {
+        const replay = await store.readReplay(gameId);
+        if (!replay) return apiError(404, `replay for "${gameId}" not found`);
+        const feed = new GameFeed({
+          map: replay.map,
+          teams: replay.teams,
+          config: replay.config,
+        });
+        for (const frame of replayFrames(replay)) feed.push(frame);
+        feed.end();
+        return sseResponse(feed, signal);
+      }
+      const asset = await serveViewerAsset(subpath);
+      if (asset) return asset;
+      return apiError(404, "viewer asset not found");
+    }
+
+    // Authenticated team endpoints
+    if (pathname === "/api/me") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const team = await requireTeam(req);
+      if (team instanceof Response) return team;
+      const subs = store.teamSubmissions(team)!;
+      const latest = store.latestRound();
+      const latestTeam = latest?.teams.find((t) => t.team === team) ?? null;
+      return json({
+        team,
+        currentRound: store.currentRound,
+        roundInProgress: coordinator.roundInProgress,
+        nextRoundAt: coordinator.nextRoundAt,
+        frozen: coordinator.frozen,
+        submission: subs.active,
+        history: subs.history,
+        latestRound: latest && latestTeam ? { round: latest.round, ...latestTeam } : null,
+      });
+    }
+
+    if (pathname === "/api/clan") {
+      const team = await requireTeam(req);
+      if (team instanceof Response) return team;
+      if (method === "GET" || method === "HEAD") {
+        const wantSource = url.searchParams.get("source");
+        if (wantSource === "1" || wantSource === "true") {
+          const source = await store.readOwnClanSource(team);
+          if (source === null) return apiError(404, "clan source not found");
+          return new Response(source, {
+            headers: gnomeHeaders({
+              "content-type": "text/typescript; charset=utf-8",
+              "cache-control": "no-store",
+            }),
+          });
+        }
+        const subs = store.teamSubmissions(team)!;
+        return json({ team, active: subs.active, history: subs.history });
+      }
+      if (method === "PUT") {
+        return await handlePreflightAndUpload(req, team, true);
+      }
+      return apiError(
+        405,
+        "method not allowed",
+        "Use `PUT /api/clan` to upload or `GET /api/clan` to inspect.",
+      );
+    }
+
+    if (pathname === "/api/clan/check") {
+      if (method !== "POST") {
+        return apiError(
+          405,
+          "method not allowed",
+          "Use `POST /api/clan/check` with raw TypeScript source.",
+        );
+      }
+      const team = await requireTeam(req);
+      if (team instanceof Response) return team;
+      return await handlePreflightAndUpload(req, team, false);
+    }
+
+    // Admin endpoints (enabled only when `--admin-token` is set)
+    if (pathname === "/api/admin/round") {
+      if (method !== "POST") return apiError(405, "method not allowed");
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      const summary = await coordinator.runRoundNow();
+      if (!summary) {
+        return apiError(
+          409,
+          "no teams registered",
+          "Register at least one team before running a round.",
+        );
+      }
+      return json(summary);
+    }
+
+    if (pathname === "/api/admin/freeze") {
+      if (method !== "POST") return apiError(405, "method not allowed");
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      let body: unknown;
+      try {
+        body = await req.json();
+      } catch {
+        return apiError(
+          400,
+          "invalid JSON body",
+          'Send `{"frozen": true}` or `{"frozen": false}`.',
+        );
+      }
+      if (typeof (body as { frozen?: unknown })?.frozen !== "boolean") {
+        return apiError(400, "expected boolean `frozen` field");
+      }
+      const frozen = (body as { frozen: boolean }).frozen;
+      coordinator.setFrozen(frozen);
+      return json({
+        frozen,
+        message: frozen
+          ? "Burrows sealed! Clan uploads are frozen for the final."
+          : "Burrows reopened! Teams may upload clans again.",
+      });
+    }
+
+    if (pathname === "/api/admin/teams") {
+      if (method !== "POST") return apiError(405, "method not allowed");
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      let body: unknown;
+      try {
+        body = await req.json();
+      } catch {
+        return apiError(400, "invalid JSON body", 'Send `{"name": "gnomads", "token": "secret"}`.');
+      }
+      const { name, token } = (body ?? {}) as { name?: unknown; token?: unknown };
+      if (typeof name !== "string" || !isValidTeamName(name)) {
+        return apiError(400, "invalid team name", "Use 1-32 lowercase letters, digits, - or _.");
+      }
+      if (typeof token !== "string" || token.length < 4) {
+        return apiError(400, "token must be at least 4 characters");
+      }
+      const existed = store.hasTeam(name);
+      await store.registerTeam({ name, token });
+      return json(
+        {
+          team: name,
+          created: !existed,
+          activeVersion: store.teamSubmissions(name)!.active.version,
+        },
+        existed ? 200 : 201,
+      );
+    }
+
+    return apiError(
+      404,
+      `not found: ${pathname}`,
+      "Try `GET /api` for the full list of endpoints.",
+    );
+  };
+}

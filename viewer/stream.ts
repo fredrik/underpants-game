@@ -173,6 +173,27 @@ const PAGE_FILES: Record<string, { file: URL; type: string }> = {
   },
 };
 
+/** Serves one static asset of the browser viewer (`/` through `/sprites/*.png`), or null if unknown. */
+export async function serveViewerAsset(pathname: string): Promise<Response | null> {
+  const page = PAGE_FILES[pathname];
+  if (!page) return null;
+  return new Response(await Deno.readFile(page.file), {
+    headers: { "content-type": page.type, "cache-control": "no-cache" },
+  });
+}
+
+/** Builds the Server-Sent Events HTTP response for a game feed. */
+export function sseResponse(feed: GameFeed, signal?: AbortSignal): Response {
+  return new Response(feed.events(signal), {
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      // Keeps proxies from holding frames back.
+      "x-accel-buffering": "no",
+    },
+  });
+}
+
 /** Serves the page at `/` and the feed at `/events` as Server-Sent Events. Listens on 127.0.0.1 unless told otherwise. */
 export function serveFeed(
   feed: GameFeed,
@@ -195,22 +216,9 @@ export function serveFeed(
     if (pathname === "/events") {
       // A viewer that goes away cancels its stream. The server's signal closes
       // the rest, or they would keep a shutdown waiting for the game to end.
-      return new Response(feed.events(signal), {
-        headers: {
-          "content-type": "text/event-stream",
-          "cache-control": "no-cache",
-          // Keeps proxies from holding frames back.
-          "x-accel-buffering": "no",
-        },
-      });
+      return sseResponse(feed, signal);
     }
-    const page = PAGE_FILES[pathname];
-    if (page) {
-      return new Response(await Deno.readFile(page.file), {
-        headers: { "content-type": page.type, "cache-control": "no-cache" },
-      });
-    }
-    return new Response("not found", { status: 404 });
+    return await serveViewerAsset(pathname) ?? new Response("not found", { status: 404 });
   };
   return Deno.serve({ port, hostname, signal, onListen }, handler);
 }
