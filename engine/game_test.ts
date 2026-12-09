@@ -441,15 +441,17 @@ Deno.test("a knocked-out gnome does not pick up", () => {
 // 5. Carry
 // ---------------------------------------------------------------------------
 
-Deno.test("pickup takes one underpants from the tile", () => {
+Deno.test("pickup takes one underpants from the tile, until the gnome carries 2", () => {
   const game = fixture(place(OPEN, { "3,3": "a" }), {
-    underpants: [{ x: 3, y: 3, underpants: 2 }],
+    underpants: [{ x: 3, y: 3, underpants: 3 }],
   });
   const events = play(game, { a1: "pickup" });
   assertEquals(only(events, "pickup"), [{ type: "pickup", clan: 0, id: 1 }]);
   assertEquals(gnome(game, "a1")!.carrying, true);
-  assertEquals(game.frame().underpants, [{ x: 3, y: 3, underpants: 1 }]);
-  // A gnome carries one underpants at most.
+  assertEquals(game.frame().underpants, [{ x: 3, y: 3, underpants: 2 }]);
+  assertEquals(only(play(game, { a1: "pickup" }), "pickup").length, 1);
+  assertEquals(gnome(game, "a1")!.carried, 2);
+  // A gnome carries two underpants at most.
   assertEquals(only(play(game, { a1: "pickup" }), "pickup"), []);
   assertEquals(game.frame().underpants, [{ x: 3, y: 3, underpants: 1 }]);
 });

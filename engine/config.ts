@@ -10,7 +10,7 @@ export const DEFAULT_CONFIG: Config = {
   startStash: 6,
   recruitCost: 3,
   maxHp: 3,
-  carryCap: 1,
+  carryCap: 2,
   healing: 1,
   sleepTurns: 20,
   vision: 6,

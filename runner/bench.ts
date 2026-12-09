@@ -13,12 +13,12 @@ const budget = { ...DEFAULT_BUDGET, bankMs: 1e9 };
 function realisticState(turn: number): State {
   const rng = new Rng(turn);
   const pos = () => ({ x: rng.int(1, 46), y: rng.int(1, 46) });
-  const carry = (carrying: boolean) => ({ carrying, carried: Number(carrying) });
+  const carry = (carrying: boolean) => ({ carrying, carried: carrying ? rng.int(1, 2) : 0 });
   return {
     size: 48,
     turns: 300,
     clan: 0,
-    carryCap: 1,
+    carryCap: 2,
     burrows: [{ x: 5, y: 5 }, { x: 42, y: 5 }, { x: 42, y: 42 }, { x: 5, y: 42 }],
     turn,
     stashes: [14, 9, 22, 6],

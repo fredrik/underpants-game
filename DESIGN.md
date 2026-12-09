@@ -24,7 +24,7 @@ This is a working design. Numbers are starting values to be tuned once the engin
 
 The clan is a central brain: it gets one call per turn and returns orders for all its gnomes.
 
-1. **Orders:** each clan sees its own gnomes (including their HP), its stash, and everything in the 13 × 13 square around each of its gnomes, which is 6 tiles in every direction, diagonals included. That covers walls, underpants and how many lie on each tile, other clans' gnomes (with their clan, id and whether they carry, but not their HP), and burrows. Walls do not block sight. The clan answers with one action per gnome (`north`, `east`, `south`, `west`, `stay`, `pickup` or `drop`) and whether to recruit a new gnome. A missing or invalid action means `stay`.
+1. **Orders:** each clan sees its own gnomes (including their HP), its stash, and everything in the 13 × 13 square around each of its gnomes, which is 6 tiles in every direction, diagonals included. That covers walls, underpants and how many lie on each tile, other clans' gnomes (with their clan, id and how many underpants they carry, but not their HP), and burrows. Walls do not block sight. The clan answers with one action per gnome (`north`, `east`, `south`, `west`, `stay`, `pickup` or `drop`) and whether to recruit a new gnome. A missing or invalid action means `stay`.
 2. **Move:** all gnomes move at once, and the rule is the same for friends and enemies. `stay`, `pickup` and `drop` keep the gnome on its current tile.
    - A move into a wall or a burrow fails.
    - If several gnomes want the same tile, they all fail. If two gnomes want to swap places, both fail.
@@ -32,13 +32,13 @@ The clan is a central brain: it gets one call per turn and returns orders for al
    - Every move that is left then happens. So a gnome may step onto a tile that another gnome leaves, and four or more gnomes may rotate in a ring.
 3. **Fight:** all fights are settled at once, from where the gnomes stand after the move.
    - Every gnome starts and wakes with 3 HP.
-   - A fighter is an empty-handed gnome that is moving or staying. A gnome carrying underpants (even if ordering `drop`) or ordering `pickup` is not a fighter and deals no damage this turn. An empty-handed gnome ordering `drop` counts as staying.
+   - A fighter is an empty-handed gnome that is moving or staying. A gnome carrying any underpants (even if ordering `drop`) or ordering `pickup` is not a fighter and deals no damage this turn. An empty-handed gnome ordering `drop` counts as staying.
    - All other clans are hostile. Each gnome takes 1 damage for every enemy fighter next to it.
-4. **Knocked out:** any gnome at 0 HP or less drops its underpants on its tile, leaves the map, and sleeps in its burrow for 20 turns.
-5. **Carry:** three things happen, in this order.
-   - **Pick up:** an empty-handed gnome that ordered `pickup` on a tile with underpants picks up one underpants.
-   - **Drop:** a carrying gnome that ordered `drop` drops its underpants on its tile.
-   - **Deliver:** a carrying gnome next to its own burrow adds its underpants to the stash, becoming empty-handed. That includes underpants picked up this turn.
+4. **Knocked out:** any gnome at 0 HP or less drops all its underpants on its tile, leaves the map, and sleeps in its burrow for 20 turns.
+5. **Carry:** a gnome carries at most 2 underpants, the carry cap. Three things happen, in this order.
+   - **Pick up:** a gnome carrying fewer than 2 that ordered `pickup` on a tile with underpants picks up one underpants. Filling up from empty takes two turns.
+   - **Drop:** a carrying gnome that ordered `drop` drops all its underpants on its tile.
+   - **Deliver:** a carrying gnome next to its own burrow adds all its underpants to the stash, becoming empty-handed. That includes underpants picked up this turn.
 6. **Heal:** every surviving gnome next to its own burrow regains 1 HP, up to 3.
 7. **Wake:** a gnome that has slept its 20 turns appears at full HP (3) on a free tile next to its burrow, if one is open. One gnome wakes per turn: the one that has slept longest, then the one with the lowest id. The others wait.
 8. **Recruit:** if ordered, and a tile next to the burrow is free, and the stash holds at least 3 underpants, the clan pays 3 underpants and a new gnome appears there at full HP (3). Otherwise nothing happens and nothing is paid. A clan cannot recruit while all 8 tiles next to its burrow are occupied, and a gnome that woke this turn may have taken the last one. At most one gnome is recruited per turn.
@@ -48,8 +48,8 @@ Every clan's stash is public throughout the game.
 
 ### What a clan knows
 
-- **From the first turn:** the map size, the number of turns, every clan's burrow position, and the rules, including the symmetry. So every wall it sees tells it about three more. These facts are repeated in every turn's state, so a clan that is restarted mid-game needs nothing else.
-- **Each turn:** the turn number, every clan's stash, its own gnomes' HP, what its gnomes see (step 1), and its sleeping gnomes with the turn each is due to wake. Enemy gnomes' HP is hidden. Each gnome has an id that stays the same through the game. Ids are counted per clan in order of appearance and are never reused.
+- **From the first turn:** the map size, the number of turns, the carry cap, every clan's burrow position, and the rules, including the symmetry. So every wall it sees tells it about three more. These facts are repeated in every turn's state, so a clan that is restarted mid-game needs nothing else.
+- **Each turn:** the turn number, every clan's stash, its own gnomes' HP and how many underpants each carries, what its gnomes see (step 1), and its sleeping gnomes with the turn each is due to wake. Enemy gnomes' HP is hidden. Each gnome has an id that stays the same through the game. Ids are counted per clan in order of appearance and are never reused.
 - **Memory:** nothing is remembered for the clan. What it saw on earlier turns—including hits dealt to enemy gnomes—is its own job to keep.
 
 ### State and orders
@@ -73,7 +73,7 @@ We are deliberate about which mechanics we spell out to contestants and which st
 
 ### Winning
 
-A game lasts 300 turns. The score is the number of underpants in the stash at the end. Underpants still being carried count for nothing. Gnomes are worth nothing, so every recruit is an investment that has to pay back. Knocking out a carrying gnome drops its underpants on the spot for anyone to take. Nobody is ever out of the game: a knocked-out gnome always comes back.
+A game lasts 300 turns. The score is the number of underpants in the stash at the end. Underpants still being carried count for nothing. Gnomes are worth nothing, so every recruit is an investment that has to pay back. Knocking out a carrying gnome drops all its underpants on the spot for anyone to take, so a gnome with two risks twice as much on the way home. Nobody is ever out of the game: a knocked-out gnome always comes back.
 
 ### Starting values
 
@@ -86,6 +86,7 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 | Starting stash | 6 underpants |
 | Recruit cost | 3 underpants |
 | Max HP | 3 |
+| Carry cap | 2 underpants |
 | Burrow healing | 1 HP / turn |
 | Sleep after a knockout | 20 turns |
 | Vision | 6 tiles |
