@@ -41,7 +41,7 @@ function assertClean(f: ClanFeedback, label: string) {
   assertEquals(f.ignoredOrders, { unknownGnome: 0, invalidAction: 0 }, `${label}: ignored orders`);
 }
 
-for (const name of ["starter", "fighter"]) {
+for (const name of ["starter", "fighter", "insular"]) {
   Deno.test(`${name} out-gathers idle and delivers a healthy number of pairs`, async () => {
     for (const seed of [1, 2, 3]) {
       const players = [
