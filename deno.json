@@ -1,4 +1,8 @@
 {
+  "exclude": [
+    ".worktrees/",
+    "replays/"
+  ],
   "imports": {
     "@std/assert": "jsr:@std/assert@1"
   },
