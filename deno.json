@@ -1,0 +1,15 @@
+{
+  "imports": {
+    "@std/assert": "jsr:@std/assert@1"
+  },
+  "tasks": {
+    "test": "deno test",
+    "check": "deno check engine/*.ts && deno lint && deno fmt --check"
+  },
+  "fmt": {
+    "lineWidth": 100,
+    "exclude": [
+      "*.md"
+    ]
+  }
+}
