@@ -38,7 +38,7 @@ let lastTurn = 0;
 let wall = new Uint8Array(0);
 /** The last turn each tile was in view, 0 if never. */
 let seenAt = new Int32Array(0);
-/** Underpants seen and not since seen gone: tile to underpants. */
+/** Underpants seen and not since seen gone: tile to how many. */
 let piles = new Map<number, number>();
 /** Each gnome's tile and move last turn, to notice a move that failed. */
 let lastMoves = new Map<number, { at: number; action: Action }>();

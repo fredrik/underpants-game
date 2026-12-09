@@ -16,7 +16,7 @@ This is a working design. Numbers are starting values to be tuned once the engin
 - Burrows are far apart: no tile is next to two of them. The 8 tiles next to a burrow are always open.
 - The three starting gnomes stand next to their burrow, at spots that match under the map's rotation.
 - Every open tile is reachable from every other open tile, with multiple routes between areas, and every passage is at least two tiles wide: every open tile is part of an open 2 × 2 block.
-- At most one gnome per tile. A tile can hold any amount of underpants.
+- At most one gnome per tile. A tile can hold any number of underpants.
 - "Next to" always means the 8 surrounding tiles.
 - Fresh maps are generated for each round—a different map for each game in the round.
 
@@ -24,7 +24,7 @@ This is a working design. Numbers are starting values to be tuned once the engin
 
 The clan is a central brain: it gets one call per turn and returns orders for all its gnomes.
 
-1. **Orders:** each clan sees its own gnomes (including their HP), its stash, and everything in the 13 × 13 square around each of its gnomes, which is 6 tiles in every direction, diagonals included. That covers walls, underpants and how many underpants, other clans' gnomes (with their clan, id and whether they carry, but not their HP), and burrows. Walls do not block sight. The clan answers with one action per gnome (`north`, `east`, `south`, `west`, `stay`, `pickup` or `drop`) and whether to recruit a new gnome. A missing or invalid action means `stay`.
+1. **Orders:** each clan sees its own gnomes (including their HP), its stash, and everything in the 13 × 13 square around each of its gnomes, which is 6 tiles in every direction, diagonals included. That covers walls, underpants and how many lie on each tile, other clans' gnomes (with their clan, id and whether they carry, but not their HP), and burrows. Walls do not block sight. The clan answers with one action per gnome (`north`, `east`, `south`, `west`, `stay`, `pickup` or `drop`) and whether to recruit a new gnome. A missing or invalid action means `stay`.
 2. **Move:** all gnomes move at once, and the rule is the same for friends and enemies. `stay`, `pickup` and `drop` keep the gnome on its current tile.
    - A move into a wall or a burrow fails.
    - If several gnomes want the same tile, they all fail. If two gnomes want to swap places, both fail.

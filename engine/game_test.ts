@@ -540,7 +540,7 @@ Deno.test("a carrying gnome next to another clan's burrow does not deliver", () 
   assertEquals(game.stashes, [0, 0]);
 });
 
-Deno.test("underpants picked up next to the burrow is delivered the same turn", () => {
+Deno.test("underpants picked up next to the burrow are delivered the same turn", () => {
   const game = fixture(place(OPEN, { "2,2": "a" }), {
     underpants: [{ x: 2, y: 2, underpants: 3 }],
   });
