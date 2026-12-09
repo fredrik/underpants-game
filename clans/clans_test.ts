@@ -110,3 +110,24 @@ Deno.test("the fighter knocks out enemy gnomes", async () => {
   }
   assert(knockouts >= 3, `${knockouts} knockouts in three games`);
 });
+
+Deno.test("starter, fighter and insular mostly carry home as many underpants as the cap allows", async () => {
+  const config = DEFAULT_CONFIG;
+  for (const name of ["starter", "fighter", "insular"]) {
+    const players = await Promise.all([0, 1, 2, 3].map(() => fresh(name).then(localPlayer)));
+    const replay = await playGame(
+      {
+        seed: 5,
+        config,
+        budget: DEFAULT_BUDGET,
+        map: generateMap(5, config),
+        teams: players.map((_, i) => `${i}`),
+      },
+      players,
+    );
+    const loads = replayFrames(replay).flatMap((frame) => frame.events)
+      .flatMap((e) => e.type === "deliver" ? [e.count] : []);
+    const full = loads.filter((count) => count === config.carryCap).length;
+    assert(full > 0.75 * loads.length, `${name}: ${full} full loads of ${loads.length}`);
+  }
+});
