@@ -1,22 +1,12 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
+import { DEFAULT_CONFIG } from "../engine/config.ts";
 import type { Frame } from "../engine/types.ts";
 import { GameFeed, type GameStart, serveFeed } from "./stream.ts";
 
 const START: GameStart = {
   map: { size: 4, rows: ["####", "#..#", "#..#", "####"], burrows: [{ x: 1, y: 1 }] },
   teams: ["one", "two"],
-  config: {
-    size: 4,
-    clans: 2,
-    turns: 5,
-    startGnomes: 1,
-    startStash: 6,
-    recruitCost: 3,
-    maxHp: 3,
-    healing: 1,
-    sleepTurns: 20,
-    vision: 6,
-  },
+  config: { ...DEFAULT_CONFIG, size: 4, clans: 2, turns: 5, startGnomes: 1 },
 };
 
 function frame(turn: number): Frame {
