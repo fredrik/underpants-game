@@ -178,7 +178,8 @@ export type Event =
  * - `ok`: it answered in time.
  * - `invalid`: it answered in time, but not with an orders object.
  * - `timeout`: it went over the turn's cap and was restarted.
- * - `crash`: its process died and was restarted.
+ * - `crash`: its function threw, which keeps the process and its memory, or its
+ *   process died and was restarted, or it never managed to start.
  * - `out-of-time`: its bank is spent, so it is no longer asked.
  */
 export type TurnStatus = "ok" | "invalid" | "timeout" | "crash" | "out-of-time";
