@@ -1,0 +1,250 @@
+// The starter clan. Its gnomes find underpants, pick them up, carry them home
+// and explore when they know of none. It recruits a few gnomes early on.
+//
+// It gathers and does nothing else: it does not fight, does not keep out of
+// fights, does not heal on purpose, and ignores what enemies are up to.
+//
+// A clan is one function from the turn's state to the turn's orders. It may
+// keep memory in module variables between turns, but must cope with losing it:
+// a clan that crashes or runs out of time is restarted fresh mid-game.
+
+import type { Action, Direction, Orders, State } from "../engine/types.ts";
+
+/** Recruit until the clan has this many gnomes, awake and asleep. */
+const RECRUIT_UP_TO = 5;
+/** Stop recruiting this many turns before the end: a late gnome cannot pay back its 3 pairs. */
+const LAST_RECRUIT_BEFORE_END = 60;
+/** Recruiting costs this many pairs from the stash. */
+const RECRUIT_COST = 3;
+/** A tile not seen for this many turns is worth another look when exploring. */
+const STALE_AFTER = 40;
+/** Gnomes look this many tiles in every direction (a 13 × 13 square). */
+const VISION = 6;
+
+const STEPS: [Direction, number, number][] = [
+  ["north", 0, -1],
+  ["east", 1, 0],
+  ["south", 0, 1],
+  ["west", -1, 0],
+];
+
+// ---------------------------------------------------------------------------
+// Memory. Tiles are numbered y * size + x.
+// ---------------------------------------------------------------------------
+
+let size = 0;
+let lastTurn = 0;
+/** 1 for a tile known to be a wall. Unknown tiles are taken to be open. */
+let wall = new Uint8Array(0);
+/** The last turn each tile was in view, 0 if never. */
+let seenAt = new Int32Array(0);
+/** Underpants seen and not since seen gone: tile to pairs. */
+let piles = new Map<number, number>();
+
+/** Adds what the gnomes see this turn to memory. Starts over in a new game or after a restart. */
+function remember(state: State) {
+  if (state.size !== size || state.turn !== lastTurn + 1) {
+    size = state.size;
+    wall = new Uint8Array(size * size);
+    seenAt = new Int32Array(size * size);
+    piles = new Map();
+  }
+  lastTurn = state.turn;
+  // A tile in view that is not listed in `walls` or `underpants` is open and empty.
+  for (const g of state.gnomes) {
+    for (let y = Math.max(0, g.y - VISION); y <= Math.min(size - 1, g.y + VISION); y++) {
+      for (let x = Math.max(0, g.x - VISION); x <= Math.min(size - 1, g.x + VISION); x++) {
+        seenAt[y * size + x] = state.turn;
+        piles.delete(y * size + x);
+      }
+    }
+  }
+  for (const w of state.walls) wall[w.y * size + w.x] = 1;
+  for (const p of state.underpants) piles.set(p.y * size + p.x, p.pairs);
+}
+
+// ---------------------------------------------------------------------------
+// Paths
+// ---------------------------------------------------------------------------
+
+/**
+ * Steps needed from every tile to the nearest of `targets`, -1 where it cannot
+ * be reached. Nobody can step onto a wall or a burrow, so those are blocked.
+ */
+function distances(targets: number[], blocked: Uint8Array): Int32Array {
+  const dist = new Int32Array(size * size).fill(-1);
+  const queue = new Int32Array(size * size);
+  let head = 0, tail = 0;
+  for (const t of targets) {
+    if (dist[t] === -1) {
+      dist[t] = 0;
+      queue[tail++] = t;
+    }
+  }
+  while (head < tail) {
+    const k = queue[head++];
+    const x = k % size, y = (k - x) / size;
+    for (const [, dx, dy] of STEPS) {
+      const nx = x + dx, ny = y + dy, n = ny * size + nx;
+      if (nx < 0 || ny < 0 || nx >= size || ny >= size || blocked[n] || dist[n] !== -1) continue;
+      dist[n] = dist[k] + 1;
+      queue[tail++] = n;
+    }
+  }
+  return dist;
+}
+
+/**
+ * The moves worth trying from `k` on a distance map, best first: steps that
+ * get closer, then steps that keep the distance (to sidestep a gnome in the
+ * way), then `stay`.
+ */
+function choices(k: number, dist: Int32Array, blocked: Uint8Array): Action[] {
+  const x = k % size, y = (k - x) / size;
+  const here = dist[k] === -1 ? Infinity : dist[k];
+  const closer: Action[] = [], level: Action[] = [];
+  for (const [dir, dx, dy] of STEPS) {
+    const nx = x + dx, ny = y + dy, n = ny * size + nx;
+    if (nx < 0 || ny < 0 || nx >= size || ny >= size || blocked[n] || dist[n] === -1) continue;
+    if (dist[n] < here) closer.push(dir);
+    else if (dist[n] === here) level.push(dir);
+  }
+  return [...closer, ...level, "stay"];
+}
+
+function stepTo(k: number, action: Action): number {
+  const step = STEPS.find(([dir]) => dir === action);
+  return step ? k + step[2] * size + step[1] : k;
+}
+
+// ---------------------------------------------------------------------------
+// The turn
+// ---------------------------------------------------------------------------
+
+export default function (state: State): Orders {
+  remember(state);
+  const home = state.burrows[state.clan];
+
+  // Walls and burrows can never be stepped onto.
+  const blocked = wall.slice();
+  for (const b of state.burrows) blocked[b.y * size + b.x] = 1;
+  // Tiles where an enemy stands right now: do not walk into them this turn.
+  const enemyAt = new Set(state.enemies.map((e) => e.y * size + e.x));
+
+  // A carrying gnome delivers by standing on any of the 8 tiles next to its own burrow.
+  const doorstep: number[] = [];
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx !== 0 || dy !== 0) doorstep.push((home.y + dy) * size + home.x + dx);
+    }
+  }
+  const homeDist = distances(doorstep, blocked);
+
+  // Every gnome gets a list of moves to try, best first.
+  const plans = new Map<number, Action[]>();
+  /** Gnomes already headed for each pile; a pile takes as many gnomes as it has pairs. */
+  const headedFor = new Map<number, number>();
+  /** Where exploring gnomes are headed, so they spread out instead of following each other. */
+  const exploring: number[] = [];
+
+  // Carriers plan first so that they get the right of way.
+  const gnomes = [...state.gnomes].sort((a, b) =>
+    Number(b.carrying) - Number(a.carrying) || a.id - b.id
+  );
+  for (const g of gnomes) {
+    const k = g.y * size + g.x;
+    if (g.carrying) {
+      plans.set(g.id, choices(k, homeDist, blocked));
+      continue;
+    }
+    // Pick up only works for an empty-handed gnome standing on the pile.
+    if (piles.has(k)) {
+      plans.set(g.id, ["pickup"]);
+      headedFor.set(k, (headedFor.get(k) ?? 0) + 1);
+      continue;
+    }
+
+    // The nearest pile that still needs a gnome, else the nearest tile worth exploring.
+    const fromHere = distances([k], blocked);
+    let target = -1, best = Infinity;
+    for (const [p, pairs] of piles) {
+      const d = fromHere[p];
+      if (d >= 0 && d < best && (headedFor.get(p) ?? 0) < pairs && !enemyAt.has(p)) {
+        target = p;
+        best = d;
+      }
+    }
+    if (target >= 0) {
+      headedFor.set(target, (headedFor.get(target) ?? 0) + 1);
+    } else {
+      for (let t = 0; t < size * size; t++) {
+        const d = fromHere[t];
+        if (d <= 0 || d >= best || state.turn - seenAt[t] < STALE_AFTER && seenAt[t] > 0) continue;
+        const tx = t % size, ty = (t - tx) / size;
+        const crowded = exploring.some((e) => {
+          const ex = e % size, ey = (e - ex) / size;
+          return Math.abs(ex - tx) <= 2 * VISION && Math.abs(ey - ty) <= 2 * VISION;
+        });
+        if (!crowded) {
+          target = t;
+          best = d;
+        }
+      }
+      if (target >= 0) exploring.push(target);
+    }
+    plans.set(g.id, target >= 0 ? choices(k, distances([target], blocked), blocked) : ["stay"]);
+  }
+
+  // Keep the clan's gnomes out of each other's way. A move fails if two
+  // gnomes want the same tile, if two want to swap, or if a gnome walks into
+  // one that does not leave. Gnomes choose in order, and earlier ones have the
+  // right of way: a gnome whose tile is wanted steps aside, backwards if it must.
+  const actions: Record<number, Action> = {};
+  const from = new Map(gnomes.map((g) => [g.id, g.y * size + g.x]));
+  const to = new Map<number, number>();
+  const wanted = new Set<number>();
+  for (const g of gnomes) {
+    const here = from.get(g.id)!;
+    let options = plans.get(g.id)!;
+    if (wanted.has(here)) options = [...options, ...STEPS.map(([dir]) => dir), "stay"];
+    for (const action of options) {
+      const next = stepTo(here, action);
+      if (next !== here) {
+        if (blocked[next] || enemyAt.has(next) || wanted.has(next)) continue;
+        // A swap with a gnome that has already chosen.
+        if (gnomes.some((o) => to.get(o.id) === here && from.get(o.id) === next)) continue;
+      } else if (wanted.has(here)) continue;
+      actions[g.id] = action;
+      to.set(g.id, next);
+      wanted.add(next);
+      break;
+    }
+    if (!to.has(g.id)) {
+      actions[g.id] = "stay";
+      to.set(g.id, here);
+    }
+  }
+  // A gnome that could not step aside stays, so any gnome walking into its
+  // tile would fail: stop that one too, and so on down the line.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const g of gnomes) {
+      const here = from.get(g.id)!, next = to.get(g.id)!;
+      if (next === here) continue;
+      const stuck = gnomes.some((o) =>
+        o !== g && from.get(o.id) === next && (to.get(o.id) === next || to.get(o.id) === here)
+      );
+      if (stuck) {
+        actions[g.id] = "stay";
+        to.set(g.id, here);
+        changed = true;
+      }
+    }
+  }
+
+  const clanSize = state.gnomes.length + state.sleeping.length;
+  const recruit = clanSize < RECRUIT_UP_TO &&
+    state.turn <= state.turns - LAST_RECRUIT_BEFORE_END &&
+    state.stashes[state.clan] >= RECRUIT_COST;
+  return { actions, recruit };
+}
