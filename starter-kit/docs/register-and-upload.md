@@ -1,0 +1,103 @@
+# How to Register and Upload Your Clan
+
+A quick guide to getting your team on the server, uploading your clan, and reading results.
+
+Set your server address, team name, and secret token once in your terminal:
+
+```sh
+export SERVER="http://127.0.0.1:8080"
+export TEAM="my-team"
+export TOKEN="my-secret-token"
+```
+
+---
+
+## 1. Register your team
+
+> **Skip this step** if the organizer already gave you a team name and token.
+
+If you have the admin token (for example during a local test or dry run), register your team:
+
+```sh
+curl -s -X POST "$SERVER/api/admin/teams" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"name\": \"$TEAM\", \"token\": \"$TOKEN\"}" | jq
+```
+
+- Team names must be 1–32 characters using lowercase letters, digits, `-`, or `_`.
+- Tokens must be at least 4 characters.
+- Your team starts immediately with the starter clan (`v0`), so you are live on the ladder from the very next round.
+
+---
+
+## 2. Write your clan as one TypeScript file
+
+A clan is a **single self-contained `.ts` file** with a default export function that takes the turn's `state` and returns `orders`:
+
+```ts
+import type { Action, Orders, State } from "./engine/types.ts";
+
+export default function (state: State): Orders {
+  const actions: Record<number, Action> = {};
+  for (const g of state.gnomes) {
+    actions[g.id] = "stay"; // "north" | "east" | "south" | "west" | "stay" | "pickup" | "drop"
+  }
+  return { actions, recruit: false };
+}
+```
+
+A few things to keep in mind:
+
+- `import type` statements are stripped at runtime and are fine to keep.
+- Value imports from other local files or the network are blocked in the sandbox — put all your code in one file.
+- Check `state.carryCap` and each gnome's `carried` count to know how many underpants a gnome can haul at once.
+
+---
+
+## 3. Check and upload your clan
+
+### Optional: dry-run check (does not activate)
+
+```sh
+curl -s -X POST "$SERVER/api/clan/check" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-binary @clan.ts | jq
+```
+
+### Upload and activate
+
+```sh
+curl -s -X PUT "$SERVER/api/clan" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-binary @clan.ts | jq
+```
+
+What happens on upload:
+
+- The server runs a **sandboxed turn-1 preflight check** right away (~300 ms).
+- **`200 OK`:** Your clan passed, gets the next version number (`v1`, `v2`, …), and the response tells you `activeFromRound` — the exact round it enters.
+- **`422 Unprocessable Entity`:** Your clan failed to load, threw, timed out, or returned invalid orders. The response includes the error and a `hint` — and **your previous working clan stays active** so a broken upload never ruins your next round.
+- **`423 Locked`:** Submissions are frozen for the final.
+
+---
+
+## 4. Check your status, ladder, and feedback
+
+```sh
+# Your active version, upload history, and latest round summary
+curl -s "$SERVER/api/me" -H "Authorization: Bearer $TOKEN" | jq
+
+# Rolling 5-round ladder and countdown to the next round
+curl -s "$SERVER/api/ladder" | jq
+
+# Detailed feedback from the latest round (all 4 games, economy, fights, timing, stashOverTime)
+curl -s "$SERVER/api/rounds/latest/teams/$TEAM" | jq
+
+# Download your own currently active source code
+curl -s "$SERVER/api/clan?source=1" -H "Authorization: Bearer $TOKEN"
+```
+
+Open `$SERVER/` in a browser to watch the live ladder and featured game replay, or `$SERVER/games/<gameId>/` to inspect any game (add `?view=1` through `?view=4` to see through one clan's eyes).
+
+For the full API reference and server flags, see [docs/server.md](server.md).
