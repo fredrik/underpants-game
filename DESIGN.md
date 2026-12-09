@@ -16,7 +16,7 @@ This is a working design. Numbers are starting values to be tuned once the engin
 - Burrows are far apart: no tile is next to two of them. The 8 tiles next to a burrow are always open.
 - The three starting gnomes stand next to their burrow, at spots that match under the map's rotation.
 - Every open tile is reachable from every other open tile, with multiple routes between areas, and every passage is at least two tiles wide: every open tile is part of an open 2 × 2 block.
-- At most one gnome per tile. A tile can hold any number of pairs of underpants.
+- At most one gnome per tile. A tile can hold any amount of underpants.
 - "Next to" always means the 8 surrounding tiles.
 - Fresh maps are generated for each round—a different map for each game in the round.
 
@@ -24,7 +24,7 @@ This is a working design. Numbers are starting values to be tuned once the engin
 
 The clan is a central brain: it gets one call per turn and returns orders for all its gnomes.
 
-1. **Orders:** each clan sees its own gnomes (including their HP), its stash, and everything in the 13 × 13 square around each of its gnomes, which is 6 tiles in every direction, diagonals included. That covers walls, underpants and how many pairs, other clans' gnomes (with their clan, id and whether they carry, but not their HP), and burrows. Walls do not block sight. The clan answers with one action per gnome (`north`, `east`, `south`, `west`, `stay`, `pickup` or `drop`) and whether to recruit a new gnome. A missing or invalid action means `stay`.
+1. **Orders:** each clan sees its own gnomes (including their HP), its stash, and everything in the 13 × 13 square around each of its gnomes, which is 6 tiles in every direction, diagonals included. That covers walls, underpants and how many underpants, other clans' gnomes (with their clan, id and whether they carry, but not their HP), and burrows. Walls do not block sight. The clan answers with one action per gnome (`north`, `east`, `south`, `west`, `stay`, `pickup` or `drop`) and whether to recruit a new gnome. A missing or invalid action means `stay`.
 2. **Move:** all gnomes move at once, and the rule is the same for friends and enemies. `stay`, `pickup` and `drop` keep the gnome on its current tile.
    - A move into a wall or a burrow fails.
    - If several gnomes want the same tile, they all fail. If two gnomes want to swap places, both fail.
@@ -36,13 +36,13 @@ The clan is a central brain: it gets one call per turn and returns orders for al
    - All other clans are hostile. Each gnome takes 1 damage for every enemy fighter next to it.
 4. **Knocked out:** any gnome at 0 HP or less drops its underpants on its tile, leaves the map, and sleeps in its burrow for 20 turns.
 5. **Carry:** three things happen, in this order.
-   - **Pick up:** an empty-handed gnome that ordered `pickup` on a tile with underpants picks up one pair.
-   - **Drop:** a carrying gnome that ordered `drop` drops its pair on its tile.
-   - **Deliver:** a carrying gnome next to its own burrow adds its pair to the stash, becoming empty-handed. That includes a pair picked up this turn.
+   - **Pick up:** an empty-handed gnome that ordered `pickup` on a tile with underpants picks up one underpants.
+   - **Drop:** a carrying gnome that ordered `drop` drops its underpants on its tile.
+   - **Deliver:** a carrying gnome next to its own burrow adds its underpants to the stash, becoming empty-handed. That includes underpants picked up this turn.
 6. **Heal:** every surviving gnome next to its own burrow regains 1 HP, up to 3.
 7. **Wake:** a gnome that has slept its 20 turns appears at full HP (3) on a free tile next to its burrow, if one is open. One gnome wakes per turn: the one that has slept longest, then the one with the lowest id. The others wait.
-8. **Recruit:** if ordered, and a tile next to the burrow is free, and the stash holds at least 3 pairs, the clan pays 3 pairs and a new gnome appears there at full HP (3). Otherwise nothing happens and nothing is paid. A clan cannot recruit while all 8 tiles next to its burrow are occupied, and a gnome that woke this turn may have taken the last one. At most one gnome is recruited per turn.
-9. **Laundry:** new underpants appear in baskets of several pairs, in all four quarters at once, at spots that match under the map's rotation. Laundry is scarce and weighted toward the center and the borders between quarters so clans have to contest it.
+8. **Recruit:** if ordered, and a tile next to the burrow is free, and the stash holds at least 3 underpants, the clan pays 3 underpants and a new gnome appears there at full HP (3). Otherwise nothing happens and nothing is paid. A clan cannot recruit while all 8 tiles next to its burrow are occupied, and a gnome that woke this turn may have taken the last one. At most one gnome is recruited per turn.
+9. **Laundry:** new underpants appear in baskets of several underpants, in all four quarters at once, at spots that match under the map's rotation. Laundry is scarce and weighted toward the center and the borders between quarters so clans have to contest it.
 
 Every clan's stash is public throughout the game.
 
@@ -73,7 +73,7 @@ We are deliberate about which mechanics we spell out to contestants and which st
 
 ### Winning
 
-A game lasts 300 turns. The score is the number of pairs in the stash at the end. Pairs still being carried count for nothing. Gnomes are worth nothing, so every recruit is an investment that has to pay back. Knocking out a carrying gnome drops its underpants on the spot for anyone to take. Nobody is ever out of the game: a knocked-out gnome always comes back.
+A game lasts 300 turns. The score is the number of underpants in the stash at the end. Underpants still being carried count for nothing. Gnomes are worth nothing, so every recruit is an investment that has to pay back. Knocking out a carrying gnome drops its underpants on the spot for anyone to take. Nobody is ever out of the game: a knocked-out gnome always comes back.
 
 ### Starting values
 
@@ -83,8 +83,8 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 | Clans per game | 4 |
 | Turns | 300 |
 | Starting gnomes | 3 |
-| Starting stash | 6 pairs |
-| Recruit cost | 3 pairs |
+| Starting stash | 6 underpants |
+| Recruit cost | 3 underpants |
 | Max HP | 3 |
 | Burrow healing | 1 HP / turn |
 | Sleep after a knockout | 20 turns |
@@ -127,7 +127,7 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 - **Local play:** whether the teams get the engine to play games on their own machines is undecided. A seed fixes the map and the laundry. The replay file records the seed, the map, the team names and every clan's orders, so any game that has been played plays back exactly. Running a seed again gives the same game only if every clan is deterministic and none times out.
 - **Starter kit:** only what a team needs to write its first clan: a starter clan and an instruction file that tells the team's agent the rules and how to submit and read results. The engine is not part of it. The starter clan gathers underpants and does nothing else well, so every team finds early wins.
 - **Submitting:** a clan is a single file. One command uploads it with the team's token, and the server uses each team's latest upload when the round starts. No git access to set up.
-- **Feedback:** each round publishes JSON per clan: points, stash over time, economy breakdown (pairs picked up, delivered, dropped on knockout), movement efficiency (failed moves split by self-collision vs. enemy block, and idle gnome-turns), knockouts given and taken, recruits, ignored orders (unknown gnome ids and invalid actions), turn timing (`p50`, `p95` and `max` ms, as the server's clock measures it), and timeouts and crashes. Every game also has a replay file.
+- **Feedback:** each round publishes JSON per clan: points, stash over time, economy breakdown (underpants picked up, delivered, dropped on knockout), movement efficiency (failed moves split by self-collision vs. enemy block, and idle gnome-turns), knockouts given and taken, recruits, ignored orders (unknown gnome ids and invalid actions), turn timing (`p50`, `p95` and `max` ms, as the server's clock measures it), and timeouts and crashes. Every game also has a replay file.
 - **Visibility:** replays are public to all teams. Source is not.
 - **Agent spend:** not capped. There is no practical way to limit it.
 - **Viewer:** a web page with the ladder and a replay of one game per round, for the big screen. It shows frames that the engine derives by playing a replay back, each with the turn's events (hits, knockouts, deliveries). The replay's orders stay the source of truth, and the viewer sets the playback speed.

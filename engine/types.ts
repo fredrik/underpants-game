@@ -43,7 +43,7 @@ export type EnemyGnome = Pos & GnomeRef & {
 };
 
 /** Underpants lying on a tile. */
-export type Pile = Pos & { pairs: number };
+export type Pile = Pos & { underpants: number };
 
 /**
  * Everything a clan is told at the start of a turn.
@@ -124,8 +124,8 @@ export type LaundryConfig = {
   every: number;
   /** Baskets per quarter in each later batch. */
   baskets: number;
-  /** Pairs in one basket. */
-  pairs: number;
+  /** Underpants in one basket. */
+  underpants: number;
   /**
    * A spot's weight is `1 + center * c^sharpness + border * b^sharpness`, where c and b
    * run from 0 to 1 as the spot gets closer to the middle of the map and to the
@@ -174,7 +174,7 @@ export type Event =
   | (GnomeRef & { type: "hit"; damage: number; by: GnomeRef[] })
   | (GnomeRef & Pos & {
     type: "knockout";
-    droppedPair: boolean;
+    droppedUnderpants: boolean;
     dropped: number;
     wakes: number;
     by: ClanId[];

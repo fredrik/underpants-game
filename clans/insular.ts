@@ -17,9 +17,9 @@ import type { Action, Direction, Orders, OwnGnome, State } from "../engine/types
 
 /** Recruit until the clan has this many gnomes, awake and asleep. */
 const RECRUIT_UP_TO = 5;
-/** Stop recruiting this many turns before the end: a late gnome cannot pay back its 3 pairs. */
+/** Stop recruiting this many turns before the end: a late gnome cannot pay back its 3 underpants. */
 const LAST_RECRUIT_BEFORE_END = 60;
-/** Recruiting costs this many pairs from the stash. */
+/** Recruiting costs this many underpants from the stash. */
 const RECRUIT_COST = 3;
 /** A tile not seen for this many turns is worth another look when exploring. */
 const STALE_AFTER = 40;
@@ -45,7 +45,7 @@ let lastTurn = 0;
 let wall = new Uint8Array(0);
 /** The last turn each tile was in view, 0 if never. */
 let seenAt = new Int32Array(0);
-/** Underpants seen and not since seen gone: tile to pairs. */
+/** Underpants seen and not since seen gone: tile to underpants. */
 let piles = new Map<number, number>();
 /** Each gnome's tile and move last turn, to notice a move that failed. */
 let lastMoves = new Map<number, { at: number; action: Action }>();
@@ -73,7 +73,7 @@ function remember(state: State) {
     }
   }
   for (const w of state.walls) wall[w.y * size + w.x] = 1;
-  for (const p of state.underpants) piles.set(p.y * size + p.x, p.pairs);
+  for (const p of state.underpants) piles.set(p.y * size + p.x, p.underpants);
   for (const e of state.enemies) {
     sightings.set(`${e.clan}:${e.id}`, { at: e.y * size + e.x, turn: state.turn });
   }
@@ -278,7 +278,7 @@ export default function (state: State): Orders {
 
   // Every gnome gets a list of moves to try, best first.
   const plans = new Map<number, Action[]>();
-  /** Gnomes already headed for each pile; a pile takes as many gnomes as it has pairs. */
+  /** Gnomes already headed for each pile; a pile takes as many gnomes as it has underpants. */
   const headedFor = new Map<number, number>();
   /** Where exploring gnomes are headed, so they spread out instead of following each other. */
   const exploring: number[] = [];
@@ -312,9 +312,9 @@ export default function (state: State): Orders {
     // The nearest safe pile that still needs a gnome, else the nearest safe tile worth exploring.
     const fromHere = distances([k], danger[k] ? blocked : danger);
     let target = -1, best = Infinity;
-    for (const [p, pairs] of piles) {
+    for (const [p, underpants] of piles) {
       const d = fromHere[p];
-      if (d >= 0 && d < best && (headedFor.get(p) ?? 0) < pairs && !danger[p]) {
+      if (d >= 0 && d < best && (headedFor.get(p) ?? 0) < underpants && !danger[p]) {
         target = p;
         best = d;
       }

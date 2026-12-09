@@ -18,7 +18,7 @@ export const DEFAULT_CONFIG: Config = {
     first: 2,
     every: 15,
     baskets: 1,
-    pairs: 2,
+    underpants: 2,
     center: 6,
     border: 3,
     sharpness: 2,

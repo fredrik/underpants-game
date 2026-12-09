@@ -6,7 +6,7 @@ import type { Action, ClanId, Frame, Replay } from "../engine/types.ts";
 export type ClanFeedback = {
   clan: ClanId;
   team: string;
-  /** Pairs in the stash at the end: the score. */
+  /** Underpants in the stash at the end: the score. */
   stash: number;
   /** 3, 2, 1 and 0 by rank. Clans with the same stash share their points. */
   points: number;
@@ -15,9 +15,9 @@ export type ClanFeedback = {
   economy: {
     pickedUp: number;
     delivered: number;
-    /** Pairs put down with `drop`. */
+    /** Underpants put down with `drop`. */
     dropped: number;
-    /** Pairs lost when a carrying gnome was knocked out. */
+    /** Underpants lost when a carrying gnome was knocked out. */
     droppedOnKnockout: number;
     recruits: number;
   };
@@ -78,7 +78,7 @@ export function feedback(replay: Replay, frames: Frame[]): ClanFeedback[] {
           break;
         case "knockout":
           own.fights.knockoutsTaken++;
-          own.economy.droppedOnKnockout += event.dropped ?? Number(event.droppedPair);
+          own.economy.droppedOnKnockout += event.dropped ?? Number(event.droppedUnderpants);
           for (const clan of event.by) clans[clan].fights.knockoutsGiven++;
           break;
         case "pickup":

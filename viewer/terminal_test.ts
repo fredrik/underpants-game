@@ -35,7 +35,7 @@ const FRAME: Frame = {
     { clan: 3, id: 0, x: 2, y: 6, hp: 3, carrying: false },
   ],
   sleeping: [{ clan: 1, id: 1, wakes: 20 }, { clan: 2, id: 0, wakes: 9 }],
-  underpants: [{ x: 3, y: 2, pairs: 1 }, { x: 4, y: 5, pairs: 4 }],
+  underpants: [{ x: 3, y: 2, underpants: 1 }, { x: 4, y: 5, underpants: 4 }],
   events: [],
 };
 
@@ -90,8 +90,8 @@ Deno.test("plain: every clan, a carrier, piles and burrows are where they should
   assertEquals(at(5, 1), "b");
   assertEquals(at(5, 6), "C");
   assertEquals(at(2, 6), "d");
-  assertEquals(at(3, 2), "*"); // 1 pair
-  assertEquals(at(4, 5), "@"); // 4 pairs
+  assertEquals(at(3, 2), "*"); // 1 underpants
+  assertEquals(at(4, 5), "@"); // 4 underpants
   MAP.burrows.forEach((b, clan) => assertEquals(at(b.x, b.y), String(clan)));
 });
 
@@ -106,7 +106,7 @@ Deno.test("plain: a knockout marks its tile and the event line counts it", () =>
         id: 2,
         x: 3,
         y: 1,
-        droppedPair: false,
+        droppedUnderpants: false,
         dropped: 0,
         wakes: 25,
         by: [0],
@@ -137,7 +137,7 @@ Deno.test("colour: a hit gnome and a knockout tile change the map", () => {
         id: 2,
         x: 4,
         y: 4,
-        droppedPair: true,
+        droppedUnderpants: true,
         dropped: 1,
         wakes: 25,
         by: [0],
@@ -224,7 +224,7 @@ Deno.test("plain: no escape codes at all", () => {
         id: 2,
         x: 3,
         y: 1,
-        droppedPair: false,
+        droppedUnderpants: false,
         dropped: 0,
         wakes: 25,
         by: [0],

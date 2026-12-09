@@ -77,7 +77,7 @@ function remember(state: State) {
     let k = w.y * size + w.x;
     for (let q = 0; q < 4; q++, k = turned(k)) wall[k] = 1;
   }
-  for (const p of state.underpants) piles.set(p.y * size + p.x, p.pairs);
+  for (const p of state.underpants) piles.set(p.y * size + p.x, p.underpants);
 }
 
 function distances(targets: number[], blocked: Uint8Array): Int32Array {
@@ -314,9 +314,9 @@ export default function (state: State): Orders {
 
     // Gather, as the starter does.
     let target = -1, best = Infinity;
-    for (const [p, pairs] of piles) {
+    for (const [p, underpants] of piles) {
       const d = fromHere[p];
-      if (d >= 0 && d < best && (headedFor.get(p) ?? 0) < pairs && !enemyAt.has(p)) {
+      if (d >= 0 && d < best && (headedFor.get(p) ?? 0) < underpants && !enemyAt.has(p)) {
         target = p;
         best = d;
       }

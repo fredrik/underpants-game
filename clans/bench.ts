@@ -31,7 +31,7 @@ export type GameResult = {
   /** Turn times after turn 1 and on turn 1, by seat, in ms. */
   times: number[][];
   firstTurnMs: number[];
-  /** Pairs that appeared during the game, the first batch included, and pairs left lying at the end. */
+  /** Underpants that appeared during the game, the first batch included, and underpants left lying at the end. */
   laundry: number;
   leftLying: number;
   wallMs: number;
@@ -54,9 +54,9 @@ export async function playOne(files: string[], seed: number, config: Config): Pr
     const replay = await playGame({ seed, config, budget, map, teams: names }, players);
     const frames = replayFrames(replay);
     const last = frames[frames.length - 1];
-    let laundry = frames[0].underpants.reduce((sum, p) => sum + p.pairs, 0);
+    let laundry = frames[0].underpants.reduce((sum, p) => sum + p.underpants, 0);
     for (const frame of frames) {
-      for (const e of frame.events) if (e.type === "laundry") laundry += e.pairs;
+      for (const e of frame.events) if (e.type === "laundry") laundry += e.underpants;
     }
     return {
       seed,
@@ -69,7 +69,7 @@ export async function playOne(files: string[], seed: number, config: Config): Pr
       times: files.map((_, clan) => replay.turns.slice(1).map((turn) => turn[clan].ms)),
       firstTurnMs: files.map((_, clan) => replay.turns[0][clan].ms),
       laundry,
-      leftLying: last.underpants.reduce((sum, p) => sum + p.pairs, 0),
+      leftLying: last.underpants.reduce((sum, p) => sum + p.underpants, 0),
       wallMs: performance.now() - started,
       replay,
     };
@@ -212,7 +212,7 @@ export function report(results: GameResult[]): string {
   const lines = [
     table(rows),
     "",
-    `laundry per game: ${fmt(avg(results.map((r) => r.laundry)))} pairs appeared, ` +
+    `laundry per game: ${fmt(avg(results.map((r) => r.laundry)))} underpants appeared, ` +
     `${fmt(avg(results.map((r) => r.leftLying)))} left lying at the end`,
     `stash by seat: ${bySeat.map(fmt).join(", ")}`,
     `wall-clock per game: ${fmt(avg(results.map((r) => r.wallMs)) / 1000)} s average, ` +

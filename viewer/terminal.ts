@@ -84,8 +84,9 @@ const DIM = 0x8a8f99;
 const TEXT = 0xd8dbe2;
 const TRACK = 0x3a3f4a;
 
-/** 1 pair is a faint smudge, 6 or more full pink. */
-const pantsColour = (pairs: number) => mix(PANTS_LOW, PANTS_HIGH, Math.min(1, (pairs - 1) / 5));
+/** 1 underpants is a faint smudge, 6 or more full pink. */
+const pantsColour = (underpants: number) =>
+  mix(PANTS_LOW, PANTS_HIGH, Math.min(1, (underpants - 1) / 5));
 
 const clanOf = (clan: number) => CLANS[clan % CLANS.length];
 
@@ -225,7 +226,7 @@ function eventLine(frame: Frame, p: Painter): string {
   const parts = [
     [count("hit"), "hit", "hits", HIT],
     [count("knockout"), "knockout", "knockouts", KNOCKOUT],
-    [count("deliver"), "pair delivered", "pairs delivered", TEXT],
+    [count("deliver"), "underpants delivered", "underpants delivered", TEXT],
     [count("recruit"), "recruit", "recruits", TEXT],
     [count("wake"), "wake", "wakes", TEXT],
     [count("laundry"), "basket of laundry", "baskets of laundry", TEXT],
@@ -309,7 +310,7 @@ function blockMap(map: GameMap, frame: Frame, p: Painter, out: string[]) {
   const { size } = map;
   const px = Int32Array.from(terrain(map));
   const { knockouts, hit } = flashes(frame);
-  for (const u of frame.underpants) px[u.y * size + u.x] = pantsColour(u.pairs);
+  for (const u of frame.underpants) px[u.y * size + u.x] = pantsColour(u.underpants);
   map.burrows.forEach((b, clan) => px[b.y * size + b.x] = burrow(clan));
   for (const k of knockouts) px[k.y * size + k.x] = KNOCKOUT;
   for (const g of frame.gnomes) {
@@ -344,7 +345,7 @@ function blockMap(map: GameMap, frame: Frame, p: Painter, out: string[]) {
 function plainMap(map: GameMap, frame: Frame, out: string[]) {
   const rows = map.rows.map((r) => [...r]);
   const { knockouts } = flashes(frame);
-  for (const u of frame.underpants) rows[u.y][u.x] = u.pairs >= 3 ? "@" : "*";
+  for (const u of frame.underpants) rows[u.y][u.x] = u.underpants >= 3 ? "@" : "*";
   map.burrows.forEach((b, clan) => rows[b.y][b.x] = String(clan));
   for (const k of knockouts) rows[k.y][k.x] = "X";
   for (const g of frame.gnomes) {

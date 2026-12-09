@@ -55,7 +55,7 @@ export function laundrySpots(map: GameMap, settings: LaundryConfig): Spot[] {
 }
 
 /**
- * Draws `baskets` different spots by weight and puts a basket of `pairs` on
+ * Draws `baskets` different spots by weight and puts a basket of `underpants` on
  * each, turned into all four quarters. Piles come spot by spot, each in
  * quarter-turn order.
  */
@@ -63,19 +63,19 @@ export function drawLaundry(
   spots: Spot[],
   size: number,
   baskets: number,
-  pairs: number,
+  underpants: number,
   rng: Rng,
 ): Pile[] {
   const left = spots.slice();
   const piles: Pile[] = [];
-  for (let i = 0; i < baskets && left.length > 0 && pairs > 0; i++) {
+  for (let i = 0; i < baskets && left.length > 0 && underpants > 0; i++) {
     let total = 0;
     for (const s of left) total += s.weight;
     let r = rng.next() * total;
     let k = 0;
     while (k < left.length - 1 && r >= left[k].weight) r -= left[k++].weight;
     const [spot] = left.splice(k, 1);
-    for (let q = 0; q < 4; q++) piles.push({ ...rotate(spot, size, q), pairs });
+    for (let q = 0; q < 4; q++) piles.push({ ...rotate(spot, size, q), underpants });
   }
   return piles;
 }

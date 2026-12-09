@@ -77,7 +77,7 @@ Deno.test("a batch puts the same baskets in all four quarters, at different spot
   assertEquals(new Set(keys).size, 20);
   for (let i = 0; i < piles.length; i += 4) {
     for (let q = 0; q < 4; q++) {
-      assertEquals(piles[i + q], { ...rotate(piles[i], map.size, q), pairs: 3 });
+      assertEquals(piles[i + q], { ...rotate(piles[i], map.size, q), underpants: 3 });
     }
   }
 });

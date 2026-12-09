@@ -26,7 +26,7 @@
  * @typedef {{ kind: "hit"; at: Pos; from: Pos[]; damage: number; clan: number; victimKey: string; attackers: { key: string; at: Pos }[] }
  *   | { kind: "knockout"; at: Pos; from: Pos; clan: number; carrying: boolean; dir: number; variant: number }
  *   | { kind: "deliver"; at: Pos; to: Pos; clan: number; gnomeKey: string; variant: number }
- *   | { kind: "laundry"; at: Pos; pairs: number }
+ *   | { kind: "laundry"; at: Pos; underpants: number }
  *   | { kind: "arrive"; at: Pos; clan: number; recruit: boolean; gnomeKey: string }
  *   | { kind: "heal"; at: Pos; clan: number }} EffectShape
  * @typedef {EffectShape & { start: number; dur: number; frame: number }} Effect
@@ -420,7 +420,7 @@ function addEffects(i, now, animate, delay) {
         const k = key(e);
         const was = before.get(k);
         const pos = { x: e.x, y: e.y };
-        const carrying = was?.carrying ?? e.droppedPair;
+        const carrying = was?.carrying ?? e.droppedUnderpants;
         const dir = was && pos.x !== was.x
           ? (pos.x > was.x ? 1 : -1)
           : (facing.get(k) ?? defaultFacing(pos.x));
@@ -454,7 +454,7 @@ function addEffects(i, now, animate, delay) {
         break;
       }
       case "laundry":
-        add({ kind: "laundry", at: { x: e.x, y: e.y }, pairs: e.pairs }, 1000);
+        add({ kind: "laundry", at: { x: e.x, y: e.y }, underpants: e.underpants }, 1000);
         break;
       case "wake":
       case "recruit":
@@ -648,7 +648,7 @@ function label(text, x, y, size, fill) {
 }
 
 /**
- * A pair of underpants centred on (cx, cy), `w` tiles wide.
+ * One underpants centred on (cx, cy), `w` tiles wide.
  *
  * @param {number} cx
  * @param {number} cy
@@ -765,34 +765,34 @@ function drawBurrow(p, clan, pulse) {
   ctx.fill();
 }
 
-/** @param {number} x @param {number} y @param {number} pairs */
-function drawPile(x, y, pairs) {
+/** @param {number} x @param {number} y @param {number} underpants */
+function drawPile(x, y, underpants) {
   const cx = x + 0.5;
   const cy = y + 0.54;
   if (sprites.underpants && tilePx >= SPRITE_MIN_TILE_PX) {
     // Ground contact shadow so bright fabrics sit crisply on the floorboards.
     ctx.beginPath();
-    ctx.ellipse(cx, y + 0.82, pairs >= 3 ? 0.44 : 0.36, 0.11, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, y + 0.82, underpants >= 3 ? 0.44 : 0.36, 0.11, 0, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
     ctx.fill();
-    if (pairs >= 3) {
-      // Multi-pair jackpots show the overflowing wicker laundry basket.
+    if (underpants >= 3) {
+      // Jackpots of many underpants show the overflowing wicker laundry basket.
       drawPantsSprite(cx, y + 0.48, 1.06, BASKET_INDEX);
-    } else if (pairs === 2) {
+    } else if (underpants === 2) {
       const s = 0.78;
       drawPantsSprite(cx + 0.12, cy - 0.08, s * 0.95, tilePantsVariant(x, y, 1));
       drawPantsSprite(cx - 0.04, cy + 0.05, s, tilePantsVariant(x, y, 0));
     } else {
       drawPantsSprite(cx, cy, 0.84, tilePantsVariant(x, y, 0));
     }
-    if (pairs > 1) label(String(pairs), x + 0.84, y + 0.82, 0.52, "#ffffff");
+    if (underpants > 1) label(String(underpants), x + 0.84, y + 0.82, 0.52, "#ffffff");
     return;
   }
-  // Bigger with more pairs, up to five; the number says exactly how many.
-  const w = 0.62 + 0.06 * Math.min(pairs - 1, 5);
-  if (pairs > 1) pants(cx + 0.07, cy - 0.09, w, "#c9c4bc");
+  // Bigger with more underpants, up to five; the number says exactly how many.
+  const w = 0.62 + 0.06 * Math.min(underpants - 1, 5);
+  if (underpants > 1) pants(cx + 0.07, cy - 0.09, w, "#c9c4bc");
   pants(cx, cy, w, PANTS);
-  if (pairs > 1) label(String(pairs), x + 0.82, y + 0.8, 0.5, "#ffffff");
+  if (underpants > 1) label(String(underpants), x + 0.82, y + 0.8, 0.5, "#ffffff");
 }
 
 /**
@@ -847,7 +847,7 @@ function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 
     ctx.restore();
 
     if (carrying) {
-      // Hoist the carried pair clearly overhead between the gnome's raised hands.
+      // Hoist the carried underpants clearly overhead between the gnome's raised hands.
       const bob = pose === POSE.CARRY_1 || pose === POSE.CARRY_2 ? -0.04 : 0;
       drawPantsSprite(cx, footY - size * 0.86 + bob, 0.72, variant);
     }
@@ -1030,7 +1030,7 @@ function drawEffectUnder(e, t) {
       break;
     }
     case "deliver": {
-      // The burrow's rim lights up as the pair arrives.
+      // The burrow's rim lights up as the underpants arrive.
       const k = clamp((t - 0.5) / 0.5, 0, 1);
       if (k <= 0) break;
       ctx.globalAlpha = 1 - k;
@@ -1045,7 +1045,7 @@ function drawEffectUnder(e, t) {
 }
 
 /**
- * Effects over the gnomes: bursts, flying pairs and numbers.
+ * Effects over the gnomes: bursts, flying underpants and numbers.
  *
  * @param {Effect} e
  * @param {number} t progress, 0 to 1; below 0 before it starts
@@ -1105,7 +1105,7 @@ function drawEffectOver(e, t, move) {
       break;
     }
     case "deliver": {
-      // The pair hops from the gnome into the burrow.
+      // The underpants hop from the gnome into the burrow.
       const k = easeInOut(Math.min(1, t / 0.6));
       if (k >= 1) break;
       const x = e.at.x + (e.to.x - e.at.x) * k + 0.5;
@@ -1265,7 +1265,7 @@ function draw(now) {
     if (p) drawBurrow(p, c, pulses[c]);
   });
 
-  for (const p of f.underpants) if (seen(p)) drawPile(p.x, p.y, p.pairs);
+  for (const p of f.underpants) if (seen(p)) drawPile(p.x, p.y, p.underpants);
 
   for (const { e, t } of active) if (t >= 0 && knows(e)) drawEffectUnder(e, t);
 
@@ -1451,10 +1451,10 @@ function updatePanel() {
       const name = document.createElement("span");
       name.textContent = game?.teams[c] ?? "";
       name.style.color = CLAN_COLORS[c];
-      const pairs = document.createElement("span");
-      pairs.className = "pairs";
-      pairs.textContent = `${f.stashes[c]} pairs`;
-      li.append(placeEl, icon, name, pairs);
+      const underpants = document.createElement("span");
+      underpants.className = "underpants";
+      underpants.textContent = `${f.stashes[c]} underpants`;
+      li.append(placeEl, icon, name, underpants);
       return li;
     }));
   }

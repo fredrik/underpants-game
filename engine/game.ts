@@ -73,7 +73,7 @@ export class Game {
   #wall: Uint8Array;
   /** Clan + 1 on a burrow's tile, else 0. */
   #burrow: Int8Array;
-  #pairs: Int32Array;
+  #underpants: Int32Array;
   /** The gnome on each tile. */
   #at: (Gnome | undefined)[];
   /** By clan, sorted by id. */
@@ -102,7 +102,7 @@ export class Game {
     this.#size = size;
     this.#wall = new Uint8Array(size * size);
     this.#burrow = new Int8Array(size * size);
-    this.#pairs = new Int32Array(size * size);
+    this.#underpants = new Int32Array(size * size);
     this.#at = new Array(size * size).fill(undefined);
     this.#seen = new Uint32Array(size * size);
     for (let y = 0; y < size; y++) {
@@ -148,7 +148,7 @@ export class Game {
           carried: g.carried ?? (g.carrying ? 1 : 0),
         });
       }
-      for (const p of setup.underpants ?? []) this.#pairs[p.y * size + p.x] += p.pairs;
+      for (const p of setup.underpants ?? []) this.#underpants[p.y * size + p.x] += p.underpants;
       setup.stashes?.forEach((s, c) => (this.stashes[c] = s));
     } else {
       for (let c = 0; c < clans; c++) {
@@ -205,7 +205,7 @@ export class Game {
     for (const k of tiles) {
       const x = k % size, y = (k - x) / size;
       if (this.#wall[k]) walls.push({ x, y });
-      if (this.#pairs[k] > 0) underpants.push({ x, y, pairs: this.#pairs[k] });
+      if (this.#underpants[k] > 0) underpants.push({ x, y, underpants: this.#underpants[k] });
       const g = this.#at[k];
       if (g && g.clan !== clan) {
         enemies.push({
@@ -249,9 +249,9 @@ export class Game {
     const size = this.#size;
     const underpants: Pile[] = [];
     for (let k = 0; k < size * size; k++) {
-      if (this.#pairs[k] > 0) {
+      if (this.#underpants[k] > 0) {
         const x = k % size;
-        underpants.push({ x, y: (k - x) / size, pairs: this.#pairs[k] });
+        underpants.push({ x, y: (k - x) / size, underpants: this.#underpants[k] });
       }
     }
     return {
@@ -400,7 +400,7 @@ export class Game {
       knocked = true;
       const k = g.y * size + g.x;
       const dropped = g.carried;
-      this.#pairs[k] += dropped;
+      this.#underpants[k] += dropped;
       this.#at[k] = undefined;
       const wakes = turn + cfg.sleepTurns;
       this.#sleeping[g.clan].push({ clan: g.clan, id: g.id, wakes });
@@ -411,7 +411,7 @@ export class Game {
         id: g.id,
         x: g.x,
         y: g.y,
-        droppedPair: dropped > 0,
+        droppedUnderpants: dropped > 0,
         dropped,
         wakes,
         by,
@@ -426,15 +426,15 @@ export class Game {
     const cap = cfg.carryCap ?? 1;
     for (const g of awake) {
       const k = g.y * size + g.x;
-      if (action[slot.get(g)!] === "pickup" && g.carried < cap && this.#pairs[k] > 0) {
-        this.#pairs[k]--;
+      if (action[slot.get(g)!] === "pickup" && g.carried < cap && this.#underpants[k] > 0) {
+        this.#underpants[k]--;
         g.carried++;
         events.push({ type: "pickup", clan: g.clan, id: g.id });
       }
     }
     for (const g of awake) {
       if (action[slot.get(g)!] === "drop" && g.carried > 0) {
-        this.#pairs[g.y * size + g.x] += g.carried;
+        this.#underpants[g.y * size + g.x] += g.carried;
         events.push({ type: "drop", clan: g.clan, id: g.id, count: g.carried });
         g.carried = 0;
       }
@@ -605,10 +605,10 @@ export class Game {
       this.#spots,
       this.#size,
       baskets,
-      this.config.laundry.pairs,
+      this.config.laundry.underpants,
       this.#rng,
     );
-    for (const p of piles) this.#pairs[p.y * this.#size + p.x] += p.pairs;
+    for (const p of piles) this.#underpants[p.y * this.#size + p.x] += p.underpants;
     return piles;
   }
 }

@@ -6,7 +6,10 @@ const hoard: unknown[] = [];
 export default function (state: State): Orders {
   if (state.turn === 2) {
     while (true) {
-      hoard.push({ pairs: [hoard.length, hoard.length + 1], name: "underpants" + hoard.length });
+      hoard.push({
+        underpants: [hoard.length, hoard.length + 1],
+        name: "underpants" + hoard.length,
+      });
     }
   }
   return {};

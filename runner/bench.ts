@@ -36,7 +36,7 @@ function realisticState(turn: number): State {
       ...carry(rng.next() < 0.3),
     })),
     walls: Array.from({ length: 600 }, pos),
-    underpants: Array.from({ length: 40 }, () => ({ ...pos(), pairs: rng.int(1, 6) })),
+    underpants: Array.from({ length: 40 }, () => ({ ...pos(), underpants: rng.int(1, 6) })),
   };
 }
 

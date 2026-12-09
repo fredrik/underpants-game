@@ -23,7 +23,7 @@ function state(turn: number): State {
     sleeping: [{ id: 2, wakes: 30 }],
     enemies: [{ clan: 1, id: 0, x: 9, y: 9, carrying: false, carried: 0 }],
     walls: [{ x: 0, y: 0 }, { x: 1, y: 0 }],
-    underpants: [{ x: 7, y: 7, pairs: 3 }],
+    underpants: [{ x: 7, y: 7, underpants: 3 }],
   };
 }
 

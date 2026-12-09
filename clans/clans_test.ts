@@ -42,7 +42,7 @@ function assertClean(f: ClanFeedback, label: string) {
 }
 
 for (const name of ["starter", "fighter", "insular"]) {
-  Deno.test(`${name} out-gathers idle and delivers a healthy number of pairs`, async () => {
+  Deno.test(`${name} out-gathers idle and delivers a healthy number of underpants`, async () => {
     for (const seed of [1, 2, 3]) {
       const players = [
         localPlayer(await fresh(name)),
@@ -74,7 +74,7 @@ for (const name of ["starter", "fighter", "insular"]) {
       assertClean(after[seat], `seat ${seat}`);
       // Delivered in the last 100 turns, by the third copy alone.
       const late = after[seat].stashOverTime[300] - after[seat].stashOverTime[200];
-      assert(late >= 4, `seat ${seat}: ${late} pairs in the last 100 turns`);
+      assert(late >= 4, `seat ${seat}: ${late} underpants in the last 100 turns`);
       assert(
         after[seat].stash >= 0.75 * plain[seat].stash,
         `seat ${seat}: ${after[seat].stash} with wipes, ${plain[seat].stash} without`,

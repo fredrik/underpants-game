@@ -6,8 +6,8 @@
 //   .      open
 //   0-3    the burrow of clan 0-3
 //   a-d    an empty-handed gnome of clan 0-3, on an open tile
-//   A-D    the same, carrying a pair
-//   *      one pair of underpants on an open tile
+//   A-D    the same, carrying underpants
+//   *      one underpants on an open tile
 //
 // Gnome ids are counted per clan in reading order, so the first `a` is a1.
 // The game has as many clans as the fixture has burrows. Laundry is off and
@@ -59,7 +59,7 @@ export function parseFixture(rows: string[]): { map: GameMap; setup: Setup } {
       else if (ch >= "a" && ch <= "d") gnomes.push({ clan: ch.charCodeAt(0) - 97, x, y });
       else if (ch >= "A" && ch <= "D") {
         gnomes.push({ clan: ch.charCodeAt(0) - 65, x, y, carrying: true });
-      } else if (ch === "*") underpants.push({ x, y, pairs: 1 });
+      } else if (ch === "*") underpants.push({ x, y, underpants: 1 });
       else if (ch !== ".") throw new Error(`unknown fixture character ${ch}`);
       return ".";
     }).join("");
@@ -177,7 +177,7 @@ export function seatClan(state: State, cap = 6): Orders {
   const toSeat0 = (p: Pos) => rotate(p, size, -clan);
   const key = (p: Pos) => p.y * size + p.x;
   const home = toSeat0(state.burrows[clan]);
-  const piles = state.underpants.map((p) => ({ ...toSeat0(p), pairs: p.pairs }))
+  const piles = state.underpants.map((p) => ({ ...toSeat0(p), underpants: p.underpants }))
     .sort((a, b) => a.y - b.y || a.x - b.x);
   // Tiles not worth stepping onto: walls, burrows and own gnomes.
   const blocked = new Set<number>();

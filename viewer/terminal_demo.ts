@@ -53,9 +53,9 @@ function start(): Frame {
       const r = rotations(p)[clan];
       gnomes.push(gnome(clan, id, r.x, r.y));
     });
-    for (const [x, y, pairs] of [[14, 14, 2], [22, 23, 6], [8, 30, 4]]) {
+    for (const [x, y, count] of [[14, 14, 2], [22, 23, 6], [8, 30, 4]]) {
       const r = rotations({ x, y })[clan];
-      underpants.push({ x: r.x, y: r.y, pairs });
+      underpants.push({ x: r.x, y: r.y, underpants: count });
     }
   }
   return { turn: 0, stashes: [6, 6, 6, 6], gnomes, sleeping: [], underpants, events: [] };
@@ -84,11 +84,11 @@ function midGame(turn: number, fight: "brewing" | "now" | "after"): Frame {
   ];
   if (fight !== "after") gnomes.push(gnome(2, 3, 23, 22, fight === "brewing" ? 3 : 1, true));
   const underpants: Pile[] = [
-    { x: 14, y: 14, pairs: 1 },
-    { x: 33, y: 33, pairs: 2 },
-    { x: 24, y: 24, pairs: 3 },
-    { x: 15, y: 39, pairs: 5 },
-    { x: 39, y: 15, pairs: 8 },
+    { x: 14, y: 14, underpants: 1 },
+    { x: 33, y: 33, underpants: 2 },
+    { x: 24, y: 24, underpants: 3 },
+    { x: 15, y: 39, underpants: 5 },
+    { x: 39, y: 15, underpants: 8 },
   ];
   const sleeping = [{ clan: 2, id: 0, wakes: turn + 9 }];
   const events: Event[] = [];
@@ -100,7 +100,7 @@ function midGame(turn: number, fight: "brewing" | "now" | "after"): Frame {
     );
   }
   if (fight === "after") {
-    underpants.push({ x: 23, y: 22, pairs: 1 });
+    underpants.push({ x: 23, y: 22, underpants: 1 });
     sleeping.push({ clan: 2, id: 3, wakes: turn + 20 });
     events.push(
       { type: "hit", clan: 2, id: 3, damage: 2, by: [{ clan: 0, id: 4 }, { clan: 1, id: 2 }] },
@@ -110,13 +110,13 @@ function midGame(turn: number, fight: "brewing" | "now" | "after"): Frame {
         id: 3,
         x: 23,
         y: 22,
-        droppedPair: true,
+        droppedUnderpants: true,
         dropped: 1,
         wakes: turn + 20,
         by: [0, 1],
       },
       { type: "deliver", clan: 0, id: 0, count: 1 },
-      { type: "laundry", x: 39, y: 15, pairs: 4 },
+      { type: "laundry", x: 39, y: 15, underpants: 4 },
     );
   }
   const stashes = stashAt(turn);
