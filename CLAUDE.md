@@ -5,6 +5,7 @@ A turn-based game where clans of gnomes compete to haul underpants home, built f
 - `DESIGN.md` is the working design. Read it before proposing or building anything, and keep it up to date when the design changes.
 - Everything is TypeScript on Deno: engine, server, starter kit and viewer.
 - Use the game's own words: gnome, clan, burrow, stash, underpants. Nothing team-facing (starter kit, instruction file, slides) mentions other games.
+- Underpants are always called "underpants". Never "pair", "pairs", "pants", "item", "loot" or any other word, in prose, code, comments, identifiers or UI text. "Underpants" is both singular and plural: "one underpants", "three underpants", not "a pair of underpants".
 
 ## Starter kit
 
