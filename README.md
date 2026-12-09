@@ -13,6 +13,35 @@ A turn-based game where clans of gnomes compete to haul underpants home. Teams i
 - **Central brain:** each turn your clan receives visible game state (gnomes, stash, walls, underpants, enemy gnomes, burrows) and returns an action per gnome (move, stay, pickup, or drop) and whether to recruit
 - **Winning:** the clan with the most pairs of underpants in its stash after 300 turns wins
 
+## Running it
+
+Deno is pinned in `mise.toml`. With mise, put `mise exec --` in front of the commands below, or have mise activated in your shell.
+
+```sh
+deno task play                       # four starter clans, a random seed
+deno task play clans/fighter.ts      # the fighter against three starters
+deno task play a.ts b.ts c.ts d.ts --seed 7 --watch    # then play it back in the terminal
+deno task play --serve               # and watch in a browser at http://127.0.0.1:8017/
+deno task view replays/7.json        # play a replay back in the terminal
+deno task view replays/7.json --serve       # or in a browser
+deno task view replays/7.json --feedback    # every clan's feedback figures as JSON
+deno task test
+deno task check
+```
+
+Every clan runs in its own sandboxed process on the real time budget. A game writes its replay to `replays/<seed>.json`. In the browser, `?turn=120` opens the game paused on that turn.
+
+## Layout
+
+| Directory | What |
+|---|---|
+| `engine/` | The rules: one turn at a time, no I/O. Also the map generator, laundry, and the shared types in `types.ts`. |
+| `runner/` | Runs one clan in a sandboxed Deno process: time caps, the bank, restarts. |
+| `play/` | The game loop, replays, the feedback figures and terminal playback. |
+| `viewer/` | The terminal renderer, and the browser page with its event stream. |
+| `clans/` | The starter clan, reference clans and a bench that plays many games. |
+| `starter-kit/` | What the teams get. Not built yet. |
+
 ## Docs
 
 - [DESIGN.md](DESIGN.md) — full game rules, round structure, and architecture notes
