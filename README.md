@@ -29,7 +29,7 @@ deno task test
 deno task check
 ```
 
-Every clan runs in its own sandboxed process on the real time budget. A game writes its replay to `replays/<seed>.json`. In the browser, `?turn=120` opens the game paused on that turn.
+Every clan runs in its own sandboxed process on the real time budget. A game writes its replay to `replays/<seed>.json`. In the browser, `?turn=120` opens the game paused on that turn. Click a clan in the panel, or press 1 to 4, to see the game through that clan's eyes, with what it has not seen in the dark; 0 or Escape shows everything again. `?view=2` opens with that clan's view, and goes with `?turn=N`.
 
 ## Layout
 

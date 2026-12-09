@@ -182,7 +182,7 @@ Deno.test("shutting the server down closes streams of a game still going", async
   assertEquals(feed.viewers, 0);
 });
 
-Deno.test("the page is served at / and its script at /viewer.js", async () => {
+Deno.test("the page is served at /, with its scripts at /viewer.js and /sight.js", async () => {
   await withServer(new GameFeed(START), async (base) => {
     const page = await fetch(`${base}/`);
     assertEquals(page.status, 200);
@@ -193,7 +193,13 @@ Deno.test("the page is served at / and its script at /viewer.js", async () => {
     const script = await fetch(`${base}/viewer.js`);
     assertEquals(script.status, 200);
     assertStringIncludes(script.headers.get("content-type")!, "javascript");
-    assertStringIncludes(await script.text(), "EventSource");
+    const text = await script.text();
+    assertStringIncludes(text, "EventSource");
+    assertStringIncludes(text, `from "./sight.js"`);
+    const sight = await fetch(`${base}/sight.js`);
+    assertEquals(sight.status, 200);
+    assertStringIncludes(sight.headers.get("content-type")!, "javascript");
+    assertStringIncludes(await sight.text(), "export class Sight");
   });
 });
 

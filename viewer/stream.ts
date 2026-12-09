@@ -2,6 +2,7 @@
 //
 //   GET /           the page (viewer/browser/index.html)
 //   GET /viewer.js  the page's script (viewer/browser/viewer.js)
+//   GET /sight.js   what a clan sees, which the script imports (viewer/browser/sight.js)
 //   GET /events     the game:
 //     event: start  data: GameStart
 //     event: frame  data: Frame, frame 0 first, then one per turn
@@ -147,6 +148,10 @@ const PAGE_FILES: Record<string, { file: URL; type: string }> = {
   },
   "/viewer.js": {
     file: new URL("./browser/viewer.js", import.meta.url),
+    type: "text/javascript; charset=utf-8",
+  },
+  "/sight.js": {
+    file: new URL("./browser/sight.js", import.meta.url),
     type: "text/javascript; charset=utf-8",
   },
 };

@@ -21,17 +21,18 @@
  * Something drawn over the map for a while after a turn's event. `start` and
  * `dur` are in ms on the page's clock; `frame` is the frame it belongs to.
  * Hits and knockouts leave a faint mark while their frame is on screen.
+ * `clan` is the clan it happened to, if any.
  *
- * @typedef {{ kind: "hit"; at: Pos; from: Pos[]; damage: number }
+ * @typedef {{ kind: "hit"; at: Pos; from: Pos[]; damage: number; clan: number }
  *   | { kind: "knockout"; at: Pos; from: Pos; clan: number; carrying: boolean }
  *   | { kind: "deliver"; at: Pos; to: Pos; clan: number }
  *   | { kind: "laundry"; at: Pos; pairs: number }
  *   | { kind: "arrive"; at: Pos; clan: number; recruit: boolean }
- *   | { kind: "heal"; at: Pos }} EffectShape
+ *   | { kind: "heal"; at: Pos; clan: number }} EffectShape
  * @typedef {EffectShape & { start: number; dur: number; frame: number }} Effect
  */
 
-export {};
+import { IN_VIEW, REMEMBERED, Sight } from "./sight.js";
 
 /** By clan. Chosen to stay distinct for colour-blind viewers; the terminal viewer uses the same. */
 const CLAN_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
@@ -75,6 +76,7 @@ const ranking = $("ranking", HTMLOListElement);
 const turnEl = $("turn", HTMLElement);
 const turnsEl = $("turns", HTMLElement);
 const liveEl = $("live", HTMLElement);
+const seenByEl = $("seenby", HTMLElement);
 const clansEl = $("clans", HTMLElement);
 const scrub = $("scrub", HTMLElement);
 const speedEl = $("speed", HTMLSelectElement);
@@ -117,6 +119,18 @@ let stepMs = 0;
 /** @type {Effect[]} */
 let effects = [];
 
+/** The clan whose eyes the map is seen through, or -1 to see everything. */
+let view = -1;
+/** What every clan has seen so far, built up as the frames arrive. */
+/** @type {Sight | null} */
+let sight = null;
+/** The chosen clan's knowledge of each tile at the frame shown, or null with no clan chosen. */
+/** @type {Uint8Array | null} */
+let levels = null;
+/** The fog over the map, drawn once per frame shown, clan and size. */
+const fog = document.createElement("canvas");
+let fogKey = "";
+
 /** Device pixels per tile. A whole number, so tile edges land on pixel edges. */
 let tilePx = 1;
 /** The map's ground and walls, drawn once per size. */
@@ -129,7 +143,7 @@ const scrubParts = {
   knob: /** @type {HTMLElement} */ (scrub.querySelector(".knob")),
 };
 
-/** @type {{ rank: HTMLElement; stash: HTMLElement; stats: HTMLElement }[]} */
+/** @type {{ row: HTMLElement; rank: HTMLElement; stash: HTMLElement; stats: HTMLElement }[]} */
 let rows = [];
 
 /** @param {{ clan: number; id: number }} g */
@@ -285,7 +299,7 @@ function addEffects(i, now, animate, delay) {
         const victim = at.get(key(e));
         if (!victim) break;
         const from = e.by.flatMap((g) => at.get(key(g)) ?? []);
-        add({ kind: "hit", at: victim, from, damage: e.damage }, 650);
+        add({ kind: "hit", at: victim, from, damage: e.damage, clan: e.clan }, 650);
         break;
       }
       case "knockout": {
@@ -312,7 +326,7 @@ function addEffects(i, now, animate, delay) {
         break;
       case "heal": {
         const g = at.get(key(e));
-        if (g) add({ kind: "heal", at: g }, 500);
+        if (g) add({ kind: "heal", at: g, clan: e.clan }, 500);
         break;
       }
     }
@@ -473,7 +487,7 @@ function drawPile(x, y, pairs) {
   const cx = x + 0.5;
   const cy = y + 0.55;
   // Bigger with more pairs, up to five; the number says exactly how many.
-  const w = 0.5 + 0.08 * Math.min(pairs - 1, 5);
+  const w = 0.62 + 0.06 * Math.min(pairs - 1, 5);
   if (pairs > 1) pants(cx + 0.07, cy - 0.09, w, "#c9c4bc");
   pants(cx, cy, w, PANTS);
   if (pairs > 1) label(String(pairs), x + 0.82, y + 0.8, 0.5, "#ffffff");
@@ -492,6 +506,12 @@ function drawPile(x, y, pairs) {
 function drawGnome(cx, cy, clan, carrying) {
   const color = CLAN_COLORS[clan];
   const dark = shade(color, 0.6);
+  // Drawn a quarter larger than its tile's middle, so it reads from the back of
+  // the room; the hat tip may reach into the tile above.
+  ctx.save();
+  ctx.translate(cx, cy + 0.04);
+  ctx.scale(1.25, 1.25);
+  ctx.translate(-cx, -cy);
   ctx.lineJoin = "round";
 
   // Shadow.
@@ -537,7 +557,8 @@ function drawGnome(cx, cy, clan, carrying) {
   ctx.strokeStyle = dark;
   ctx.stroke();
 
-  if (carrying) pants(cx + 0.16, cy + 0.18, 0.44, PANTS);
+  if (carrying) pants(cx + 0.14, cy + 0.16, 0.48, PANTS);
+  ctx.restore();
 }
 
 /** HP pips under a hurt gnome. @param {number} cx @param {number} cy @param {number} hp @param {number} max */
@@ -756,6 +777,92 @@ function drawEffectOver(e, t, move) {
   ctx.globalAlpha = 1;
 }
 
+/** Dark enough that walls do not show through where the clan has never looked. */
+const FOG = [9, 11, 15];
+/** How much of the map a remembered tile still shows, 0 to 1. */
+const REMEMBERED_SHOWS = 0.4;
+
+/**
+ * A canvas one pixel per tile, with the fog's colour at `alpha(level)` per tile.
+ *
+ * @param {Uint8Array} tileLevels
+ * @param {number} n
+ * @param {(level: number) => number} alpha 0 to 255
+ */
+function tileImage(tileLevels, n, alpha) {
+  const small = document.createElement("canvas");
+  small.width = n;
+  small.height = n;
+  const c = /** @type {CanvasRenderingContext2D} */ (small.getContext("2d"));
+  const img = c.createImageData(n, n);
+  for (let k = 0; k < tileLevels.length; k++) {
+    img.data.set([...FOG, alpha(tileLevels[k])], k * 4);
+  }
+  c.putImageData(img, 0, 0);
+  return small;
+}
+
+/**
+ * Builds the chosen clan's fog for the frame shown, unless it is already
+ * built for this frame, clan and size.
+ */
+function updateFog() {
+  if (!game || !sight || view < 0 || !frames.length) {
+    levels = null;
+    fogKey = "";
+    return;
+  }
+  const key = `${pos} ${view} ${tilePx}`;
+  if (key === fogKey) return;
+  fogKey = key;
+  const n = game.map.size;
+  const tileLevels = sight.levels(view, pos, frames[pos]);
+  levels = tileLevels;
+
+  const px = n * tilePx;
+  if (fog.width !== px) {
+    fog.width = px;
+    fog.height = px;
+  }
+  const f = /** @type {CanvasRenderingContext2D} */ (fog.getContext("2d"));
+  f.clearRect(0, 0, px, px);
+  const dim = Math.round(255 * (1 - REMEMBERED_SHOWS));
+  // Tiles drawn as one pixel each, scaled up without smoothing, keep sharp tile edges.
+  f.imageSmoothingEnabled = false;
+  f.drawImage(tileImage(tileLevels, n, (l) => (l === IN_VIEW ? 0 : dim)), 0, 0, px, px);
+  // The soft edge: the view, scaled up smoothly, lifts the fog for half a tile
+  // past its border. It ends at tile centres, so it stays on the tile grid.
+  f.globalCompositeOperation = "destination-out";
+  f.imageSmoothingEnabled = true;
+  f.imageSmoothingQuality = "high";
+  f.globalAlpha = 0.7;
+  f.drawImage(tileImage(tileLevels, n, (l) => (l === IN_VIEW ? 255 : 0)), 0, 0, px, px);
+  // Never-seen tiles go fully dark afterwards, sharp, so the soft edge reveals nothing there.
+  f.globalCompositeOperation = "source-over";
+  f.globalAlpha = 1;
+  f.imageSmoothingEnabled = false;
+  f.drawImage(
+    tileImage(tileLevels, n, (l) => (l === IN_VIEW || l === REMEMBERED ? 0 : 255)),
+    0,
+    0,
+    px,
+    px,
+  );
+}
+
+/** True if the chosen clan sees tile `p` now, or no clan is chosen. @param {Pos} p */
+function seen(p) {
+  if (!levels || !game) return true;
+  return levels[p.y * game.map.size + p.x] === IN_VIEW;
+}
+
+/** True if the chosen clan would know of effect `e`: its own, or in view. @param {Effect} e */
+function knows(e) {
+  if (!levels) return true;
+  if ("clan" in e && e.clan === view) return true;
+  return seen(e.at);
+}
+
 /** @param {number} now */
 function draw(now) {
   if (!game || !frames.length) return;
@@ -764,6 +871,9 @@ function draw(now) {
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(background, 0, 0);
+  // The fog goes under the burrows: every clan knows where all of them are.
+  updateFog();
+  if (levels) ctx.drawImage(fog, 0, 0);
   // From here on, one unit is one tile.
   ctx.setTransform(tilePx, 0, 0, tilePx, 0, 0);
 
@@ -792,11 +902,12 @@ function draw(now) {
     if (p) drawBurrow(p, c, pulses[c]);
   });
 
-  for (const p of f.underpants) drawPile(p.x, p.y, p.pairs);
+  for (const p of f.underpants) if (seen(p)) drawPile(p.x, p.y, p.pairs);
 
-  for (const { e, t } of active) if (t >= 0) drawEffectUnder(e, t);
+  for (const { e, t } of active) if (t >= 0 && knows(e)) drawEffectUnder(e, t);
 
   for (const g of f.gnomes) {
+    if (g.clan !== view && !seen(g)) continue;
     let x = g.x;
     let y = g.y;
     let alpha = 1;
@@ -816,7 +927,7 @@ function draw(now) {
     ctx.globalAlpha = 1;
   }
 
-  for (const { e, t } of active) drawEffectOver(e, t, move);
+  for (const { e, t } of active) if (knows(e)) drawEffectOver(e, t, move);
 }
 
 // ---------------------------------------------------------------------------
@@ -828,6 +939,32 @@ function ranks(stashes) {
   return stashes.map((s) => 1 + stashes.filter((o) => o > s).length);
 }
 
+/**
+ * Sees the game through clan `c`'s eyes, or everything for -1 or a seat that
+ * is not in this game. The address keeps `?view=N` so the view can be linked to.
+ *
+ * @param {number} c
+ */
+function setView(c) {
+  view = game && c >= 0 && c < game.teams.length ? c : -1;
+  fogKey = "";
+  const url = new URL(location.href);
+  if (view < 0) url.searchParams.delete("view");
+  else url.searchParams.set("view", String(view + 1));
+  history.replaceState(null, "", url);
+
+  rows.forEach(({ row }, i) => row.classList.toggle("viewing", i === view));
+  document.body.classList.toggle("viewing", view >= 0);
+  document.body.style.setProperty("--view", view >= 0 ? CLAN_COLORS[view] : "transparent");
+  seenByEl.hidden = view < 0;
+  if (game && view >= 0) {
+    const name = document.createElement("b");
+    name.textContent = game.teams[view];
+    name.style.color = CLAN_COLORS[view];
+    seenByEl.replaceChildren("seen by ", name);
+  }
+}
+
 function buildPanel() {
   if (!game) return;
   clansEl.replaceChildren();
@@ -835,6 +972,8 @@ function buildPanel() {
     const row = document.createElement("div");
     row.className = "clan";
     row.style.setProperty("--clan", CLAN_COLORS[c]);
+    row.title = `See the game as ${name} sees it (${c + 1}); again for everything (0)`;
+    row.onclick = () => setView(view === c ? -1 : c);
     const rank = document.createElement("div");
     rank.className = "rank";
     const who = document.createElement("div");
@@ -850,7 +989,7 @@ function buildPanel() {
     stash.title = "Stash";
     row.append(rank, who, stash);
     clansEl.append(row);
-    return { rank, stash, stats };
+    return { row, rank, stash, stats };
   });
   document.title = `${game.teams.join(" · ")} · Underpants Game`;
 }
@@ -895,6 +1034,8 @@ function updatePanel() {
     const order = game.teams.map((_, c) => c).sort((a, b) => place[a] - place[b] || a - b);
     ranking.replaceChildren(...order.map((c) => {
       const li = document.createElement("li");
+      // Every clan sharing first place stands out, not only the first listed.
+      if (place[c] === 1) li.className = "top";
       const placeEl = document.createElement("span");
       placeEl.className = "place";
       placeEl.textContent = `${place[c]}.`;
@@ -1083,6 +1224,16 @@ window.addEventListener("keydown", (e) => {
     case "L":
       setLive(!live);
       break;
+    case "0":
+    case "Escape":
+      setView(-1);
+      break;
+    case "1":
+    case "2":
+    case "3":
+    case "4":
+      if (Number(e.key) <= game.teams.length) setView(Number(e.key) - 1);
+      break;
     case "f":
     case "F":
       if (document.fullscreenElement) document.exitFullscreen();
@@ -1122,6 +1273,9 @@ new ResizeObserver(drawChart).observe(chart);
 
 const source = new EventSource("events");
 
+// `?view=N` in the address, 1 to 4, opens the game as the clan in that seat sees it.
+const viewAt = Number(new URLSearchParams(location.search).get("view") ?? 0) - 1;
+
 source.addEventListener("start", (e) => {
   const start = /** @type {GameStart} */ (JSON.parse(e.data));
   // A reconnect to the same game resends it from the start; keep what we have.
@@ -1136,6 +1290,8 @@ source.addEventListener("start", (e) => {
   live = false;
   setPlaying(true);
   buildPanel();
+  sight = new Sight(start.map.size, start.config.vision, start.teams.length);
+  setView(viewAt);
   resize();
   message.textContent = "Waiting for the first turn…";
 });
@@ -1148,6 +1304,7 @@ source.addEventListener("frame", (e) => {
   // Frame i is the result of turn i, so a resent frame lands on itself.
   if (f.turn > frames.length) return;
   frames[f.turn] = f;
+  sight?.add(f.turn, f);
   if (f.turn === openAt && openAt > 0) {
     openAt = NaN;
     message.textContent = "";
