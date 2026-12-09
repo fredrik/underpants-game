@@ -15,7 +15,7 @@ export const DEFAULT_CONFIG: Config = {
   vision: 6,
   laundry: {
     first: 2,
-    every: 10,
+    every: 15,
     baskets: 1,
     pairs: 2,
     center: 6,

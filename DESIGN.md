@@ -68,7 +68,7 @@ Every clan's stash is public throughout the game.
 We are deliberate about which mechanics we spell out to contestants and which stay server implementation details. Contestants get the core rules needed to play well, without over-specifying internal tie-breakers or tuning formulas that invite overfitting to the engine.
 
 - **Burrow spawn tile:** contestants are told that waking and recruited gnomes appear on an open tile next to their burrow, avoiding enemies when possible. Internally, the server picks the free tile among the 8 around the burrow with the fewest adjacent enemy fighters, breaking ties in a fixed clockwise order rotated with the map's four-fold symmetry.
-- **Laundry spawning:** contestants are told that baskets appear symmetrically across the four quarters and favor contested areas. Exact center/border weights, basket sizes and spawn cadence stay server details.
+- **Laundry spawning:** contestants are told that baskets appear symmetrically across the four quarters and favor contested areas. Exact center/border weights, basket sizes and spawn cadence stay server details. The amount is tuned against four starter clans: they should run short of underpants, so that a clan gains by reaching a basket first rather than by hauling alongside the others, while recruiting the first few gnomes still pays.
 - **Map generation:** contestants know the symmetry, full connectivity and minimum passage width; the layout algorithm stays a server detail.
 
 ### Winning
