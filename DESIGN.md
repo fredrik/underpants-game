@@ -12,10 +12,10 @@ This is a working design. Numbers are starting values to be tuned once the engin
 
 - A square grid with a wall around the edge. Tiles are open or wall.
 - Four clans per game. Maps have four-fold rotational symmetry, so every seat is equal.
-- Each clan has one burrow tile. Nobody can move onto a burrow, their own included. When a gnome is recruited or wakes up, it appears on a free tile next to its burrow; if all 8 are occupied, it waits.
+- Each clan has one burrow tile. Nobody can move onto a burrow, their own included. A recruited or waking gnome appears on a free tile next to its burrow. If all 8 are occupied, a waking gnome waits and the clan cannot recruit.
 - Burrows are far apart: no tile is next to two of them. The 8 tiles next to a burrow are always open.
 - The three starting gnomes stand next to their burrow, at spots that match under the map's rotation.
-- Every open tile is reachable from every other open tile, with multiple routes between areas, and every passage is at least two tiles wide.
+- Every open tile is reachable from every other open tile, with multiple routes between areas, and every passage is at least two tiles wide: every open tile is part of an open 2 × 2 block.
 - At most one gnome per tile. A tile can hold any number of pairs of underpants.
 - "Next to" always means the 8 surrounding tiles.
 - Fresh maps are generated for each round—a different map for each game in the round.
@@ -41,16 +41,27 @@ The clan is a central brain: it gets one call per turn and returns orders for al
    - **Deliver:** a carrying gnome next to its own burrow adds its pair to the stash, becoming empty-handed. That includes a pair picked up this turn.
 6. **Heal:** every surviving gnome next to its own burrow regains 1 HP, up to 3.
 7. **Wake:** a gnome that has slept its 20 turns appears at full HP (3) on a free tile next to its burrow, if one is open. One gnome wakes per turn: the one that has slept longest, then the one with the lowest id. The others wait.
-8. **Recruit:** if ordered, and a tile next to the burrow is free, and the stash holds at least 3 pairs, the clan pays 3 pairs and a new gnome appears there at full HP (3). Otherwise nothing happens. At most one gnome is recruited per turn.
+8. **Recruit:** if ordered, and a tile next to the burrow is free, and the stash holds at least 3 pairs, the clan pays 3 pairs and a new gnome appears there at full HP (3). Otherwise nothing happens and nothing is paid. A clan cannot recruit while all 8 tiles next to its burrow are occupied, and a gnome that woke this turn may have taken the last one. At most one gnome is recruited per turn.
 9. **Laundry:** new underpants appear in baskets of several pairs, in all four quarters at once, at spots that match under the map's rotation. Laundry is scarce and weighted toward the center and the borders between quarters so clans have to contest it.
 
 Every clan's stash is public throughout the game.
 
 ### What a clan knows
 
-- **From the first turn:** the map size, the number of turns, every clan's burrow position, and the rules, including the symmetry. So every wall it sees tells it about three more.
+- **From the first turn:** the map size, the number of turns, every clan's burrow position, and the rules, including the symmetry. So every wall it sees tells it about three more. These facts are repeated in every turn's state, so a clan that is restarted mid-game needs nothing else.
 - **Each turn:** the turn number, every clan's stash, its own gnomes' HP, what its gnomes see (step 1), and its sleeping gnomes with the turn each is due to wake. Enemy gnomes' HP is hidden. Each gnome has an id that stays the same through the game. Ids are counted per clan in order of appearance and are never reused.
 - **Memory:** nothing is remembered for the clan. What it saw on earlier turns—including hits dealt to enemy gnomes—is its own job to keep.
+
+### State and orders
+
+- **State:** lists things, not tiles: the walls, underpants and gnomes in view right now. Which tiles a clan can see follows from where its gnomes stand, and the starter kit has a helper for it.
+- **Orders:** an object with one action per gnome id and a recruit flag.
+
+  ```json
+  { "actions": { "3": "north", "5": "pickup" }, "recruit": true }
+  ```
+
+  A gnome that is left out stays. Unknown ids and invalid actions are ignored and counted in the feedback.
 
 ### Contestant rules vs. server details
 
@@ -83,7 +94,8 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 ## Rounds
 
 - A round is a batch of games, not one game. Each team plays four games per round, in different seatings on different maps. Because 4 × N is always divisible by 4, no reference clans are needed once at least four teams are entered (reference clans only fill seats below four teams).
-- Games in a batch run in parallel. A game takes about 3.5 seconds at worst (500 ms turn-1 warmup plus a 3-second game time bank), since the four clans think at the same time.
+- Games in a batch run in parallel. A game takes about 3.5 seconds at worst (500 ms turn-1 warmup plus a 3-second game time bank), plus the time to start the clan processes, since the four clans think at the same time.
+- The clock is the server's. It runs from sending the state to receiving the reply, so it includes handling the JSON and passing it between processes. Starting a process is off the clock: the server waits for a ready signal before turn 1 and after a restart.
 - Each game gives 3, 2, 1 and 0 points by rank, with ties sharing. The ladder shows each team's points over the last 5 rounds, so an improved clan climbs within minutes.
 - A clan that crashes or exceeds the per-turn time cap leaves its gnomes standing still that turn; its process is killed and restarted fresh for the next turn (losing its in-memory state), so an infinite loop cannot stall a game. A clan that exhausts its total time bank stands still for the rest of the game. Timeouts and crashes are reported, not penalized with disqualification.
 
@@ -110,15 +122,15 @@ A game lasts 300 turns. The score is the number of pairs in the stash at the end
 
 ## For the teams
 
-- **Language:** TypeScript on Deno, one language for everyone. A clan is a module that exports one function from game state to orders. It may keep its own memory between turns within a game.
+- **Language:** TypeScript on Deno, one language for everyone. A clan is a module that exports one function from game state to orders. The function may be async. It may keep its own memory between turns within a game.
 - **Isolation:** each clan runs in its own process with no file or network access, a V8 memory cap (e.g. 128 MB) and no web workers, and gets a fresh process for each game.
-- **Local play:** the engine ships to the teams with reference clans. A seed fixes the map and the laundry, and the replay file records every clan's orders, so any game that has been played plays back exactly. Running a seed again gives the same game only if every clan is deterministic and none times out.
+- **Local play:** the engine ships to the teams with reference clans. A seed fixes the map and the laundry. The replay file records the seed, the map, the team names and every clan's orders, so any game that has been played plays back exactly. Running a seed again gives the same game only if every clan is deterministic and none times out.
 - **Starter kit:** the engine, reference clans, a starter clan, and an instruction file that tells the team's agent the rules and how to play, submit and read results. The starter clan gathers underpants and does nothing else well, so every team finds early wins.
 - **Submitting:** a clan is a single file. One command uploads it with the team's token, and the server uses each team's latest upload when the round starts. No git access to set up.
-- **Feedback:** each round publishes JSON per clan: points, stash over time, economy breakdown (pairs picked up, delivered, dropped on knockout), movement efficiency (failed moves split by self-collision vs. enemy block, and idle gnome-turns), knockouts given and taken, recruits, turn timing (`p50`, `p95` and `max` ms), and timeouts and crashes. Every game also has a replay file.
+- **Feedback:** each round publishes JSON per clan: points, stash over time, economy breakdown (pairs picked up, delivered, dropped on knockout), movement efficiency (failed moves split by self-collision vs. enemy block, and idle gnome-turns), knockouts given and taken, recruits, ignored orders (unknown gnome ids and invalid actions), turn timing (`p50`, `p95` and `max` ms, as the server's clock measures it), and timeouts and crashes. Every game also has a replay file.
 - **Visibility:** replays are public to all teams. Source is not.
 - **Agent spend:** not capped. There is no practical way to limit it.
-- **Viewer:** a web page with the ladder and a replay of one game per round, for the big screen.
+- **Viewer:** a web page with the ladder and a replay of one game per round, for the big screen. It shows frames that the engine derives by playing a replay back, each with the turn's events (hits, knockouts, deliveries). The replay's orders stay the source of truth, and the viewer sets the playback speed.
 
 ## Why TypeScript on Deno
 
