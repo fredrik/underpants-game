@@ -1,5 +1,6 @@
-// The starter clan. Its gnomes find underpants, pick them up, carry them home
-// and explore when they know of none. It recruits a few gnomes early on.
+// The starter clan. Its gnomes find underpants, pick up as many as they can
+// carry from the pile they stand on, carry them home and explore when they
+// know of none. It recruits a few gnomes early on.
 //
 // It gathers and does nothing else: it does not fight, does not keep out of
 // fights, does not heal on purpose, and ignores what enemies are up to.
@@ -310,7 +311,7 @@ export default function (state: State): Orders {
 
   // Every gnome gets a list of moves to try, best first.
   const plans = new Map<number, Action[]>();
-  /** Gnomes already headed for each pile; a pile takes as many gnomes as it has underpants. */
+  /** Underpants at each pile already spoken for by a gnome headed there, as many as it has room for. */
   const headedFor = new Map<number, number>();
   /** Where exploring gnomes are headed, so they spread out instead of following each other. */
   const exploring: number[] = [];
@@ -321,14 +322,17 @@ export default function (state: State): Orders {
   );
   for (const g of gnomes) {
     const k = g.y * size + g.x;
-    if (g.carrying) {
+    // How many more underpants this gnome can carry.
+    const room = state.carryCap - g.carried;
+    // A carrying gnome goes home, unless it has room and stands on more underpants.
+    if (g.carrying && (room <= 0 || !piles.has(k))) {
       plans.set(g.id, choices(k, homeDist, blocked));
       continue;
     }
-    // Pick up only works for an empty-handed gnome standing on the pile.
+    // Pick up takes one underpants a turn, and only from the tile the gnome stands on.
     if (piles.has(k)) {
       plans.set(g.id, ["pickup"]);
-      headedFor.set(k, (headedFor.get(k) ?? 0) + 1);
+      headedFor.set(k, (headedFor.get(k) ?? 0) + room);
       continue;
     }
 
@@ -343,7 +347,7 @@ export default function (state: State): Orders {
       }
     }
     if (target >= 0) {
-      headedFor.set(target, (headedFor.get(target) ?? 0) + 1);
+      headedFor.set(target, (headedFor.get(target) ?? 0) + room);
     } else {
       for (let t = 0; t < size * size; t++) {
         const d = fromHere[t];

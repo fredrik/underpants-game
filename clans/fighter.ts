@@ -258,7 +258,13 @@ export default function (state: State): Orders {
   );
   for (const g of order) {
     const k = g.y * size + g.x;
-    if (g.carrying) {
+    // How many more underpants this gnome can carry.
+    const room = state.carryCap - g.carried;
+    const near = fighters.filter((e) => apart(e, g) <= 1);
+    // Pick up takes one underpants a turn, from the tile the gnome stands on.
+    const canLoad = room > 0 && piles.has(k) && near.length === 0;
+    // A carrying gnome goes home, unless it can load more where it stands.
+    if (g.carrying && !canLoad) {
       const route = safeHomeDist[k] >= 0 ? safeHomeDist : homeDist;
       plans.set(g.id, choices(k, route, safeHomeDist[k] >= 0 ? risky : blocked));
       continue;
@@ -268,10 +274,9 @@ export default function (state: State): Orders {
       plans.set(g.id, homeDist[k] === 0 ? ["stay"] : choices(k, homeDist, blocked));
       continue;
     }
-    const near = fighters.filter((e) => apart(e, g) <= 1);
-    if (piles.has(k) && near.length === 0) {
+    if (canLoad) {
       plans.set(g.id, ["pickup"]);
-      headedFor.set(k, (headedFor.get(k) ?? 0) + 1);
+      headedFor.set(k, (headedFor.get(k) ?? 0) + room);
       continue;
     }
 
@@ -322,7 +327,7 @@ export default function (state: State): Orders {
       }
     }
     if (target >= 0) {
-      headedFor.set(target, (headedFor.get(target) ?? 0) + 1);
+      headedFor.set(target, (headedFor.get(target) ?? 0) + room);
     } else {
       // Explore, leaning towards the middle of the map, where laundry is likelier.
       let bestScore = Infinity;

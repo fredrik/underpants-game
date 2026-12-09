@@ -278,7 +278,7 @@ export default function (state: State): Orders {
 
   // Every gnome gets a list of moves to try, best first.
   const plans = new Map<number, Action[]>();
-  /** Gnomes already headed for each pile; a pile takes as many gnomes as it has underpants. */
+  /** Underpants at each pile already spoken for by a gnome headed there, as many as it has room for. */
   const headedFor = new Map<number, number>();
   /** Where exploring gnomes are headed, so they spread out instead of following each other. */
   const exploring: number[] = [];
@@ -289,15 +289,20 @@ export default function (state: State): Orders {
   );
   for (const g of gnomes) {
     const k = g.y * size + g.x;
-    if (g.carrying) {
+    // How many more underpants this gnome can carry.
+    const room = state.carryCap - g.carried;
+    // Pick up takes one underpants a turn, and only from the tile the gnome
+    // stands on. A gnome busy picking up cannot hit back, so only where no
+    // enemy reaches.
+    const canLoad = room > 0 && piles.has(k) && !danger[k];
+    // A carrying gnome goes home, unless it can load more where it stands.
+    if (g.carrying && !canLoad) {
       plans.set(g.id, route(k, safeHomeDist, homeDist));
       continue;
     }
-    // Pick up only works for an empty-handed gnome standing on the pile, and
-    // a gnome busy picking up cannot hit back, so only where no enemy reaches.
-    if (piles.has(k) && !danger[k]) {
+    if (canLoad) {
       plans.set(g.id, ["pickup"]);
-      headedFor.set(k, (headedFor.get(k) ?? 0) + 1);
+      headedFor.set(k, (headedFor.get(k) ?? 0) + room);
       continue;
     }
     // In reach of an enemy with nothing in hand: get out of reach first.
@@ -320,7 +325,7 @@ export default function (state: State): Orders {
       }
     }
     if (target >= 0) {
-      headedFor.set(target, (headedFor.get(target) ?? 0) + 1);
+      headedFor.set(target, (headedFor.get(target) ?? 0) + room);
     } else {
       for (let t = 0; t < size * size; t++) {
         const d = fromHere[t];
