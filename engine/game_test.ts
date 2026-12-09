@@ -396,7 +396,17 @@ Deno.test("a gnome at 0 HP drops its pair, leaves the map and sleeps", () => {
   const events = play(game);
   assertEquals(gnome(game, "a1"), undefined);
   assertEquals(only(events, "knockout"), [
-    { type: "knockout", clan: 0, id: 1, x: 3, y: 3, droppedPair: true, wakes: 21, by: [1, 2] },
+    {
+      type: "knockout",
+      clan: 0,
+      id: 1,
+      x: 3,
+      y: 3,
+      droppedPair: true,
+      dropped: 1,
+      wakes: 21,
+      by: [1, 2],
+    },
   ]);
   assertEquals(game.frame().underpants, [{ x: 3, y: 3, pairs: 1 }]);
   assertEquals(game.frame().sleeping, [{ clan: 0, id: 1, wakes: 21 }]);
@@ -456,7 +466,7 @@ Deno.test("underpants are not picked up without a pickup order", () => {
 Deno.test("drop puts the pair on the tile", () => {
   const game = fixture(place(OPEN, { "3,3": "A" }), { underpants: [{ x: 3, y: 3, pairs: 1 }] });
   const events = play(game, { a1: "drop" });
-  assertEquals(only(events, "drop"), [{ type: "drop", clan: 0, id: 1 }]);
+  assertEquals(only(events, "drop"), [{ type: "drop", clan: 0, id: 1, count: 1 }]);
   assertEquals(gnome(game, "a1")!.carrying, false);
   assertEquals(game.frame().underpants, [{ x: 3, y: 3, pairs: 2 }]);
   assertEquals(only(play(game, { a1: "drop" }), "drop"), [], "nothing to drop");
@@ -466,9 +476,54 @@ Deno.test("a carrying gnome next to its own burrow delivers", () => {
   const game = fixture(place(OPEN, { "3,2": "A", "6,3": "B" }));
   const events = play(game, { a1: "west", b1: "west" });
   assertEquals(at(game, "a1"), [2, 2]);
-  assertEquals(only(events, "deliver"), [{ type: "deliver", clan: 0, id: 1 }]);
+  assertEquals(only(events, "deliver"), [{ type: "deliver", clan: 0, id: 1, count: 1 }]);
   assertEquals(game.stashes, [1, 0]);
   assertEquals(gnome(game, "a1")!.carrying, false);
+});
+
+Deno.test("with a carry cap of 3, a gnome picks up one a turn until it holds 3", () => {
+  const game = fixture(place(OPEN, { "3,3": "a" }), {
+    underpants: [{ x: 3, y: 3, pairs: 5 }],
+    config: { carryCap: 3 },
+  });
+  for (let i = 1; i <= 3; i++) {
+    assertEquals(only(play(game, { a1: "pickup" }), "pickup").length, 1);
+    assertEquals(gnome(game, "a1")!.carried, i);
+  }
+  assertEquals(only(play(game, { a1: "pickup" }), "pickup"), [], "the cap is reached");
+  assertEquals(game.frame().underpants, [{ x: 3, y: 3, pairs: 2 }]);
+  assertEquals(game.state(0).carryCap, 3);
+  assertEquals(game.state(0).gnomes[0].carried, 3);
+});
+
+Deno.test("a gnome carrying several delivers, drops and is knocked out with all of them", () => {
+  const load = (rows: string[], hp?: Record<string, number>) => {
+    const game = fixture(rows, {
+      underpants: [{ x: 2, y: 3, pairs: 3 }],
+      config: { carryCap: 3 },
+      hp,
+    });
+    play(game, { a1: "pickup" });
+    play(game, { a1: "pickup" });
+    return game;
+  };
+
+  const deliver = load(place(OPEN, { "2,3": "a" }));
+  const delivered = play(deliver, { a1: "north" });
+  assertEquals(only(delivered, "deliver"), [{ type: "deliver", clan: 0, id: 1, count: 2 }]);
+  assertEquals(deliver.stashes, [2, 0]);
+
+  const drop = load(place(OPEN, { "2,3": "a" }));
+  assertEquals(only(play(drop, { a1: "drop" }), "drop"), [
+    { type: "drop", clan: 0, id: 1, count: 2 },
+  ]);
+  assertEquals(drop.frame().underpants, [{ x: 2, y: 3, pairs: 3 }]);
+
+  // An enemy fighter next to it takes it from 3 HP to 1 while it loads, then knocks it out.
+  const knocked = load(place(OPEN, { "2,3": "a", "3,4": "b" }), { a1: 3 });
+  const events = play(knocked);
+  assertEquals(only(events, "knockout").map((e) => e.dropped), [2]);
+  assertEquals(knocked.frame().underpants, [{ x: 2, y: 3, pairs: 3 }]);
 });
 
 Deno.test("a carrying gnome next to another clan's burrow does not deliver", () => {
@@ -730,12 +785,12 @@ Deno.test("a clan sees the 13 x 13 square around each of its gnomes", () => {
   assertEquals(s.walls, [{ x: 12, y: 4 }, { x: 17, y: 10 }, { x: 12, y: 16 }, { x: 16, y: 16 }]);
   assertEquals(s.underpants, [{ x: 4, y: 4, pairs: 2 }, { x: 18, y: 10, pairs: 5 }]);
   assertEquals(s.enemies, [
-    { x: 16, y: 4, clan: 1, id: 1, carrying: false },
-    { x: 4, y: 16, clan: 2, id: 1, carrying: true },
+    { x: 16, y: 4, clan: 1, id: 1, carrying: false, carried: 0 },
+    { x: 4, y: 16, clan: 2, id: 1, carrying: true, carried: 1 },
   ]);
   assertEquals(s.gnomes, [
-    { id: 1, x: 10, y: 10, hp: 3, carrying: false },
-    { id: 2, x: 12, y: 10, hp: 3, carrying: false },
+    { id: 1, x: 10, y: 10, hp: 3, carrying: false, carried: 0 },
+    { id: 2, x: 12, y: 10, hp: 3, carrying: false, carried: 0 },
   ]);
 });
 

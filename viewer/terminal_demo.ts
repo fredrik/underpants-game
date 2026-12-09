@@ -111,10 +111,11 @@ function midGame(turn: number, fight: "brewing" | "now" | "after"): Frame {
         x: 23,
         y: 22,
         droppedPair: true,
+        dropped: 1,
         wakes: turn + 20,
         by: [0, 1],
       },
-      { type: "deliver", clan: 0, id: 0 },
+      { type: "deliver", clan: 0, id: 0, count: 1 },
       { type: "laundry", x: 39, y: 15, pairs: 4 },
     );
   }

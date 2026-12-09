@@ -100,7 +100,17 @@ Deno.test("plain: a knockout marks its tile and the event line counts it", () =>
     ...FRAME,
     events: [
       { type: "hit", clan: 0, id: 1, damage: 1, by: [{ clan: 1, id: 0 }] },
-      { type: "knockout", clan: 1, id: 2, x: 3, y: 1, droppedPair: false, wakes: 25, by: [0] },
+      {
+        type: "knockout",
+        clan: 1,
+        id: 2,
+        x: 3,
+        y: 1,
+        droppedPair: false,
+        dropped: 0,
+        wakes: 25,
+        by: [0],
+      },
     ],
   };
   const lines = plain(frame);
@@ -128,6 +138,7 @@ Deno.test("colour: a hit gnome and a knockout tile change the map", () => {
         x: 4,
         y: 4,
         droppedPair: true,
+        dropped: 1,
         wakes: 25,
         by: [0],
       }],
@@ -207,8 +218,18 @@ Deno.test("plain: no escape codes at all", () => {
     ...FRAME,
     events: [
       { type: "hit", clan: 0, id: 1, damage: 1, by: [{ clan: 1, id: 0 }] },
-      { type: "knockout", clan: 1, id: 2, x: 3, y: 1, droppedPair: false, wakes: 25, by: [0] },
-      { type: "deliver", clan: 0, id: 0 },
+      {
+        type: "knockout",
+        clan: 1,
+        id: 2,
+        x: 3,
+        y: 1,
+        droppedPair: false,
+        dropped: 0,
+        wakes: 25,
+        by: [0],
+      },
+      { type: "deliver", clan: 0, id: 0, count: 1 },
     ],
   };
   const out = renderFrame({ map, teams: TEAMS, turns: 300, history }, frame, "plain");
