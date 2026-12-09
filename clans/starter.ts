@@ -8,7 +8,7 @@
 // keep memory in module variables between turns, but must cope with losing it:
 // a clan that crashes or runs out of time is restarted fresh mid-game.
 
-import type { Action, Direction, Orders, State } from "../engine/types.ts";
+import type { Action, Direction, Orders, OwnGnome, State } from "../engine/types.ts";
 
 /** Recruit until the clan has this many gnomes, awake and asleep. */
 const RECRUIT_UP_TO = 5;
@@ -40,6 +40,8 @@ let wall = new Uint8Array(0);
 let seenAt = new Int32Array(0);
 /** Underpants seen and not since seen gone: tile to pairs. */
 let piles = new Map<number, number>();
+/** Each gnome's tile and move last turn, to notice a move that failed. */
+let lastMoves = new Map<number, { at: number; action: Action }>();
 
 /** Adds what the gnomes see this turn to memory. Starts over in a new game or after a restart. */
 function remember(state: State) {
@@ -48,6 +50,7 @@ function remember(state: State) {
     wall = new Uint8Array(size * size);
     seenAt = new Int32Array(size * size);
     piles = new Map();
+    lastMoves = new Map();
   }
   lastTurn = state.turn;
   // A tile in view that is not listed in `walls` or `underpants` is open and empty.
@@ -112,9 +115,81 @@ function choices(k: number, dist: Int32Array, blocked: Uint8Array): Action[] {
   return [...closer, ...level, "stay"];
 }
 
+/** A coin flip that is fixed for a tile and a turn, so the clan stays deterministic. */
+function coin(k: number, turn: number): boolean {
+  return ((Math.imul(k * 977 + turn, 2654435761) >>> 16) & 1) === 1;
+}
+
 function stepTo(k: number, action: Action): number {
   const step = STEPS.find(([dir]) => dir === action);
   return step ? k + step[2] * size + step[1] : k;
+}
+
+/**
+ * Picks one move per gnome so that the clan's gnomes keep out of each other's
+ * way. A move fails if two gnomes want the same tile, if two want to swap, or
+ * if a gnome walks into one that does not leave. Gnomes choose in order, and
+ * earlier ones have the right of way: a gnome whose tile is wanted steps
+ * aside, backwards if it must. If it cannot, the gnome that wanted its tile
+ * gives up that move and tries its next choice.
+ */
+function untangle(
+  gnomes: OwnGnome[],
+  plans: Map<number, Action[]>,
+  blocked: Uint8Array,
+  enemyAt: Set<number>,
+): Record<number, Action> {
+  const from = new Map(gnomes.map((g) => [g.id, g.y * size + g.x]));
+  const ruledOut = new Set<string>();
+  // A gnome still on the tile it tried to leave last turn was blocked, most
+  // likely by an enemy gnome that wanted the same tile. Both may try the same
+  // again forever, so on a coin flip it tries something else this time.
+  for (const g of gnomes) {
+    const last = lastMoves.get(g.id), here = from.get(g.id)!;
+    if (last && last.at === here && stepTo(here, last.action) !== here && coin(here, lastTurn)) {
+      ruledOut.add(`${g.id} ${last.action}`);
+    }
+  }
+  for (let tries = 0;; tries++) {
+    const actions: Record<number, Action> = {};
+    const to = new Map<number, number>();
+    const wanted = new Set<number>();
+    for (const g of gnomes) {
+      const here = from.get(g.id)!;
+      let options = plans.get(g.id)!;
+      if (wanted.has(here)) options = [...options, ...STEPS.map(([dir]) => dir), "stay"];
+      actions[g.id] = "stay";
+      to.set(g.id, here);
+      for (const action of options) {
+        const next = stepTo(here, action);
+        if (ruledOut.has(`${g.id} ${action}`)) continue;
+        if (next !== here) {
+          if (blocked[next] || enemyAt.has(next) || wanted.has(next)) continue;
+          // A swap with a gnome that has already chosen.
+          if (gnomes.some((o) => to.get(o.id) === here && from.get(o.id) === next)) continue;
+        } else if (wanted.has(here)) continue;
+        actions[g.id] = action;
+        to.set(g.id, next);
+        break;
+      }
+      wanted.add(to.get(g.id)!);
+    }
+    // A move into the tile of a gnome that stays, or a swap, would fail.
+    const stuck = gnomes.find((g) => {
+      const here = from.get(g.id)!, next = to.get(g.id)!;
+      return next !== here &&
+        gnomes.some((o) =>
+          o !== g && from.get(o.id) === next && (to.get(o.id) === next || to.get(o.id) === here)
+        );
+    });
+    if (!stuck || tries === 2 * gnomes.length) {
+      lastMoves = new Map(
+        gnomes.map((g) => [g.id, { at: from.get(g.id)!, action: actions[g.id] }]),
+      );
+      return actions;
+    }
+    ruledOut.add(`${stuck.id} ${actions[stuck.id]}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -196,52 +271,7 @@ export default function (state: State): Orders {
     plans.set(g.id, target >= 0 ? choices(k, distances([target], blocked), blocked) : ["stay"]);
   }
 
-  // Keep the clan's gnomes out of each other's way. A move fails if two
-  // gnomes want the same tile, if two want to swap, or if a gnome walks into
-  // one that does not leave. Gnomes choose in order, and earlier ones have the
-  // right of way: a gnome whose tile is wanted steps aside, backwards if it must.
-  const actions: Record<number, Action> = {};
-  const from = new Map(gnomes.map((g) => [g.id, g.y * size + g.x]));
-  const to = new Map<number, number>();
-  const wanted = new Set<number>();
-  for (const g of gnomes) {
-    const here = from.get(g.id)!;
-    let options = plans.get(g.id)!;
-    if (wanted.has(here)) options = [...options, ...STEPS.map(([dir]) => dir), "stay"];
-    for (const action of options) {
-      const next = stepTo(here, action);
-      if (next !== here) {
-        if (blocked[next] || enemyAt.has(next) || wanted.has(next)) continue;
-        // A swap with a gnome that has already chosen.
-        if (gnomes.some((o) => to.get(o.id) === here && from.get(o.id) === next)) continue;
-      } else if (wanted.has(here)) continue;
-      actions[g.id] = action;
-      to.set(g.id, next);
-      wanted.add(next);
-      break;
-    }
-    if (!to.has(g.id)) {
-      actions[g.id] = "stay";
-      to.set(g.id, here);
-    }
-  }
-  // A gnome that could not step aside stays, so any gnome walking into its
-  // tile would fail: stop that one too, and so on down the line.
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const g of gnomes) {
-      const here = from.get(g.id)!, next = to.get(g.id)!;
-      if (next === here) continue;
-      const stuck = gnomes.some((o) =>
-        o !== g && from.get(o.id) === next && (to.get(o.id) === next || to.get(o.id) === here)
-      );
-      if (stuck) {
-        actions[g.id] = "stay";
-        to.set(g.id, here);
-        changed = true;
-      }
-    }
-  }
+  const actions = untangle(gnomes, plans, blocked, enemyAt);
 
   const clanSize = state.gnomes.length + state.sleeping.length;
   const recruit = clanSize < RECRUIT_UP_TO &&
