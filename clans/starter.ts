@@ -179,7 +179,8 @@ export default function (state: State): Orders {
     } else {
       for (let t = 0; t < size * size; t++) {
         const d = fromHere[t];
-        if (d <= 0 || d >= best || state.turn - seenAt[t] < STALE_AFTER && seenAt[t] > 0) continue;
+        const fresh = seenAt[t] > 0 && state.turn - seenAt[t] < STALE_AFTER;
+        if (d <= 0 || d >= best || fresh) continue;
         const tx = t % size, ty = (t - tx) / size;
         const crowded = exploring.some((e) => {
           const ex = e % size, ey = (e - ex) / size;

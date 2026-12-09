@@ -15,7 +15,7 @@
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "../engine/config.ts";
 import { generateMap } from "../engine/map.ts";
-import type { Config } from "../engine/types.ts";
+import type { Config, Replay } from "../engine/types.ts";
 import { type ClanFeedback, feedback } from "../play/feedback.ts";
 import { playGame } from "../play/play_game.ts";
 import { replayFrames } from "../play/replay.ts";
@@ -35,6 +35,7 @@ export type GameResult = {
   laundry: number;
   leftLying: number;
   wallMs: number;
+  replay: Replay;
 };
 
 /** A clan file's name for the table: its file name without `.ts`. */
@@ -70,6 +71,7 @@ export async function playOne(files: string[], seed: number, config: Config): Pr
       laundry,
       leftLying: last.underpants.reduce((sum, p) => sum + p.pairs, 0),
       wallMs: performance.now() - started,
+      replay,
     };
   } finally {
     await Promise.all(players.map((player) => player.close()));
