@@ -6,6 +6,14 @@ A turn-based game where clans of gnomes compete to haul underpants home, built f
 - Everything is TypeScript on Deno: engine, server, starter kit and viewer.
 - Use the game's own words: gnome, clan, burrow, stash, underpants. Nothing team-facing (starter kit, instruction file, slides) mentions other games.
 
+## Starter kit
+
+`starter-kit/` is the only part of this repo the teams see. Everything else is behind the scenes.
+
+- It is published as its own repo with `git subtree split --prefix=starter-kit -b starter-kit-export`, which builds a branch holding only that directory and its history. Push that branch to the public repo.
+- The split carries the full message of every commit that touches `starter-kit/`. Commit kit changes on their own, with messages fit for the teams to read.
+- Nothing in `starter-kit/` may depend on files outside it. The teams get that directory and nothing else.
+
 ## Worktrees
 
 Always work in a worktree, never directly in the main checkout.
