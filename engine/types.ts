@@ -20,7 +20,13 @@ export type GnomeRef = { clan: ClanId; id: number };
 // ---------------------------------------------------------------------------
 
 /** One of the clan's own gnomes, awake and on the map. */
-export type OwnGnome = Pos & { id: number; hp: number; carrying: boolean };
+export type OwnGnome = Pos & {
+  id: number;
+  hp: number;
+  carrying: boolean;
+  /** How many underpants it carries, up to the game's carry cap. */
+  carried: number;
+};
 
 /** One of the clan's gnomes sleeping in the burrow after a knockout. */
 export type Sleeper = {
@@ -30,7 +36,11 @@ export type Sleeper = {
 };
 
 /** Another clan's gnome in view. Its HP is hidden. */
-export type EnemyGnome = Pos & GnomeRef & { carrying: boolean };
+export type EnemyGnome = Pos & GnomeRef & {
+  carrying: boolean;
+  /** How many underpants it carries. */
+  carried: number;
+};
 
 /** Underpants lying on a tile. */
 export type Pile = Pos & { pairs: number };
@@ -49,6 +59,8 @@ export type State = {
   turns: number;
   /** Which clan this state is for. */
   clan: ClanId;
+  /** How many underpants one gnome can carry at once. */
+  carryCap: number;
   /** Every clan's burrow, by clan. */
   burrows: Pos[];
 
@@ -90,6 +102,8 @@ export type Config = {
   startStash: number;
   recruitCost: number;
   maxHp: number;
+  /** How many underpants one gnome can carry at once. */
+  carryCap: number;
   /** HP regained per turn next to the gnome's own burrow. */
   healing: number;
   /** Turns a knocked-out gnome sleeps. */
@@ -158,10 +172,16 @@ export type IgnoredReason = "unknown-gnome" | "invalid-action";
 export type Event =
   | (GnomeRef & { type: "blocked"; by: Blocker })
   | (GnomeRef & { type: "hit"; damage: number; by: GnomeRef[] })
-  | (GnomeRef & Pos & { type: "knockout"; droppedPair: boolean; wakes: number; by: ClanId[] })
+  | (GnomeRef & Pos & {
+    type: "knockout";
+    droppedPair: boolean;
+    dropped: number;
+    wakes: number;
+    by: ClanId[];
+  })
   | (GnomeRef & { type: "pickup" })
-  | (GnomeRef & { type: "drop" })
-  | (GnomeRef & { type: "deliver" })
+  | (GnomeRef & { type: "drop"; count: number })
+  | (GnomeRef & { type: "deliver"; count: number })
   | (GnomeRef & { type: "heal" })
   | (GnomeRef & Pos & { type: "wake" })
   | (GnomeRef & Pos & { type: "recruit" })
@@ -211,7 +231,12 @@ export type Replay = {
 };
 
 /** A gnome as a viewer draws it. */
-export type FrameGnome = Pos & GnomeRef & { hp: number; carrying: boolean };
+export type FrameGnome = Pos & GnomeRef & {
+  hp: number;
+  carrying: boolean;
+  /** How many underpants it carries. Missing in replays from before the carry cap. */
+  carried?: number;
+};
 
 /**
  * The whole game after one turn, for the viewers. Frames are derived by playing

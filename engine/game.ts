@@ -33,7 +33,8 @@ import type {
 const ACTIONS = new Set<string>(["north", "east", "south", "west", "stay", "pickup", "drop"]);
 
 /** A gnome on the map. */
-type Gnome = GnomeRef & Pos & { hp: number; carrying: boolean };
+/** `carried` is how many underpants the gnome carries; it is carrying when that is above 0. */
+type Gnome = GnomeRef & Pos & { hp: number; carried: number };
 
 /** A knocked-out gnome. It can wake in the Wake step of turn `wakes` or later. */
 type Sleeper = GnomeRef & { wakes: number };
@@ -45,7 +46,8 @@ type Sleeper = GnomeRef & { wakes: number };
  * order listed.
  */
 export type Setup = {
-  gnomes?: (Pos & { clan: ClanId; id?: number; hp?: number; carrying?: boolean })[];
+  gnomes?:
+    (Pos & { clan: ClanId; id?: number; hp?: number; carrying?: boolean; carried?: number })[];
   sleeping?: Sleeper[];
   underpants?: Pile[];
   stashes?: number[];
@@ -143,7 +145,7 @@ export class Game {
           x: g.x,
           y: g.y,
           hp: g.hp ?? config.maxHp,
-          carrying: g.carrying ?? false,
+          carried: g.carried ?? (g.carrying ? 1 : 0),
         });
       }
       for (const p of setup.underpants ?? []) this.#pairs[p.y * size + p.x] += p.pairs;
@@ -206,7 +208,14 @@ export class Game {
       if (this.#pairs[k] > 0) underpants.push({ x, y, pairs: this.#pairs[k] });
       const g = this.#at[k];
       if (g && g.clan !== clan) {
-        enemies.push({ x, y, clan: g.clan, id: g.id, carrying: g.carrying });
+        enemies.push({
+          x,
+          y,
+          clan: g.clan,
+          id: g.id,
+          carrying: g.carried > 0,
+          carried: g.carried,
+        });
       }
     }
 
@@ -214,10 +223,18 @@ export class Game {
       size,
       turns: this.config.turns,
       clan,
+      carryCap: this.config.carryCap ?? 1,
       burrows: this.map.burrows.map((b) => ({ x: b.x, y: b.y })),
       turn: this.#turn + 1,
       stashes: this.stashes.slice(),
-      gnomes: own.map((g) => ({ id: g.id, x: g.x, y: g.y, hp: g.hp, carrying: g.carrying })),
+      gnomes: own.map((g) => ({
+        id: g.id,
+        x: g.x,
+        y: g.y,
+        hp: g.hp,
+        carrying: g.carried > 0,
+        carried: g.carried,
+      })),
       sleeping: this.#sleeping[clan]
         .map((s) => ({ id: s.id, wakes: s.wakes }))
         .sort((a, b) => a.id - b.id),
@@ -240,13 +257,14 @@ export class Game {
     return {
       turn: this.#turn,
       stashes: this.stashes.slice(),
-      gnomes: this.#gnomes.flat().map(({ clan, id, x, y, hp, carrying }) => ({
+      gnomes: this.#gnomes.flat().map(({ clan, id, x, y, hp, carried }) => ({
         clan,
         id,
         x,
         y,
         hp,
-        carrying,
+        carrying: carried > 0,
+        carried,
       })),
       sleeping: this.#sleeping
         .flatMap((list) => list.slice().sort((a, b) => a.id - b.id))
@@ -351,7 +369,7 @@ export class Game {
 
     // 3. Fight. A fighter is empty-handed and did not order `pickup`; an
     // empty-handed `drop` is a plain stay, so that gnome fights.
-    const fighter = all.map((g, i) => !g.carrying && action[i] !== "pickup");
+    const fighter = all.map((g, i) => g.carried === 0 && action[i] !== "pickup");
     const attackers: Gnome[][] = all.map((g) => {
       const by: Gnome[] = [];
       for (const d of AROUND) {
@@ -381,8 +399,8 @@ export class Game {
       if (g.hp > 0) continue;
       knocked = true;
       const k = g.y * size + g.x;
-      const droppedPair = g.carrying;
-      if (droppedPair) this.#pairs[k]++;
+      const dropped = g.carried;
+      this.#pairs[k] += dropped;
       this.#at[k] = undefined;
       const wakes = turn + cfg.sleepTurns;
       this.#sleeping[g.clan].push({ clan: g.clan, id: g.id, wakes });
@@ -393,7 +411,8 @@ export class Game {
         id: g.id,
         x: g.x,
         y: g.y,
-        droppedPair,
+        droppedPair: dropped > 0,
+        dropped,
         wakes,
         by,
       });
@@ -403,27 +422,28 @@ export class Game {
     }
     const awake = knocked ? this.#gnomes.flat() : all;
 
-    // 5. Carry: pick up, then drop, then deliver.
+    // 5. Carry: pick up one underpants, then drop all, then deliver all.
+    const cap = cfg.carryCap ?? 1;
     for (const g of awake) {
       const k = g.y * size + g.x;
-      if (action[slot.get(g)!] === "pickup" && !g.carrying && this.#pairs[k] > 0) {
+      if (action[slot.get(g)!] === "pickup" && g.carried < cap && this.#pairs[k] > 0) {
         this.#pairs[k]--;
-        g.carrying = true;
+        g.carried++;
         events.push({ type: "pickup", clan: g.clan, id: g.id });
       }
     }
     for (const g of awake) {
-      if (action[slot.get(g)!] === "drop" && g.carrying) {
-        this.#pairs[g.y * size + g.x]++;
-        g.carrying = false;
-        events.push({ type: "drop", clan: g.clan, id: g.id });
+      if (action[slot.get(g)!] === "drop" && g.carried > 0) {
+        this.#pairs[g.y * size + g.x] += g.carried;
+        events.push({ type: "drop", clan: g.clan, id: g.id, count: g.carried });
+        g.carried = 0;
       }
     }
     for (const g of awake) {
-      if (g.carrying && this.#nextToBurrow(g)) {
-        g.carrying = false;
-        this.stashes[g.clan]++;
-        events.push({ type: "deliver", clan: g.clan, id: g.id });
+      if (g.carried > 0 && this.#nextToBurrow(g)) {
+        this.stashes[g.clan] += g.carried;
+        events.push({ type: "deliver", clan: g.clan, id: g.id, count: g.carried });
+        g.carried = 0;
       }
     }
 
@@ -551,7 +571,7 @@ export class Game {
       let count = 0;
       for (const d of AROUND) {
         const o = this.#gnomeAt(x + d.x, y + d.y);
-        if (o && o.clan !== clan && !o.carrying) count++;
+        if (o && o.clan !== clan && o.carried === 0) count++;
       }
       if (count < fewest) {
         best = k;
@@ -567,7 +587,7 @@ export class Game {
 
   #tileGnome(clan: ClanId, id: number, k: number): Gnome {
     const x = k % this.#size;
-    return { clan, id, x, y: (k - x) / this.#size, hp: this.config.maxHp, carrying: false };
+    return { clan, id, x, y: (k - x) / this.#size, hp: this.config.maxHp, carried: 0 };
   }
 
   #place(g: Gnome) {

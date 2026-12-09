@@ -78,17 +78,17 @@ export function feedback(replay: Replay, frames: Frame[]): ClanFeedback[] {
           break;
         case "knockout":
           own.fights.knockoutsTaken++;
-          if (event.droppedPair) own.economy.droppedOnKnockout++;
+          own.economy.droppedOnKnockout += event.dropped ?? Number(event.droppedPair);
           for (const clan of event.by) clans[clan].fights.knockoutsGiven++;
           break;
         case "pickup":
           own.economy.pickedUp++;
           break;
         case "drop":
-          own.economy.dropped++;
+          own.economy.dropped += event.count ?? 1;
           break;
         case "deliver":
-          own.economy.delivered++;
+          own.economy.delivered += event.count ?? 1;
           break;
         case "recruit":
           own.economy.recruits++;

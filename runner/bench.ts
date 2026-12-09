@@ -13,10 +13,12 @@ const budget = { ...DEFAULT_BUDGET, bankMs: 1e9 };
 function realisticState(turn: number): State {
   const rng = new Rng(turn);
   const pos = () => ({ x: rng.int(1, 46), y: rng.int(1, 46) });
+  const carry = (carrying: boolean) => ({ carrying, carried: Number(carrying) });
   return {
     size: 48,
     turns: 300,
     clan: 0,
+    carryCap: 1,
     burrows: [{ x: 5, y: 5 }, { x: 42, y: 5 }, { x: 42, y: 42 }, { x: 5, y: 42 }],
     turn,
     stashes: [14, 9, 22, 6],
@@ -24,14 +26,14 @@ function realisticState(turn: number): State {
       id,
       ...pos(),
       hp: rng.int(1, 3),
-      carrying: rng.next() < 0.5,
+      ...carry(rng.next() < 0.5),
     })),
     sleeping: [{ id: 20, wakes: turn + 7 }, { id: 21, wakes: turn + 15 }],
     enemies: Array.from({ length: 30 }, (_, i) => ({
       clan: 1 + (i % 3),
       id: i,
       ...pos(),
-      carrying: rng.next() < 0.3,
+      ...carry(rng.next() < 0.3),
     })),
     walls: Array.from({ length: 600 }, pos),
     underpants: Array.from({ length: 40 }, () => ({ ...pos(), pairs: rng.int(1, 6) })),
