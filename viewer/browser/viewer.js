@@ -23,11 +23,11 @@
  * Hits and knockouts leave a faint mark while their frame is on screen.
  * `clan` is the clan it happened to, if any.
  *
- * @typedef {{ kind: "hit"; at: Pos; from: Pos[]; damage: number; clan: number }
- *   | { kind: "knockout"; at: Pos; from: Pos; clan: number; carrying: boolean }
- *   | { kind: "deliver"; at: Pos; to: Pos; clan: number }
+ * @typedef {{ kind: "hit"; at: Pos; from: Pos[]; damage: number; clan: number; victimKey: string; attackers: { key: string; at: Pos }[] }
+ *   | { kind: "knockout"; at: Pos; from: Pos; clan: number; carrying: boolean; dir: number; variant: number }
+ *   | { kind: "deliver"; at: Pos; to: Pos; clan: number; gnomeKey: string; variant: number }
  *   | { kind: "laundry"; at: Pos; pairs: number }
- *   | { kind: "arrive"; at: Pos; clan: number; recruit: boolean }
+ *   | { kind: "arrive"; at: Pos; clan: number; recruit: boolean; gnomeKey: string }
  *   | { kind: "heal"; at: Pos; clan: number }} EffectShape
  * @typedef {EffectShape & { start: number; dur: number; frame: number }} Effect
  */
@@ -50,6 +50,84 @@ const BEARD = "#f4f4f4";
 const ANIMATE_MIN_MS = 50;
 /** How long a single step by hand takes to animate. */
 const MANUAL_STEP_MS = 240;
+/** Below this tile size in device pixels, fall back to simple vector shapes. */
+const SPRITE_MIN_TILE_PX = 12;
+
+// ---------------------------------------------------------------------------
+// Pixel-art sprite sheets (loaded asynchronously with procedural fallback)
+// ---------------------------------------------------------------------------
+
+/** Pose column indices in `sprites/gnomes.png` (12 cols x 4 clan rows, 96x96). */
+const POSE = {
+  IDLE: 0,
+  WALK_1: 1,
+  WALK_2: 2,
+  WALK_3: 3,
+  CARRY_IDLE: 4,
+  CARRY_1: 5,
+  CARRY_2: 6,
+  ATTACK: 7,
+  HIT: 8,
+  KO: 9,
+  CHEER: 10,
+  SLEEP: 11,
+};
+
+const WALK_CYCLE = [POSE.WALK_1, POSE.WALK_2, POSE.WALK_3, POSE.WALK_2];
+const CARRY_CYCLE = [POSE.CARRY_1, POSE.CARRY_2];
+
+const GNOME_CELL = 96;
+const PANTS_CELL = 96;
+const PANTS_COLS = 4;
+/** Variants 0..10 are bright underpants designs; index 11 is the overflowing laundry basket. */
+const PANTS_VARIANTS = 11;
+const BASKET_INDEX = 11;
+const BURROW_W = 128;
+const BURROW_H = 96;
+const TILE_CELL = 64;
+
+/** @type {{ gnomes: HTMLImageElement | null; underpants: HTMLImageElement | null; burrows: HTMLImageElement | null; tiles: HTMLImageElement | null }} */
+const sprites = { gnomes: null, underpants: null, burrows: null, tiles: null };
+
+/**
+ * Loads a sprite sheet and stores it on `sprites[slot]` once decoded.
+ *
+ * @param {keyof typeof sprites} slot
+ * @param {string} src
+ * @param {() => void} [onReady]
+ */
+function loadSprite(slot, src, onReady) {
+  const img = new Image();
+  img.onload = () => {
+    sprites[slot] = img;
+    if (onReady) onReady();
+  };
+  img.src = src;
+}
+
+loadSprite("gnomes", "sprites/gnomes.png");
+loadSprite("underpants", "sprites/underpants.png");
+loadSprite("burrows", "sprites/burrows.png");
+loadSprite("tiles", "sprites/tiles.png", () => drawBackground());
+
+/** Fast deterministic non-negative integer hash for tile & item variety. @param {number} a @param {number} b @param {number} c */
+function hash3(a, b, c) {
+  let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/** @param {number} x @param {number} y @param {number} slot */
+const tilePantsVariant = (x, y, slot) => hash3(x, y, slot + 17) % PANTS_VARIANTS;
+
+/** @param {number} clan @param {number} id */
+const gnomePantsVariant = (clan, id) => hash3(clan, id, 91) % PANTS_VARIANTS;
+
+/** Default horizontal facing for a gnome: toward the middle of the map. @param {number} x */
+function defaultFacing(x) {
+  if (!game) return 1;
+  return x < game.map.size / 2 ? 1 : -1;
+}
 
 // ---------------------------------------------------------------------------
 // Elements
@@ -118,6 +196,10 @@ let stepMs = 0;
 
 /** @type {Effect[]} */
 let effects = [];
+/** Last horizontal facing per gnome (`+1` east, `-1` west). @type {Map<string, number>} */
+const facing = new Map();
+/** Underpants sprite variant currently carried per gnome (`0..10`). @type {Map<string, number>} */
+const carriedVariant = new Map();
 
 /** The clan whose eyes the map is seen through, or -1 to see everything. */
 let view = -1;
@@ -207,7 +289,11 @@ function show(i, animate) {
   const now = performance.now();
   const forward = i === pos + 1;
 
-  if (!forward) effects = [];
+  if (!forward) {
+    effects = [];
+    facing.clear();
+    carriedVariant.clear();
+  }
   const manual = !playing && !live;
   const ms = manual ? MANUAL_STEP_MS : Math.min(interval() * 0.8, 400);
   const moving = animate && forward && (manual || interval() >= ANIMATE_MIN_MS);
@@ -284,6 +370,15 @@ function addEffects(i, now, animate, delay) {
   const before = new Map();
   if (prev) { for (const g of prev.gnomes) before.set(key(g), g); }
 
+  // Update each gnome's horizontal facing from movement and keep carried variants clean.
+  for (const g of f.gnomes) {
+    const k = key(g);
+    const b = before.get(k);
+    if (b && g.x !== b.x) facing.set(k, g.x > b.x ? 1 : -1);
+    else if (!facing.has(k)) facing.set(k, defaultFacing(g.x));
+    if (!g.carrying) carriedVariant.delete(k);
+  }
+
   // Longer when playing slowly, so a flash is seen; shorter when fast, so they do not pile up.
   const scale = clamp(interval() / 120, 0.45, 1.4);
   const start = now + delay;
@@ -295,23 +390,67 @@ function addEffects(i, now, animate, delay) {
 
   for (const e of f.events) {
     switch (e.type) {
+      case "pickup": {
+        const k = key(e);
+        const g = at.get(k);
+        if (g) carriedVariant.set(k, tilePantsVariant(g.x, g.y, 0));
+        break;
+      }
+      case "drop": {
+        carriedVariant.delete(key(e));
+        break;
+      }
       case "hit": {
-        const victim = at.get(key(e));
+        const victimKey = key(e);
+        const victim = at.get(victimKey);
         if (!victim) break;
-        const from = e.by.flatMap((g) => at.get(key(g)) ?? []);
-        add({ kind: "hit", at: victim, from, damage: e.damage, clan: e.clan }, 650);
+        const attackers = e.by.flatMap((g) => {
+          const ak = key(g);
+          const pos = at.get(ak);
+          return pos ? [{ key: ak, at: pos }] : [];
+        });
+        const from = attackers.map((a) => a.at);
+        add(
+          { kind: "hit", at: victim, from, damage: e.damage, clan: e.clan, victimKey, attackers },
+          650,
+        );
         break;
       }
       case "knockout": {
-        const was = before.get(key(e));
-        const at = { x: e.x, y: e.y };
+        const k = key(e);
+        const was = before.get(k);
+        const pos = { x: e.x, y: e.y };
         const carrying = was?.carrying ?? e.droppedPair;
-        add({ kind: "knockout", at, from: was ?? at, clan: e.clan, carrying }, 1100);
+        const dir = was && pos.x !== was.x
+          ? (pos.x > was.x ? 1 : -1)
+          : (facing.get(k) ?? defaultFacing(pos.x));
+        const variant = carriedVariant.get(k) ?? gnomePantsVariant(e.clan, e.id);
+        carriedVariant.delete(k);
+        facing.delete(k);
+        add(
+          { kind: "knockout", at: pos, from: was ?? pos, clan: e.clan, carrying, dir, variant },
+          1100,
+        );
         break;
       }
       case "deliver": {
-        const g = at.get(key(e));
-        if (g) add({ kind: "deliver", at: g, to: game.map.burrows[e.clan], clan: e.clan }, 600);
+        const k = key(e);
+        const g = at.get(k);
+        const variant = carriedVariant.get(k) ?? gnomePantsVariant(e.clan, e.id);
+        carriedVariant.delete(k);
+        if (g) {
+          add(
+            {
+              kind: "deliver",
+              at: g,
+              to: game.map.burrows[e.clan],
+              clan: e.clan,
+              gnomeKey: k,
+              variant,
+            },
+            600,
+          );
+        }
         break;
       }
       case "laundry":
@@ -320,7 +459,13 @@ function addEffects(i, now, animate, delay) {
       case "wake":
       case "recruit":
         add(
-          { kind: "arrive", at: { x: e.x, y: e.y }, clan: e.clan, recruit: e.type === "recruit" },
+          {
+            kind: "arrive",
+            at: { x: e.x, y: e.y },
+            clan: e.clan,
+            recruit: e.type === "recruit",
+            gnomeKey: key(e),
+          },
           700,
         );
         break;
@@ -370,32 +515,108 @@ function drawBackground() {
   const wall = (/** @type {number} */ x, /** @type {number} */ y) =>
     x < 0 || y < 0 || x >= size || y >= size || rows[y][x] === "#";
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      b.fillStyle = wall(x, y) ? WALL : (x + y) % 2 ? GROUND_ALT : GROUND;
-      b.fillRect(x * t, y * t, t, t);
+  const tileSheet = sprites.tiles;
+  const useSprites = tileSheet !== null && t >= SPRITE_MIN_TILE_PX;
+
+  /** @param {number} col @param {number} row @param {number} x @param {number} y */
+  const drawTile = (col, row, x, y) => {
+    if (!tileSheet) return;
+    b.drawImage(
+      tileSheet,
+      col * TILE_CELL,
+      row * TILE_CELL,
+      TILE_CELL,
+      TILE_CELL,
+      x * t,
+      y * t,
+      t,
+      t,
+    );
+  };
+
+  // Mark each burrow's 3x3 home courtyard so it gets the woven bedroom rug tile.
+  const home = new Uint8Array(size * size);
+  game.teams.forEach((_, c) => {
+    const p = burrows[c];
+    if (!p) return;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const hx = p.x + dx;
+        const hy = p.y + dy;
+        if (hx >= 0 && hy >= 0 && hx < size && hy < size) home[hy * size + hx] = 1;
+      }
+    }
+  });
+
+  if (useSprites) {
+    b.imageSmoothingEnabled = true;
+    b.imageSmoothingQuality = "high";
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (wall(x, y)) {
+          if (!wall(x, y + 1)) {
+            // South-facing 2.5D bedroom skirting-board / wainscoting elevation.
+            const frontCol = hash3(x, y, 3) % 3 === 0 ? 2 : 3;
+            drawTile(frontCol, 1, x, y);
+          } else {
+            const capCol = !wall(x, y + 2) ? 1 : 0;
+            drawTile(capCol, 1, x, y);
+          }
+        } else if (home[y * size + x]) {
+          drawTile(2, 0, x, y);
+        } else {
+          // Subtle walnut floorboard variation (mostly col 0 & 1, occasional knot col 3).
+          const h = hash3(x, y, 7) % 10;
+          const floorCol = h === 0 ? 3 : h % 2;
+          drawTile(floorCol, 0, x, y);
+        }
+      }
+    }
+    // Crisp trim where raised wall caps meet open ground, plus a subtle floor cast shadow south of walls.
+    const edge = Math.max(1, Math.round(t * 0.08));
+    const shadowH = Math.max(2, Math.round(t * 0.2));
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (wall(x, y)) {
+          b.fillStyle = "#5c4a40";
+          if (!wall(x, y - 1)) b.fillRect(x * t, y * t, t, edge);
+          if (!wall(x - 1, y)) b.fillRect(x * t, y * t, edge, t);
+          if (!wall(x + 1, y)) b.fillRect((x + 1) * t - edge, y * t, edge, t);
+        } else if (wall(x, y - 1)) {
+          b.fillStyle = "rgba(0, 0, 0, 0.28)";
+          b.fillRect(x * t, y * t, t, shadowH);
+        }
+      }
+    }
+  } else {
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        b.fillStyle = wall(x, y) ? WALL : (x + y) % 2 ? GROUND_ALT : GROUND;
+        b.fillRect(x * t, y * t, t, t);
+      }
+    }
+    // A light edge where a wall meets open ground makes the walls read as raised.
+    const edge = Math.max(1, Math.round(t * 0.08));
+    b.fillStyle = WALL_EDGE;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (!wall(x, y)) continue;
+        if (!wall(x, y - 1)) b.fillRect(x * t, y * t, t, edge);
+        if (!wall(x, y + 1)) b.fillRect(x * t, (y + 1) * t - edge, t, edge);
+        if (!wall(x - 1, y)) b.fillRect(x * t, y * t, edge, t);
+        if (!wall(x + 1, y)) b.fillRect((x + 1) * t - edge, y * t, edge, t);
+      }
     }
   }
-  // A light edge where a wall meets open ground makes the walls read as raised.
-  const edge = Math.max(1, Math.round(t * 0.08));
-  b.fillStyle = WALL_EDGE;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (!wall(x, y)) continue;
-      if (!wall(x, y - 1)) b.fillRect(x * t, y * t, t, edge);
-      if (!wall(x, y + 1)) b.fillRect(x * t, (y + 1) * t - edge, t, edge);
-      if (!wall(x - 1, y)) b.fillRect(x * t, y * t, edge, t);
-      if (!wall(x + 1, y)) b.fillRect((x + 1) * t - edge, y * t, edge, t);
-    }
-  }
+
   // The 8 tiles next to a burrow, where its gnomes heal and appear.
   game.teams.forEach((_, c) => {
     const p = burrows[c];
     if (!p) return;
-    b.fillStyle = rgba(CLAN_COLORS[c], 0.16);
+    b.fillStyle = rgba(CLAN_COLORS[c], useSprites ? 0.14 : 0.16);
     b.fillRect((p.x - 1) * t, (p.y - 1) * t, 3 * t, 3 * t);
-    b.strokeStyle = rgba(CLAN_COLORS[c], 0.45);
-    b.lineWidth = Math.max(1, Math.round(t * 0.05));
+    b.strokeStyle = rgba(CLAN_COLORS[c], 0.5);
+    b.lineWidth = Math.max(1, Math.round(t * 0.06));
     b.strokeRect((p.x - 1) * t + 0.5, (p.y - 1) * t + 0.5, 3 * t - 1, 3 * t - 1);
   });
 }
@@ -461,8 +682,70 @@ function pants(cx, cy, w, fill) {
   ctx.stroke();
 }
 
+/**
+ * Draws a single underpants (0..10) or laundry basket (11) sprite centred on (cx, cy).
+ * Falls back to procedural briefs while the sheet is loading or at tiny tile sizes.
+ *
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} size in tiles
+ * @param {number} index 0..11
+ */
+function drawPantsSprite(cx, cy, size, index) {
+  const sheet = sprites.underpants;
+  if (!sheet || tilePx < SPRITE_MIN_TILE_PX) {
+    pants(cx, cy, size * 0.82, PANTS);
+    return;
+  }
+  const col = index % PANTS_COLS;
+  const row = Math.floor(index / PANTS_COLS);
+  ctx.drawImage(
+    sheet,
+    col * PANTS_CELL,
+    row * PANTS_CELL,
+    PANTS_CELL,
+    PANTS_CELL,
+    cx - size / 2,
+    cy - size / 2,
+    size,
+    size,
+  );
+}
+
 /** @param {Pos} p @param {number} clan @param {number} pulse 0 to 1 after a delivery */
 function drawBurrow(p, clan, pulse) {
+  const sheet = sprites.burrows;
+  if (sheet && tilePx >= SPRITE_MIN_TILE_PX) {
+    const row = clan % 4;
+    const cx = p.x + 0.5;
+    const cy = p.y + 0.48;
+    const sc = 1 + 0.06 * pulse;
+    const w = 1.62 * sc;
+    const h = w * (BURROW_H / BURROW_W);
+    // Soft shadow anchoring the skirting-board burrow on the rug.
+    ctx.beginPath();
+    ctx.ellipse(cx, p.y + 0.9, 0.72, 0.16, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
+    ctx.fill();
+    ctx.drawImage(sheet, 0, row * BURROW_H, BURROW_W, BURROW_H, cx - w / 2, cy - h / 2, w, h);
+    if (pulse > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = clamp(pulse, 0, 1);
+      ctx.drawImage(
+        sheet,
+        BURROW_W,
+        row * BURROW_H,
+        BURROW_W,
+        BURROW_H,
+        cx - w / 2,
+        cy - h / 2,
+        w,
+        h,
+      );
+      ctx.restore();
+    }
+    return;
+  }
   const color = CLAN_COLORS[clan];
   const cx = p.x + 0.5;
   const base = p.y + 0.86;
@@ -485,7 +768,26 @@ function drawBurrow(p, clan, pulse) {
 /** @param {number} x @param {number} y @param {number} pairs */
 function drawPile(x, y, pairs) {
   const cx = x + 0.5;
-  const cy = y + 0.55;
+  const cy = y + 0.54;
+  if (sprites.underpants && tilePx >= SPRITE_MIN_TILE_PX) {
+    // Ground contact shadow so bright fabrics sit crisply on the floorboards.
+    ctx.beginPath();
+    ctx.ellipse(cx, y + 0.82, pairs >= 3 ? 0.44 : 0.36, 0.11, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
+    ctx.fill();
+    if (pairs >= 3) {
+      // Multi-pair jackpots show the overflowing wicker laundry basket.
+      drawPantsSprite(cx, y + 0.48, 1.06, BASKET_INDEX);
+    } else if (pairs === 2) {
+      const s = 0.78;
+      drawPantsSprite(cx + 0.12, cy - 0.08, s * 0.95, tilePantsVariant(x, y, 1));
+      drawPantsSprite(cx - 0.04, cy + 0.05, s, tilePantsVariant(x, y, 0));
+    } else {
+      drawPantsSprite(cx, cy, 0.84, tilePantsVariant(x, y, 0));
+    }
+    if (pairs > 1) label(String(pairs), x + 0.84, y + 0.82, 0.52, "#ffffff");
+    return;
+  }
   // Bigger with more pairs, up to five; the number says exactly how many.
   const w = 0.62 + 0.06 * Math.min(pairs - 1, 5);
   if (pairs > 1) pants(cx + 0.07, cy - 0.09, w, "#c9c4bc");
@@ -494,16 +796,64 @@ function drawPile(x, y, pairs) {
 }
 
 /**
- * A gnome centred on (cx, cy) in tile units: a body and pointed hat in its
- * clan's colour, a face and a white beard. A carrier holds a pair of underpants
- * up in front of it.
+ * A gnome centred on (cx, cy) in tile units. Uses the pixel-art gnome sheet
+ * when loaded (4 clan rows x 12 poses), with carried underpants hoisted
+ * overhead between the gnome's raised hands so carriers read at a glance.
  *
  * @param {number} cx
  * @param {number} cy
  * @param {number} clan
  * @param {boolean} carrying
+ * @param {number} [pose]
+ * @param {number} [dir] +1 facing east, -1 facing west
+ * @param {number} [variant] carried underpants sprite index (0..10)
  */
-function drawGnome(cx, cy, clan, carrying) {
+function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 0) {
+  const sheet = sprites.gnomes;
+  if (sheet && tilePx >= SPRITE_MIN_TILE_PX) {
+    const row = clan % 4;
+    const size = 1.46;
+    const footY = cy + 0.44;
+    // Soft ground shadow + faint clan-coloured foot ring for instant team legibility.
+    ctx.beginPath();
+    ctx.ellipse(cx, footY - 0.03, 0.36, 0.11, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(cx, footY - 0.03, 0.38, 0.12, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = rgba(CLAN_COLORS[clan], 0.55);
+    ctx.lineWidth = 0.055;
+    ctx.stroke();
+
+    const drawY = footY - size * (92 / GNOME_CELL);
+    const flip = dir < 0 && pose !== POSE.IDLE && pose !== POSE.CARRY_IDLE && pose !== POSE.CHEER;
+    ctx.save();
+    if (flip) {
+      ctx.translate(cx, 0);
+      ctx.scale(-1, 1);
+      ctx.translate(-cx, 0);
+    }
+    ctx.drawImage(
+      sheet,
+      pose * GNOME_CELL,
+      row * GNOME_CELL,
+      GNOME_CELL,
+      GNOME_CELL,
+      cx - size / 2,
+      drawY,
+      size,
+      size,
+    );
+    ctx.restore();
+
+    if (carrying) {
+      // Hoist the carried pair clearly overhead between the gnome's raised hands.
+      const bob = pose === POSE.CARRY_1 || pose === POSE.CARRY_2 ? -0.04 : 0;
+      drawPantsSprite(cx, footY - size * 0.86 + bob, 0.72, variant);
+    }
+    return;
+  }
+
   const color = CLAN_COLORS[clan];
   const dark = shade(color, 0.6);
   // Drawn a quarter larger than its tile's middle, so it reads from the back of
@@ -707,7 +1057,10 @@ function drawEffectOver(e, t, move) {
     if (e.kind === "knockout") {
       const x = e.from.x + (e.at.x - e.from.x) * move;
       const y = e.from.y + (e.at.y - e.from.y) * move;
-      drawGnome(x + 0.5, y + 0.5, e.clan, e.carrying);
+      const walkPose = e.carrying
+        ? CARRY_CYCLE[Math.floor(move * CARRY_CYCLE.length) % CARRY_CYCLE.length]
+        : WALK_CYCLE[Math.floor(move * WALK_CYCLE.length) % WALK_CYCLE.length];
+      drawGnome(x + 0.5, y + 0.5, e.clan, e.carrying, walkPose, e.dir, e.variant);
     }
     return;
   }
@@ -722,17 +1075,25 @@ function drawEffectOver(e, t, move) {
         ctx.fill();
       }
       ctx.globalAlpha = 1 - easeInOut(t);
-      label(`-${e.damage}`, e.at.x + 0.5, e.at.y - 0.05 - 0.5 * t, 0.62, HIT);
+      label(`-${e.damage}`, e.at.x + 0.5, e.at.y - 0.1 - 0.5 * t, 0.62, HIT);
       break;
     }
     case "knockout": {
-      // The gnome tips over and fades while a burst goes off.
-      const fall = easeOut(Math.min(1, t * 2));
+      // Knockback reel into dizzy spiral-eyed KO sprite (or rotated vector fallback).
       ctx.save();
       ctx.globalAlpha = 1 - t;
-      ctx.translate(e.at.x + 0.5, e.at.y + 0.5);
-      ctx.rotate((fall * Math.PI) / 2);
-      drawGnome(0, 0, e.clan, e.carrying && t < 0.15);
+      if (sprites.gnomes && tilePx >= SPRITE_MIN_TILE_PX) {
+        const koPose = t < 0.28 ? POSE.HIT : POSE.KO;
+        const hop = t < 0.28
+          ? -Math.sin((t / 0.28) * Math.PI) * 0.22
+          : 0.08 * easeOut((t - 0.28) / 0.72);
+        drawGnome(e.at.x + 0.5, e.at.y + 0.5 + hop, e.clan, false, koPose, e.dir, e.variant);
+      } else {
+        const fall = easeOut(Math.min(1, t * 2));
+        ctx.translate(e.at.x + 0.5, e.at.y + 0.5);
+        ctx.rotate((fall * Math.PI) / 2);
+        drawGnome(0, 0, e.clan, e.carrying && t < 0.15);
+      }
       ctx.restore();
       ctx.globalAlpha = 1 - t;
       ctx.strokeStyle = "#ffffff";
@@ -748,8 +1109,8 @@ function drawEffectOver(e, t, move) {
       const k = easeInOut(Math.min(1, t / 0.6));
       if (k >= 1) break;
       const x = e.at.x + (e.to.x - e.at.x) * k + 0.5;
-      const y = e.at.y + (e.to.y - e.at.y) * k + 0.4 - Math.sin(k * Math.PI) * 0.5;
-      pants(x, y, 0.42 * (1 - 0.4 * k), PANTS);
+      const y = e.at.y + (e.to.y - e.at.y) * k + 0.35 - Math.sin(k * Math.PI) * 0.55;
+      drawPantsSprite(x, y, 0.68 * (1 - 0.35 * k), e.variant);
       break;
     }
     case "laundry": {
@@ -876,6 +1237,8 @@ function draw(now) {
   if (levels) ctx.drawImage(fog, 0, 0);
   // From here on, one unit is one tile.
   ctx.setTransform(tilePx, 0, 0, tilePx, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
 
   // Progress of the current step's movement: 1 means everyone is where the frame says.
   const moving = stepFrom >= 0 && now < stepStart + stepMs;
@@ -906,23 +1269,57 @@ function draw(now) {
 
   for (const { e, t } of active) if (t >= 0 && knows(e)) drawEffectUnder(e, t);
 
-  for (const g of f.gnomes) {
-    if (g.clan !== view && !seen(g)) continue;
+  // Derive transient action poses (attack, hit, cheer) from active effects.
+  /** @type {Map<string, { pose: number; dir?: number }>} */
+  const eventPose = new Map();
+  for (const { e, t } of active) {
+    if (t < 0 || t >= 1) continue;
+    if (e.kind === "hit" && t < 0.5) {
+      for (const a of e.attackers) {
+        const dir = e.at.x !== a.at.x ? (e.at.x > a.at.x ? 1 : -1) : undefined;
+        eventPose.set(a.key, { pose: POSE.ATTACK, dir });
+      }
+      eventPose.set(e.victimKey, { pose: POSE.HIT });
+    } else if ((e.kind === "deliver" || e.kind === "arrive") && t < 0.7) {
+      if (!eventPose.has(e.gnomeKey)) eventPose.set(e.gnomeKey, { pose: POSE.CHEER });
+    }
+  }
+
+  // Sort by y so taller gnome sprites overlap cleanly in top-down depth order.
+  const visibleGnomes = f.gnomes
+    .filter((g) => g.clan === view || seen(g))
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+
+  for (const g of visibleGnomes) {
+    const k = key(g);
     let x = g.x;
     let y = g.y;
     let alpha = 1;
+    let stepped = false;
     if (moving) {
-      const b = before.get(key(g));
+      const b = before.get(k);
       // Only a one-tile step is a move; anything else (there should be none) snaps.
       if (b && Math.abs(b.x - g.x) + Math.abs(b.y - g.y) === 1) {
         x = b.x + (g.x - b.x) * move;
         y = b.y + (g.y - b.y) * move;
+        stepped = true;
       } else if (!b) {
         alpha = move;
       }
     }
+    const override = eventPose.get(k);
+    const dir = override?.dir ?? facing.get(k) ?? defaultFacing(g.x);
+    let pose = g.carrying ? POSE.CARRY_IDLE : POSE.IDLE;
+    if (override) {
+      pose = override.pose;
+    } else if (stepped) {
+      pose = g.carrying
+        ? CARRY_CYCLE[Math.floor(move * CARRY_CYCLE.length) % CARRY_CYCLE.length]
+        : WALK_CYCLE[Math.floor(move * WALK_CYCLE.length) % WALK_CYCLE.length];
+    }
+    const variant = g.carrying ? (carriedVariant.get(k) ?? gnomePantsVariant(g.clan, g.id)) : 0;
     ctx.globalAlpha = alpha;
-    drawGnome(x + 0.5, y + 0.5, g.clan, g.carrying);
+    drawGnome(x + 0.5, y + 0.5, g.clan, g.carrying, pose, dir, variant);
     if (g.hp < maxHp) drawHp(x + 0.5, y + 0.5, g.hp, maxHp);
     ctx.globalAlpha = 1;
   }
@@ -965,6 +1362,15 @@ function setView(c) {
   }
 }
 
+/** A small sprite icon for a clan's gnome from `sprites/gnomes.png`. @param {number} clan @param {number} pose */
+function gnomeIcon(clan, pose) {
+  const el = document.createElement("span");
+  el.className = "gnome-icon";
+  const row = clan % 4;
+  el.style.backgroundPosition = `${(pose * 100) / 11}% ${(row * 100) / 3}%`;
+  return el;
+}
+
 function buildPanel() {
   if (!game) return;
   clansEl.replaceChildren();
@@ -976,6 +1382,8 @@ function buildPanel() {
     row.onclick = () => setView(view === c ? -1 : c);
     const rank = document.createElement("div");
     rank.className = "rank";
+    const avatar = gnomeIcon(c, POSE.IDLE);
+    avatar.classList.add("avatar");
     const who = document.createElement("div");
     const nameEl = document.createElement("div");
     nameEl.className = "name";
@@ -987,7 +1395,7 @@ function buildPanel() {
     const stash = document.createElement("div");
     stash.className = "stash";
     stash.title = "Stash";
-    row.append(rank, who, stash);
+    row.append(rank, avatar, who, stash);
     clansEl.append(row);
     return { row, rank, stash, stats };
   });
@@ -1039,17 +1447,14 @@ function updatePanel() {
       const placeEl = document.createElement("span");
       placeEl.className = "place";
       placeEl.textContent = `${place[c]}.`;
-      const dot = document.createElement("span");
-      dot.style.cssText = `width: 0.8em; height: 0.8em; border-radius: 50%; background: ${
-        CLAN_COLORS[c]
-      }`;
+      const icon = gnomeIcon(c, place[c] === 1 ? POSE.CHEER : POSE.IDLE);
       const name = document.createElement("span");
       name.textContent = game?.teams[c] ?? "";
       name.style.color = CLAN_COLORS[c];
       const pairs = document.createElement("span");
       pairs.className = "pairs";
       pairs.textContent = `${f.stashes[c]} pairs`;
-      li.append(placeEl, dot, name, pairs);
+      li.append(placeEl, icon, name, pairs);
       return li;
     }));
   }
@@ -1287,6 +1692,8 @@ source.addEventListener("start", (e) => {
   shown = false;
   stepFrom = -1;
   effects = [];
+  facing.clear();
+  carriedVariant.clear();
   live = false;
   setPlaying(true);
   buildPanel();
