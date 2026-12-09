@@ -21,4 +21,13 @@ Always work in a worktree, never directly in the main checkout.
 
 - Create it from the repo root with `git worktree add .worktrees/{branch} -b {branch} main`. There is no remote, so branch from local `main`.
 - One worktree per task, and one per subagent when several run at once.
-- When the work is done, merge the branch into `main`, then remove the worktree and delete the branch.
+
+## Landing
+
+Merging a feature branch into `main` is called landing it.
+
+- Don't land a feature until Fredrik says it is finished. A completed task is not a finished feature: commit on the branch and leave the branch and its worktree in place.
+- Rebase the branch on `main` before landing.
+- A branch with one commit lands as a fast-forward, with no merge commit: `git merge --ff-only {branch}`.
+- A branch with several commits lands with a merge commit: `git merge --no-ff {branch} -m "{title}"`. The title describes the feature. There is no body.
+- After landing, remove the worktree and delete the branch.
