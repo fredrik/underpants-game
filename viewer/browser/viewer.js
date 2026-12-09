@@ -1140,11 +1140,22 @@ source.addEventListener("start", (e) => {
   message.textContent = "Waiting for the first turn…";
 });
 
+// `?turn=N` in the address opens the game paused on that turn, so a moment can be linked to.
+let openAt = Number(new URLSearchParams(location.search).get("turn") ?? NaN);
+
 source.addEventListener("frame", (e) => {
   const f = /** @type {Frame} */ (JSON.parse(e.data));
   // Frame i is the result of turn i, so a resent frame lands on itself.
   if (f.turn > frames.length) return;
   frames[f.turn] = f;
+  if (f.turn === openAt && openAt > 0) {
+    openAt = NaN;
+    message.textContent = "";
+    // The turn before first, so the turn asked for arrives as a step and shows its events.
+    jump(f.turn - 1);
+    step(1);
+    return;
+  }
   if (frames.length === 1) {
     message.textContent = "";
     show(0, false);
