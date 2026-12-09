@@ -17,7 +17,7 @@ export const DEFAULT_CONFIG: Config = {
     first: 2,
     every: 10,
     baskets: 1,
-    pairs: 3,
+    pairs: 2,
     center: 6,
     border: 3,
     sharpness: 2,
