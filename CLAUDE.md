@@ -3,7 +3,7 @@
 A turn-based game where clans of gnomes compete to haul underpants home, built for a bolagshack. Teams instruct AI agents to implement clans.
 
 - `DESIGN.md` is the working design. Read it before proposing or building anything, and keep it up to date when the design changes.
-- Everything is TypeScript on Deno: engine, server, starter kit and viewer.
+- Everything runs on Deno and is written in TypeScript (engine, server, starter kit and terminal viewer), except the browser viewer, which is plain JavaScript and HTML.
 - Use the game's own words: gnome, clan, burrow, stash, underpants. Nothing team-facing (starter kit, instruction file, slides) mentions other games.
 - Underpants are always called "underpants". Never "pair", "pairs", "pants", "item", "loot" or any other word, in prose, code, comments, identifiers or UI text. "Underpants" is both singular and plural: "one underpants", "three underpants", not "a pair of underpants".
 
@@ -19,7 +19,7 @@ A turn-based game where clans of gnomes compete to haul underpants home, built f
 
 Always work in a worktree, never directly in the main checkout.
 
-- Create it from the repo root with `git worktree add .worktrees/{branch} -b {branch} main`. There is no remote, so branch from local `main`.
+- Create it from the repo root with `git worktree add .worktrees/{branch} -b {branch} main`. Branch from local `main`, not `origin/main`: local `main` can be ahead of the GitHub remote.
 - One worktree per task, and one per subagent when several run at once.
 
 ## Landing
