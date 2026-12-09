@@ -96,6 +96,30 @@ export type Config = {
   sleepTurns: number;
   /** How many tiles a gnome sees in every direction. 6 gives the 13 × 13 square. */
   vision: number;
+  laundry: LaundryConfig;
+};
+
+/**
+ * How laundry appears. Every batch puts the same baskets in all four quarters,
+ * at spots that match under the map's rotation. Server detail, not told to clans.
+ */
+export type LaundryConfig = {
+  /** Baskets per quarter placed before turn 1. */
+  first: number;
+  /** A batch appears at the end of every turn divisible by this. 0 turns later batches off. */
+  every: number;
+  /** Baskets per quarter in each later batch. */
+  baskets: number;
+  /** Pairs in one basket. */
+  pairs: number;
+  /**
+   * A spot's weight is `1 + center * c^sharpness + border * b^sharpness`, where c and b
+   * run from 0 to 1 as the spot gets closer to the middle of the map and to the
+   * nearest border between quarters.
+   */
+  center: number;
+  border: number;
+  sharpness: number;
 };
 
 /** A clan's thinking time, on the server's clock. */
