@@ -145,16 +145,16 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 | Method & Path | Description |
 |---|---|
 | `GET /` | Big-screen Web Lobby & Ladder (returns API index JSON if `Accept: application/json`). |
-| `GET /api` | Self-documenting API map, public game rules, time budget, and live server status. |
-| `GET /api/health` | Health check (`ok`, `phase`, `round`, `roundInProgress`, `frozen`, `uptimeMs`). |
-| `GET /api/ladder` | Rolling ladder standings, round-by-round points, rank trends, featured game, next round timestamp. |
-| `GET /api/rounds` | List of completed rounds (newest first). |
-| `GET /api/rounds/latest` | Full summary of the latest completed round (per-team aggregates + games). |
+| `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, and live server status. |
+| `GET /api/health` | Health check (`ok`, `phase`, `round`, `carryCap`, `roundInProgress`, `frozen`, `uptimeMs`). |
+| `GET /api/ladder` | Rolling ladder standings, active `carryCap`, round-by-round points, rank trends, featured game, next round timestamp. |
+| `GET /api/rounds` | List of completed rounds (newest first), including each round's `carryCap`. |
+| `GET /api/rounds/latest` | Full summary of the latest completed round (`carryCap`, per-team aggregates, games). |
 | `GET /api/rounds/:round` | Full summary of round `:round`. |
 | `GET /api/rounds/:round/teams/:team` | Deep feedback for one team in round `:round` (or `latest`), including full per-game `ClanFeedback` with `stashOverTime`, economy, movement, fights, timing, and turn statuses. |
-| `GET /api/games/:id` | Summary and links for one game (immutable). |
-| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON, directly playable with `deno task view` (immutable). |
-| `GET /api/games/:id/feedback` | Precomputed `ClanFeedback[]` for all 4 clans in that game (immutable). |
+| `GET /api/games/:id` | Summary (`carryCap`, teams, stashes, points) and links for one game (immutable). |
+| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `config.carryCap`), directly playable with `deno task view` (immutable). |
+| `GET /api/games/:id/feedback` | Precomputed `ClanFeedback[]` (with `carryCap`) for all 4 clans in that game (immutable). |
 | `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`). |
 | `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer. |
 
@@ -244,6 +244,7 @@ deno task serve \
   --interval 60 \
   --parallel 2 \
   --window 5 \
+  --carry-cap 2 \
   --admin-token "$ADMIN_TOKEN" \
   --run-first
 ```

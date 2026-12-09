@@ -48,12 +48,13 @@ async function startTestServer(
     { name: "goblins", token: "tok-goblins" },
   ],
   existingDir?: string,
+  config = FAST_CONFIG,
 ): Promise<TestHarness> {
   const dataDir = existingDir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
   const store = await ServerStore.open(dataDir, teams, STARTER);
   const coordinator = new RoundCoordinator({
     store,
-    config: FAST_CONFIG,
+    config,
     budget: DEFAULT_BUDGET,
     references: [{ name: "house-starter", file: STARTER }],
     parallel: 2,
@@ -64,7 +65,7 @@ async function startTestServer(
   const handler = createServerHandler({
     store,
     coordinator,
-    config: FAST_CONFIG,
+    config,
     budget: DEFAULT_BUDGET,
     windowRounds: 5,
     adminToken: "admin-secret",
@@ -342,6 +343,65 @@ Deno.test("fewer than 4 teams uses house clans for seats and keeps them off the 
     });
     assertEquals(meRes.status, 200);
     assertEquals((await meRes.json()).team, "latecomers");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("carryCap flows through API discovery, preflight, rounds, games, feedback, and replays", async () => {
+  const customConfig = { ...FAST_CONFIG, carryCap: 3 };
+  const srv = await startTestServer(undefined, undefined, customConfig);
+  try {
+    const auth = { authorization: "Bearer tok-gnomads" };
+
+    const api = await (await fetch(`${srv.base}/api`)).json();
+    assertEquals(api.rules.carryCap, 3);
+
+    const health = await (await fetch(`${srv.base}/api/health`)).json();
+    assertEquals(health.carryCap, 3);
+
+    const ladderBefore = await (await fetch(`${srv.base}/api/ladder`)).json();
+    assertEquals(ladderBefore.carryCap, 3);
+
+    const me = await (await fetch(`${srv.base}/api/me`, { headers: auth })).json();
+    assertEquals(me.carryCap, 3);
+
+    // A clan that verifies state.carryCap and gnome.carried during preflight & play.
+    const carryAwareClan = `
+      export default function (state) {
+        if (state.carryCap !== 3) throw new Error("expected carryCap 3, got " + state.carryCap);
+        if (typeof state.gnomes[0]?.carried !== "number") throw new Error("missing carried count");
+        return { actions: {}, recruit: false };
+      }
+    `;
+    const upRes = await fetch(`${srv.base}/api/clan`, {
+      method: "PUT",
+      headers: auth,
+      body: carryAwareClan,
+    });
+    assertEquals(upRes.status, 200);
+    const upBody = await upRes.json();
+    assertEquals(upBody.submission.preflight.carryCap, 3);
+
+    const round = await (await fetch(`${srv.base}/api/admin/round`, {
+      method: "POST",
+      headers: { authorization: "Bearer admin-secret" },
+    })).json();
+    assertEquals(round.carryCap, 3);
+    assertEquals(round.games[0].carryCap, 3);
+
+    const roundsList = await (await fetch(`${srv.base}/api/rounds`)).json();
+    assertEquals(roundsList.rounds[0].carryCap, 3);
+
+    const gameId = round.games[0].id;
+    const game = await (await fetch(`${srv.base}/api/games/${gameId}`)).json();
+    assertEquals(game.carryCap, 3);
+
+    const fb = await (await fetch(`${srv.base}/api/games/${gameId}/feedback`)).json();
+    assertEquals(fb.carryCap, 3);
+
+    const replay = await (await fetch(`${srv.base}/api/games/${gameId}/replay`)).json();
+    assertEquals(replay.config.carryCap, 3);
   } finally {
     await srv.close();
   }

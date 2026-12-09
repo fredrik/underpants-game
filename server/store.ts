@@ -112,7 +112,13 @@ export class ServerStore {
       if (!Number.isInteger(num) || num <= 0) continue;
       try {
         const text = await Deno.readTextFile(`${roundsDir}/${entry.name}/round.json`);
-        const summary = JSON.parse(text) as RoundSummary;
+        const raw = JSON.parse(text) as RoundSummary;
+        const carryCap = raw.carryCap ?? 1;
+        const summary: RoundSummary = {
+          ...raw,
+          carryCap,
+          games: raw.games.map((g) => ({ ...g, carryCap: g.carryCap ?? carryCap })),
+        };
         found.push(summary);
       } catch {
         // Ignore an incomplete round directory left by an abrupt kill.
@@ -338,9 +344,10 @@ export class ServerStore {
   async readGameFeedback(gameId: string): Promise<GameFeedbackDocument | null> {
     if (!isValidGameId(gameId) || !this.#games.has(gameId)) return null;
     try {
-      return JSON.parse(
+      const raw = JSON.parse(
         await Deno.readTextFile(`${this.dataDir}/games/${gameId}.feedback.json`),
       ) as GameFeedbackDocument;
+      return { ...raw, carryCap: raw.carryCap ?? this.#games.get(gameId)?.carryCap ?? 1 };
     } catch {
       return null;
     }

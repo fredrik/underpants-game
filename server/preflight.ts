@@ -72,6 +72,7 @@ export async function runPreflight(
         ok: false,
         status: "crash",
         ms: 0,
+        carryCap: config.carryCap,
         error,
         hint: diagnose("crash", error),
       };
@@ -85,6 +86,7 @@ export async function runPreflight(
         ok: false,
         status: turn.status,
         ms,
+        carryCap: config.carryCap,
         error,
         hint: diagnose(turn.status, error),
       };
@@ -105,6 +107,7 @@ export async function runPreflight(
       ok: true,
       status: "ok",
       ms,
+      carryCap: config.carryCap,
       orders: turn.orders,
       ignoredOrders,
     };

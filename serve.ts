@@ -35,6 +35,7 @@ const USAGE = `usage: deno task serve [options]
   --interval SEC       seconds between rounds; 0 disables auto rounds (default: 60)
   --parallel N         games played side by side per round (default: 2)
   --window N           rounds counted on the rolling ladder (default: 5)
+  --carry-cap N        how many underpants one gnome can carry (default: ${DEFAULT_CONFIG.carryCap})
   --seed N             base seed for maps and matchmaking (default: random)
   --admin-token TOK    enable POST /api/admin/{round,freeze,teams}
   --run-first          play round 1 immediately on startup
@@ -81,6 +82,7 @@ let dataDir = "server-data";
 let intervalSec = 60;
 let parallel = 2;
 let windowRounds = 5;
+let carryCap = DEFAULT_CONFIG.carryCap;
 let seedBase = Math.floor(Math.random() * 1_000_000) + 1;
 let adminToken: string | undefined;
 let runFirst = false;
@@ -120,6 +122,9 @@ while (args.length) {
     parallel = Math.max(1, Math.floor(num("--parallel")));
   } else if (arg === "--window") {
     windowRounds = Math.max(1, Math.floor(num("--window")));
+  } else if (arg === "--carry-cap") {
+    carryCap = Math.floor(num("--carry-cap"));
+    if (carryCap < 1) fail("--carry-cap must be at least 1");
   } else if (arg === "--seed") {
     seedBase = Math.floor(num("--seed"));
   } else if (arg === "--admin-token") {
@@ -141,7 +146,7 @@ if (usingDemoTeams) {
   teams = DEMO_TEAMS;
 }
 
-const config = DEFAULT_CONFIG;
+const config = { ...DEFAULT_CONFIG, carryCap };
 const budget = DEFAULT_BUDGET;
 const store = await ServerStore.open(dataDir, teams, STARTER);
 
@@ -192,7 +197,7 @@ const server = Deno.serve(
       console.log(
         `  rounds:   ${
           intervalSec > 0 ? `every ${intervalSec}s` : "manual only"
-        } (parallel=${parallel}, window=${windowRounds})`,
+        } (parallel=${parallel}, window=${windowRounds}, carryCap=${config.carryCap})`,
       );
       if (usingDemoTeams) {
         console.log("  demo teams:");

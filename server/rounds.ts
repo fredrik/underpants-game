@@ -307,6 +307,7 @@ export class RoundCoordinator {
 
     const summary: RoundSummary = {
       round: roundNumber,
+      carryCap: config.carryCap,
       startedAt,
       finishedAt: new Date().toISOString(),
       durationMs: Math.round(performance.now() - roundStartMs),
@@ -349,6 +350,7 @@ export class RoundCoordinator {
         id: gameId,
         round,
         seed: scheduled.seed,
+        carryCap: config.carryCap,
         teams,
         referenceSeats,
         versions,
@@ -360,6 +362,7 @@ export class RoundCoordinator {
         gameId,
         round,
         seed: scheduled.seed,
+        carryCap: config.carryCap,
         teams,
         versions,
         clans: clansFeedback,

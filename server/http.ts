@@ -23,6 +23,7 @@ const GNOME_WISDOM = [
   "Symmetry is a gift to gnomes who pay attention.",
   "Every recruit must earn back its three underpants.",
   "Two gnomes wanting the same tile go nowhere together.",
+  "Carry more underpants if you dare, but drop them all if knocked out.",
 ];
 
 export type HttpServerOptions = {
@@ -106,6 +107,7 @@ function publicRules(config: Config) {
     startStash: config.startStash,
     recruitCost: config.recruitCost,
     maxHp: config.maxHp,
+    carryCap: config.carryCap,
     healing: config.healing,
     sleepTurns: config.sleepTurns,
     vision: config.vision,
@@ -210,6 +212,7 @@ export function createServerHandler(
       currentRound: store.currentRound,
       windowRounds,
       roundsIncluded,
+      carryCap: config.carryCap,
       roundInProgress: coordinator.roundInProgress,
       nextRoundAt: coordinator.nextRoundAt,
       frozen: coordinator.frozen,
@@ -384,6 +387,7 @@ export function createServerHandler(
         ok: true,
         phase: 2,
         round: store.currentRound,
+        carryCap: config.carryCap,
         roundInProgress: coordinator.roundInProgress,
         frozen: coordinator.frozen,
         uptimeMs: Date.now() - startedAt,
@@ -401,6 +405,7 @@ export function createServerHandler(
         const leader = r.teams.find((t) => !t.isReference) ?? r.teams[0] ?? null;
         return {
           round: r.round,
+          carryCap: r.carryCap,
           startedAt: r.startedAt,
           finishedAt: r.finishedAt,
           durationMs: r.durationMs,
@@ -555,6 +560,7 @@ export function createServerHandler(
       return json({
         team,
         currentRound: store.currentRound,
+        carryCap: config.carryCap,
         roundInProgress: coordinator.roundInProgress,
         nextRoundAt: coordinator.nextRoundAt,
         frozen: coordinator.frozen,

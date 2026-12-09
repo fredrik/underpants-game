@@ -19,6 +19,8 @@ export type PreflightResult = {
   status: TurnStatus;
   /** Wall-clock time of the turn-1 preflight call, in ms. */
   ms: number;
+  /** How many underpants one gnome could carry during the preflight check. */
+  carryCap?: number;
   error?: string;
   hint?: string;
   orders?: Orders | null;
@@ -52,6 +54,8 @@ export type GameSummary = {
   id: string;
   round: number;
   seed: number;
+  /** How many underpants one gnome could carry in this game. */
+  carryCap: number;
   /** Team names, indexed by seat (0..3). */
   teams: string[];
   /** True for seats filled by a house reference clan when fewer than 4 teams exist. */
@@ -109,6 +113,8 @@ export type TeamRoundSummary = {
 /** Complete summary of one finished round, persisted in rounds/<n>/round.json. */
 export type RoundSummary = {
   round: number;
+  /** How many underpants one gnome could carry in this round's games. */
+  carryCap: number;
   startedAt: string;
   finishedAt: string;
   durationMs: number;
@@ -155,6 +161,8 @@ export type LadderSnapshot = {
   currentRound: number;
   windowRounds: number;
   roundsIncluded: number[];
+  /** How many underpants one gnome can carry at once in active rounds. */
+  carryCap: number;
   roundInProgress: boolean;
   nextRoundAt: string | null;
   frozen: boolean;
@@ -167,6 +175,8 @@ export type GameFeedbackDocument = {
   gameId: string;
   round: number;
   seed: number;
+  /** How many underpants one gnome could carry in this game. */
+  carryCap: number;
   teams: string[];
   versions: number[];
   clans: ClanFeedback[];

@@ -35,6 +35,7 @@ function makeTeamRound(
 function makeRound(round: number, teams: TeamRoundSummary[]): RoundSummary {
   return {
     round,
+    carryCap: 1,
     startedAt: "2026-01-01T00:00:00.000Z",
     finishedAt: "2026-01-01T00:00:10.000Z",
     durationMs: 10_000,
