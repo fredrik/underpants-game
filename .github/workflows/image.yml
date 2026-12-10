@@ -1,0 +1,82 @@
+# Builds the server image from main and pushes it to the container registry.
+# Flux in the cluster picks up the new tag and rolls it out, so a push to main
+# that touches the server is a deploy.
+#
+# Keep this file name: the run number is the image's version, and renaming the
+# workflow resets the counter. It only runs for main, so the first image is
+# 0.0.1.
+#
+# Needs, under Settings > Secrets and variables > Actions:
+#   variables  AZURE_REGISTRY_LOGIN_SERVER   datadrivet.azurecr.io
+#              AZURE_REGISTRY_USERNAME
+#   secret     AZURE_REGISTRY_PASSWORD
+name: image
+
+on:
+  push:
+    branches: [main]
+    # What goes into the image: the allowlist in .dockerignore.
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "serve.ts"
+      - "engine/**"
+      - "runner/**"
+      - "play/**"
+      - "viewer/**"
+      - "server/**"
+      - "clans/**"
+      - ".github/workflows/image.yml"
+      - ".github/workflows/check.yml"
+  workflow_dispatch:
+
+# One at a time and never cancelled, so the tags reach the registry in order.
+concurrency:
+  group: image
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: underpants-game
+  # The Flux ImagePolicy for this image selects the highest 0.0.x tag.
+  VERSION: 0.0.${{ github.run_number }}
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  push:
+    name: Build and push
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ vars.AZURE_REGISTRY_LOGIN_SERVER }}/${{ env.IMAGE }}
+          tags: |
+            type=raw,value=${{ env.VERSION }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ vars.AZURE_REGISTRY_LOGIN_SERVER }}
+          username: ${{ vars.AZURE_REGISTRY_USERNAME }}
+          password: ${{ secrets.AZURE_REGISTRY_PASSWORD }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+
+      - name: Summary
+        run: echo "Pushed \`${{ steps.meta.outputs.tags }}\`" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,79 @@
+# Checks a change before it lands: types, lint, format, the tests, and that the
+# server image builds and plays a round. Also called by image.yml, so no image
+# is pushed from a commit that fails here.
+name: check
+
+on:
+  pull_request:
+  workflow_call:
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deno:
+    name: Check and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Installs the Deno version pinned in mise.toml.
+      - uses: jdx/mise-action@v3
+
+      - run: deno task check
+      # One test plays a full game on the real time budget and is skipped
+      # here: it needs four cores and this runner has two.
+      - run: deno task test
+
+  image:
+    name: Build the image and play a round
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Clans run on the image's Deno, so it must be the one games are
+      # developed against.
+      - name: The Dockerfile and mise.toml pin the same Deno
+        run: |
+          in_mise=$(sed -n 's/^deno = "\(.*\)"$/\1/p' mise.toml)
+          in_dockerfile=$(sed -n 's/^ARG DENO_VERSION=\(.*\)$/\1/p' Dockerfile)
+          echo "mise.toml: $in_mise, Dockerfile: $in_dockerfile"
+          test -n "$in_mise" && test "$in_mise" = "$in_dockerfile"
+
+      - run: docker build -t underpants-game:check .
+
+      # Started the way the cluster starts it: read-only root filesystem, no
+      # capabilities, the unprivileged user, the data on a volume, and one
+      # game at a time. On this two-core runner two games side by side make
+      # eight clan processes, and nearly every turn times out.
+      - name: Start the server
+        run: |
+          docker run -d --name server \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            -v data:/data -p 127.0.0.1:8080:8080 \
+            -e UNDERPANTS_ADMIN_TOKEN=check-admin \
+            underpants-game:check \
+            --host 0.0.0.0 --data /data --no-demo-teams --interval 0 --parallel 1
+          curl --silent --show-error --fail --retry 20 --retry-all-errors --retry-delay 1 \
+            http://127.0.0.1:8080/api/health
+
+      - name: Register a team and play a round
+        run: |
+          admin=(-H "Authorization: Bearer check-admin")
+          curl --silent --fail-with-body -X POST "${admin[@]}" \
+            -d '{"name": "gnomads", "token": "check-gnomads"}' \
+            http://127.0.0.1:8080/api/admin/teams
+          curl --silent --fail-with-body -X POST "${admin[@]}" \
+            http://127.0.0.1:8080/api/admin/round > round.json
+          jq '{round, durationMs, teams: [.teams[] | {team, points, turns, timing}]}' round.json
+          # Every clan process must start and answer inside the sandbox. A
+          # timeout is not a failure here: a shared runner can be slow.
+          jq --exit-status '[.teams[].turns | .crash + .invalid] | add == 0' round.json
+
+      - name: Server log
+        if: always()
+        run: docker logs server
