@@ -314,6 +314,110 @@ Deno.test("running a round updates ladder, serves feedback & replays, streams vi
   }
 });
 
+Deno.test("a team added through the admin API is remembered across a restart, with its clan", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-teams-" });
+  const admin = { authorization: "Bearer admin-secret" };
+  const me = (base: string, token: string) =>
+    fetch(`${base}/api/me`, { headers: { authorization: `Bearer ${token}` } });
+  try {
+    // "lords" is given at startup; "latecomers" is added while the server runs.
+    const srv = await startTestServer([{ name: "lords", token: "tok-lords" }], dataDir);
+    try {
+      const added = await fetch(`${srv.base}/api/admin/teams`, {
+        method: "POST",
+        headers: admin,
+        body: JSON.stringify({ name: "latecomers", token: "tok-late" }),
+      });
+      assertEquals(added.status, 201);
+      await added.body?.cancel();
+
+      const up = await fetch(`${srv.base}/api/clan`, {
+        method: "PUT",
+        headers: { authorization: "Bearer tok-late" },
+        body: VALID_CLAN,
+      });
+      assertEquals(up.status, 200);
+      await up.body?.cancel();
+    } finally {
+      await srv.close();
+    }
+
+    // The token is kept as a hash, never as it was given.
+    const kept = await Deno.readTextFile(`${dataDir}/registered-teams.json`);
+    assert(!kept.includes("tok-late"));
+    assertEquals(Object.keys(JSON.parse(kept).teams), ["latecomers"]);
+
+    // Restarted with no teams given at all: the added team is back, on the
+    // clan it uploaded, and the startup team is gone because nothing names it.
+    const restarted = await startTestServer([], dataDir);
+    try {
+      const late = await me(restarted.base, "tok-late");
+      assertEquals(late.status, 200);
+      const profile = await late.json();
+      assertEquals(profile.team, "latecomers");
+      assertEquals(profile.submission.version, 1);
+
+      const lords = await me(restarted.base, "tok-lords");
+      assertEquals(lords.status, 401);
+      await lords.body?.cancel();
+
+      // A new token for the same team replaces the old one, and is remembered too.
+      const changed = await fetch(`${restarted.base}/api/admin/teams`, {
+        method: "POST",
+        headers: admin,
+        body: JSON.stringify({ name: "latecomers", token: "tok-later" }),
+      });
+      assertEquals(changed.status, 200);
+      await changed.body?.cancel();
+    } finally {
+      await restarted.close();
+    }
+
+    // A team given at startup under a remembered name takes the startup token.
+    const again = await startTestServer([{ name: "latecomers", token: "tok-config" }], dataDir);
+    try {
+      const old = await me(again.base, "tok-later");
+      assertEquals(old.status, 401);
+      await old.body?.cancel();
+      const configured = await me(again.base, "tok-config");
+      assertEquals(configured.status, 200);
+      assertEquals((await configured.json()).submission.version, 1);
+    } finally {
+      await again.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a registered-teams.json that cannot be read stops the server from starting", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-teams-bad-" });
+  try {
+    await Deno.writeTextFile(`${dataDir}/registered-teams.json`, "{ not json");
+    let message = "";
+    try {
+      await ServerStore.open(dataDir, [], STARTER);
+    } catch (e) {
+      message = String(e);
+    }
+    assertStringIncludes(message, "registered-teams.json is not valid JSON");
+
+    await Deno.writeTextFile(
+      `${dataDir}/registered-teams.json`,
+      JSON.stringify({ version: 1, teams: { gnomads: { tokenHash: "tok-plain" } } }),
+    );
+    message = "";
+    try {
+      await ServerStore.open(dataDir, [], STARTER);
+    } catch (e) {
+      message = String(e);
+    }
+    assertStringIncludes(message, 'invalid entry for team "gnomads"');
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
 Deno.test("fewer than 4 teams uses house clans for seats and keeps them off the ladder", async () => {
   const srv = await startTestServer([{ name: "solo-gnomes", token: "tok-solo" }]);
   try {
