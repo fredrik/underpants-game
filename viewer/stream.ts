@@ -5,6 +5,8 @@
 //   GET /sight.js            what a clan sees, which the script imports (viewer/browser/sight.js)
 //   GET /kits.js             the teams' colours, which the script imports (viewer/browser/kits.js)
 //   GET /sprites/<name>.png  the pixel-art sprite sheets (viewer/browser/sprites/)
+//   GET /fpv.html            the ride-along page: the game through one gnome's eyes
+//   GET /fpv.js              its script (viewer/browser/fpv.js)
 //   GET /events              the game:
 //     event: start  data: GameStart
 //     event: frame  data: Frame, frame 0 first, then one per turn
@@ -178,6 +180,14 @@ const PAGE_FILES: Record<string, { file: URL; type: string }> = {
   "/sprites/burrows-kit.png": {
     file: new URL("./browser/sprites/burrows-kit.png", import.meta.url),
     type: "image/png",
+  },
+  "/fpv.html": {
+    file: new URL("./browser/fpv.html", import.meta.url),
+    type: "text/html; charset=utf-8",
+  },
+  "/fpv.js": {
+    file: new URL("./browser/fpv.js", import.meta.url),
+    type: "text/javascript; charset=utf-8",
   },
   "/sprites/gnomes.png": {
     file: new URL("./browser/sprites/gnomes.png", import.meta.url),
