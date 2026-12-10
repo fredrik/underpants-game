@@ -1,0 +1,21 @@
+# An allowlist: nothing goes into the image unless it is named here. That keeps
+# server-data/ (the teams' private clan source), the worktrees and the git
+# history out of the build context, whatever else turns up in the repo.
+*
+
+# What serve.ts imports, and the files those modules read when they run.
+!serve.ts
+!engine/
+!runner/
+!play/
+!viewer/
+!server/
+# The starter clan every team begins with, and the house clans that fill seats.
+!clans/
+
+# Not needed to serve.
+**/*_test.ts
+**/testdata/
+**/bench.ts
+engine/testing.ts
+viewer/terminal_demo.ts
