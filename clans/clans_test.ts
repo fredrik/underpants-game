@@ -83,18 +83,26 @@ for (const name of ["starter", "fighter", "insular"]) {
   });
 }
 
-Deno.test("starter and fighter play cleanly and the same twice in their own processes", async () => {
-  const files = [path("starter"), path("fighter"), path("starter"), path("fighter")];
-  const config = DEFAULT_CONFIG;
-  const first = await playOne(files, 6, config);
-  const second = await playOne(files, 6, config);
-  first.feedback.forEach((f, seat) => {
-    assertClean(f, `seat ${seat}`);
-    assertEquals(f.turns.timeout + f.turns.crash + f.turns.invalid, 0);
-    assert(f.economy.delivered >= 30, `seat ${seat}: ${f.economy.delivered} delivered`);
-  });
-  const orders = (r: typeof first) => r.replay.turns.map((turn) => turn.map((c) => c.orders));
-  assertEquals(orders(second), orders(first));
+// A game's four clans think at the same time, each in its own process on the real
+// time budget. With fewer than four cores some turn times out, which says
+// something about the machine and nothing about the clans. GitHub's runners
+// for private repositories have two.
+Deno.test({
+  name: "starter and fighter play cleanly and the same twice in their own processes",
+  ignore: navigator.hardwareConcurrency < 4,
+  fn: async () => {
+    const files = [path("starter"), path("fighter"), path("starter"), path("fighter")];
+    const config = DEFAULT_CONFIG;
+    const first = await playOne(files, 6, config);
+    const second = await playOne(files, 6, config);
+    first.feedback.forEach((f, seat) => {
+      assertClean(f, `seat ${seat}`);
+      assertEquals(f.turns.timeout + f.turns.crash + f.turns.invalid, 0);
+      assert(f.economy.delivered >= 30, `seat ${seat}: ${f.economy.delivered} delivered`);
+    });
+    const orders = (r: typeof first) => r.replay.turns.map((turn) => turn.map((c) => c.orders));
+    assertEquals(orders(second), orders(first));
+  },
 });
 
 Deno.test("the fighter knocks out enemy gnomes", async () => {
