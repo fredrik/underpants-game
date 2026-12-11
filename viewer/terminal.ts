@@ -4,10 +4,12 @@
 // The map uses the upper half block: fg is the upper tile, bg the lower one.
 // A terminal cell is about twice as tall as it is wide, so each tile comes out
 // square and a 48 x 48 map takes 48 columns by 24 lines. The whole frame is
-// 7 + 24 + 1 = 32 lines and at most 80 columns.
+// 7 + 24 + 1 = 32 lines and at most 80 columns. A game with giant underpants
+// has a second legend line, so 33.
 //
 // Plain mode has no escape codes at all. It draws one character per tile, so
-// a 48 x 48 map is 48 lines and the frame 56 lines, still at most 80 columns.
+// a 48 x 48 map is 48 lines and the frame 56 lines (57 with giant underpants),
+// still at most 80 columns.
 
 import { DEFAULT_CONFIG } from "../engine/config.ts";
 import type { Frame, GameMap } from "../engine/types.ts";
@@ -25,6 +27,8 @@ export type GameInfo = {
   history?: number[][];
   /** A gnome's full HP, for the panel's HP column. Defaults to the rules' value. */
   maxHp?: number;
+  /** The game has giant underpants, which adds them to the legend. */
+  giants?: boolean;
 };
 
 /** Widest a frame gets, in columns, in any mode, for maps up to 80 tiles across. */
@@ -51,6 +55,7 @@ export function renderFrame(game: GameInfo, frame: Frame, mode: ColorMode): stri
   if (mode === "plain") plainMap(game.map, frame, out);
   else blockMap(game.map, frame, p, out);
   out.push(legend(game.teams.length, p));
+  if (game.giants) out.push(giantLegend(game.teams.length, p));
   return out.join("\n");
 }
 
@@ -78,6 +83,10 @@ const WALL = 0x5a5f72;
 // Pink is the one hue no clan uses: underpants stand apart from every gnome.
 const PANTS_LOW = 0x6a2a55;
 const PANTS_HIGH = 0xff6fc8;
+// Giant underpants are violet, apart from the pink of ordinary underpants and
+// from every clan. Their carrier is its clan's colour half way to violet.
+const GIANT = 0xb05cff;
+const giantCarrier = (clan: number) => mix(clanOf(clan).gnome, GIANT, 0.55);
 const HIT = 0xff2a2a;
 const KNOCKOUT = 0xffffff;
 const DIM = 0x8a8f99;
@@ -223,13 +232,17 @@ const num = (n: number, w: number) => String(n).padStart(w);
 function eventLine(frame: Frame, p: Painter): string {
   if (frame.turn === 0) return `${p.fg(DIM)}the start${p.reset}`;
   const count = (type: string) => frame.events.filter((e) => e.type === type).length;
+  const delivered = (giant: boolean) =>
+    frame.events.filter((e) => e.type === "deliver" && (e.giant !== undefined) === giant).length;
   const parts = [
     [count("hit"), "hit", "hits", HIT],
     [count("knockout"), "knockout", "knockouts", KNOCKOUT],
-    [count("deliver"), "underpants delivered", "underpants delivered", TEXT],
+    [delivered(false), "underpants delivered", "underpants delivered", TEXT],
+    [delivered(true), "giant underpants delivered", "giant underpants delivered", GIANT],
     [count("recruit"), "recruit", "recruits", TEXT],
     [count("wake"), "wake", "wakes", TEXT],
     [count("laundry"), "basket of laundry", "baskets of laundry", TEXT],
+    [count("giant"), "giant underpants appeared", "giant underpants appeared", GIANT],
   ] as const;
   const shown = parts.filter(([n]) => n > 0)
     .map(([n, one, many, colour]) => `${p.fg(colour)}${n} ${n === 1 ? one : many}${p.reset}`);
@@ -254,6 +267,23 @@ function legend(clans: number, p: Painter): string {
   return gnomes + label("gnome") + carriers + label("carrying") + burrows + label("burrow") +
     sw(pantsColour(1)) + sw(pantsColour(6)) + label("underpants") + sw(HIT) + label("hit") +
     sw(KNOCKOUT) + label("knockout").trimEnd();
+}
+
+/** The plain map's mark for a gnome carrying giant underpants, by clan: a Greek a to d. */
+const GIANT_CARRIERS = "αβγδ";
+const giantMark = (clan: number) => GIANT_CARRIERS[clan % GIANT_CARRIERS.length];
+
+/** The second legend line, for a game with giant underpants. */
+function giantLegend(clans: number, p: Painter): string {
+  if (p === painters.plain) {
+    return `U giant underpants  ${giantMark(0)}-${giantMark(Math.max(1, clans) - 1)} ` +
+      `carrying giant underpants`;
+  }
+  const sw = (v: number) => `${p.fg(v)}█${p.reset}`;
+  let carriers = "";
+  for (let c = 0; c < clans; c++) carriers += sw(giantCarrier(c));
+  return `${sw(GIANT)}${p.fg(DIM)} giant underpants  ${p.reset}${carriers}` +
+    `${p.fg(DIM)} carrying giant underpants${p.reset}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +322,9 @@ function hash(x: number, y: number): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+/** Giant underpants lying on the ground. Carried ones show as their carrier. Frames from before them have none. */
+const onGround = (frame: Frame) => (frame.giants ?? []).filter((g) => g.carrier === null);
+
 /** Tiles where a gnome was knocked out this turn, and gnomes that were hit and are still up. */
 function flashes(frame: Frame) {
   const knockouts = frame.events.flatMap((e) => e.type === "knockout" ? [e] : []);
@@ -301,8 +334,8 @@ function flashes(frame: Frame) {
   return { knockouts, hit: (clan: number, id: number) => hit.has(`${clan}:${id}`) };
 }
 
-// Drawing order, last on top: ground, underpants, burrows, knockout flashes,
-// gnomes. A gnome can stand on a knockout tile only if it arrived there after
+// Drawing order, last on top: ground, underpants, giant underpants on the
+// ground, burrows, knockout flashes, gnomes. A gnome can stand on a knockout tile only if it arrived there after
 // the knockout, so it goes on top. A hit gnome flashes red for one frame; its
 // clan shows again the next frame.
 
@@ -311,11 +344,14 @@ function blockMap(map: GameMap, frame: Frame, p: Painter, out: string[]) {
   const px = Int32Array.from(terrain(map));
   const { knockouts, hit } = flashes(frame);
   for (const u of frame.underpants) px[u.y * size + u.x] = pantsColour(u.underpants);
+  for (const g of onGround(frame)) px[g.y * size + g.x] = GIANT;
   map.burrows.forEach((b, clan) => px[b.y * size + b.x] = burrow(clan));
   for (const k of knockouts) px[k.y * size + k.x] = KNOCKOUT;
   for (const g of frame.gnomes) {
     px[g.y * size + g.x] = hit(g.clan, g.id)
       ? HIT
+      : g.giant
+      ? giantCarrier(g.clan)
       : g.carrying
       ? carrying(g.clan)
       : clanOf(g.clan).gnome;
@@ -346,11 +382,12 @@ function plainMap(map: GameMap, frame: Frame, out: string[]) {
   const rows = map.rows.map((r) => [...r]);
   const { knockouts } = flashes(frame);
   for (const u of frame.underpants) rows[u.y][u.x] = u.underpants >= 3 ? "@" : "*";
+  for (const g of onGround(frame)) rows[g.y][g.x] = "U";
   map.burrows.forEach((b, clan) => rows[b.y][b.x] = String(clan));
   for (const k of knockouts) rows[k.y][k.x] = "X";
   for (const g of frame.gnomes) {
     const ch = clanOf(g.clan).letter;
-    rows[g.y][g.x] = g.carrying ? ch.toUpperCase() : ch;
+    rows[g.y][g.x] = g.giant ? giantMark(g.clan) : g.carrying ? ch.toUpperCase() : ch;
   }
   for (const r of rows) out.push(r.join(""));
 }

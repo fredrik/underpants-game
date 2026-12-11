@@ -248,3 +248,80 @@ Deno.test("colour: an odd-sized map leaves the last half line without a backgrou
   assertEquals(lines.length, 3 + 3 + 1);
   assert(lines[5].includes("\x1b[49m"));
 });
+
+/** FRAME with one giant underpants on the ground at (4, 2) and one carried by clan 1's gnome 0 at (5, 1). */
+const GIANT_FRAME: Frame = {
+  ...FRAME,
+  gnomes: FRAME.gnomes.map((g) =>
+    g.clan === 1 && g.id === 0 ? { ...g, carrying: true, carried: 0, giant: true } : g
+  ),
+  giants: [
+    { id: 1, x: 4, y: 2, carrier: null },
+    { id: 2, x: 5, y: 1, carrier: { clan: 1, id: 0 } },
+  ],
+};
+const giantGame = { ...game, giants: true };
+
+Deno.test("plain: giant underpants on the ground and their carrier have their own marks", () => {
+  const rows = mapRows(plain(GIANT_FRAME, giantGame));
+  assertEquals(rows[2][4], "U");
+  assertEquals(rows[1][5], "β"); // clan 1, carrying giant underpants
+  assertEquals(rows[1][2], "A"); // clan 0, carrying ordinary underpants, as before
+});
+
+Deno.test("plain: the legend gets a line for giant underpants only in a game with them", () => {
+  const without = plain(FRAME);
+  assertEquals(without.length, 7 + MAP.size + 1);
+  const lines = plain(GIANT_FRAME, giantGame);
+  assertEquals(lines.length, 7 + MAP.size + 2);
+  assertEquals(lines.at(-1), "U giant underpants  α-δ carrying giant underpants");
+  assertEquals(lines.slice(0, -1), plain(GIANT_FRAME));
+});
+
+Deno.test("plain: a replay from before giant underpants draws as before", () => {
+  // No `giants` in the frame and no `giant` on its gnomes.
+  assertEquals(
+    renderFrame(game, FRAME, "plain"),
+    renderFrame(game, { ...FRAME, giants: [] }, "plain"),
+  );
+});
+
+Deno.test("the event line counts giant underpants apart from ordinary ones", () => {
+  const frame: Frame = {
+    ...GIANT_FRAME,
+    events: [
+      { type: "deliver", clan: 0, id: 0, count: 2 },
+      { type: "deliver", clan: 2, id: 2, count: 8, giant: 3 },
+      { type: "giant", id: 4, x: 3, y: 5 },
+    ],
+  };
+  const lines = plain(frame, giantGame);
+  assertEquals(
+    lines[6],
+    "turn 5: 1 underpants delivered, 1 giant underpants delivered, 1 giant underpants appeared",
+  );
+});
+
+Deno.test("colour: giant underpants and each clan's giant carrier have their own colours", () => {
+  const lines = renderFrame(giantGame, GIANT_FRAME, "truecolor").split("\n").slice(7, 11);
+  const plainLines = renderFrame(game, FRAME, "truecolor").split("\n").slice(7, 11);
+  // (4, 2) and (5, 1) change; nothing else does.
+  assertNotEquals(lines[1], plainLines[1]); // y 2
+  assertNotEquals(lines[0], plainLines[0]); // y 1
+  assertEquals(lines.slice(2), plainLines.slice(2));
+  const colours = (s: string) => new Set([...s.matchAll(/;2;(\d+;\d+;\d+)m/g)].map((m) => m[1]));
+  const before = new Set([...plainLines.flatMap((l) => [...colours(l)])]);
+  const added = [...colours(lines[0] + lines[1])].filter((c) => !before.has(c));
+  assertEquals(added.length, 2, added.join(" ")); // the giant underpants and its carrier
+});
+
+Deno.test("a 48 x 48 map with giant underpants: one more legend line, still 80 columns", () => {
+  const map = demoMap();
+  const g = { map, teams: TEAMS.map((t) => t.repeat(10)), turns: 300, giants: true };
+  const sizes: Record<ColorMode, number> = { truecolor: 33, "256": 33, plain: 57 };
+  for (const mode of ["truecolor", "256", "plain"] as const) {
+    const lines = renderFrame(g, GIANT_FRAME, mode).split("\n");
+    assertEquals(lines.length, sizes[mode], mode);
+    for (const l of lines) assert(width(l) <= MAX_WIDTH, `${mode}: ${strip(l)}`);
+  }
+});
