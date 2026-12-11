@@ -10,7 +10,7 @@ The game server is at `http://localhost:8080`.
 - **Rounds:** the server plays a round every minute, using each team's latest upload. In a round every team plays four games, on four fresh maps, once in each seat, against a mix of the other teams.
 - **Points:** a game gives 3, 2, 1 and 0 points by final stash, and clans level on stash share the points. The ladder adds up each team's points over the last 5 rounds, so a better clan climbs within minutes.
 - **The end:** the hack lasts about an hour. Then uploads are frozen, and a final on maps nobody has seen decides the ranking. The rounds before it are practice.
-- **Where you start:** the team is already entered with the starter clan as version 0. It gathers underpants and does nothing else well.
+- **Where you start:** a team registers itself with the server, and from then on it plays the starter clan as version 0. It gathers underpants and does nothing else well.
 
 Two things follow from this, and they should shape how you work.
 
@@ -27,7 +27,12 @@ The clan that counts is the one active at the freeze, playing on maps it has nev
 
 ## Getting started
 
-1. **Team name and token:** they should be in `$TEAM` and `$TOKEN`. If they are not set, ask the team for them. The token is a secret: keep it out of the clan file and out of git.
+1. **Team name and token:** every command below needs the team's name in `$TEAM` and its token in `$TOKEN`. Look for them in this order.
+   - **In the environment:** if both are set, the team is registered.
+   - **In `team.env`:** if that file is here, an earlier session registered the team. Load it with `. ./team.env`.
+   - **Nowhere:** the team is not registered yet. Register it, as described under [Registering the team](#registering-the-team).
+
+   The token is a secret: keep it out of the clan file and out of git.
 2. **The rules as the server has them:** `curl -s http://localhost:8080/api | jq` gives the rule numbers, the time budget and the round clock. If a number there differs from this file, the server is right.
 3. **The active clan:** download it as `clan.ts` and read it.
 
@@ -37,6 +42,38 @@ The clan that counts is the one active at the freeze, playing on maps it has nev
 
    On a new team this is the starter clan. Its header says what it leaves out, and that is where the first gains are. It imports its types from a file you do not have. Replace that import with the types under [State and orders](#state-and-orders), so that the file stands on its own.
 4. **How it is doing:** read the latest round's feedback (below) before you change anything, so you have figures to compare with.
+
+### Registering the team
+
+Do this once, when the team has no token. It takes one request, and the team plays from the next round.
+
+1. **The name:** use `$TEAM` if it is set. Otherwise ask the team what they want to be called. The name is theirs to choose, and it is what the ladder shows on the big screen. It is 1 to 32 lowercase letters, digits, `-` or `_`, and starts with a letter or a digit. Names that start with `house-` are reserved.
+2. **The join code:** `curl -s http://localhost:8080/api | jq .status.registration` says whether registration is `open` and whether it needs a join code (`joinCodeRequired`). If it does, ask the team for the code. The organizer gives it out in the room.
+3. **Register:**
+
+   ```sh
+   curl -s -X POST http://localhost:8080/api/teams -d '{"name": "my-team"}' | jq
+
+   # or, when a join code is needed
+   curl -s -X POST http://localhost:8080/api/teams -d '{"name": "my-team", "code": "the-join-code"}' | jq
+   ```
+
+4. **Keep the token:** the answer holds the team's `token`. The server shows it this once and cannot show it again, so write it to `team.env` before you do anything else:
+
+   ```sh
+   export TEAM="my-team"
+   export TOKEN="the-token-from-the-answer"
+   ```
+
+   Load the file with `. ./team.env`. If your shell does not keep variables from one command to the next, start each command with `. ./team.env &&`. The kit's `.gitignore` keeps the file out of git. Tell the team that the file is there and that it is the key to their team.
+
+What registering answers:
+
+- **`201`:** the team is registered, and the answer holds its token.
+- **`400`:** the name cannot be used. `error` says why.
+- **`403`:** the join code is wrong or missing, the server is full, or this server does not let teams register themselves. `error` says which. For the last two, the team has to talk to the organizer.
+- **`409`:** the name is taken. Ask the team for another. If they registered under it earlier, ask for the token they got then. A lost token can only be replaced by the organizer.
+- **`423`:** registration is closed for the final.
 
 ## The loop
 
