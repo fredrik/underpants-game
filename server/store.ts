@@ -6,8 +6,9 @@
 //
 // Teams come from two places. Those given at startup are registered again on
 // every start, so the startup configuration stays the source of truth for
-// them. Those added through the admin API are remembered in
-// `registered-teams.json`, as a hash of the token and never the token itself.
+// them. Those added while the server runs, by the admin or by the team itself,
+// are remembered in `registered-teams.json`, as a hash of the token and never
+// the token itself.
 
 import type { Replay } from "../engine/types.ts";
 import type {
@@ -25,7 +26,7 @@ const TEAM_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const GAME_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
-/** The teams added through the admin API, as kept in `registered-teams.json`. */
+/** The teams added while the server runs, as kept in `registered-teams.json`. */
 type RememberedTeams = {
   version: 1;
   teams: Record<string, { tokenHash: string }>;
@@ -81,7 +82,9 @@ export class ServerStore {
   #starterSource: string;
   #starterSha: string;
   #tokenHashes = new Map<string, string>(); // team -> sha256(token)
-  #remembered = new Map<string, string>(); // admin-added team -> sha256(token)
+  #remembered = new Map<string, string>(); // team added while running -> sha256(token)
+  #rememberedWrite: Promise<void> = Promise.resolve();
+  #claiming = new Set<string>(); // names being registered by claimTeam right now
   #ledgers = new Map<string, TeamLedger>();
   #rounds: RoundSummary[] = [];
   #games = new Map<string, GameSummary>();
@@ -94,7 +97,7 @@ export class ServerStore {
 
   /**
    * Opens `dataDir`, reloads any existing rounds and submissions, brings back
-   * the teams added through the admin API, and ensures every configured team
+   * the teams added while the server ran, and ensures every configured team
    * has at least v0 (the starter clan) ready to play.
    */
   static async open(
@@ -149,12 +152,21 @@ export class ServerStore {
     }
   }
 
-  async #saveRememberedTeams(): Promise<void> {
-    const doc: RememberedTeams = { version: 1, teams: {} };
-    for (const name of [...this.#remembered.keys()].sort()) {
-      doc.teams[name] = { tokenHash: this.#remembered.get(name)! };
-    }
-    await atomicWrite(this.#rememberedPath, JSON.stringify(doc, null, 2) + "\n");
+  /**
+   * Writes the remembered teams as they stand when the write starts. Writes
+   * queue up behind each other: two at once could finish in the wrong order
+   * and leave the older list in the file, without the newest team.
+   */
+  #saveRememberedTeams(): Promise<void> {
+    const write = this.#rememberedWrite.then(async () => {
+      const doc: RememberedTeams = { version: 1, teams: {} };
+      for (const name of [...this.#remembered.keys()].sort()) {
+        doc.teams[name] = { tokenHash: this.#remembered.get(name)! };
+      }
+      await atomicWrite(this.#rememberedPath, JSON.stringify(doc, null, 2) + "\n");
+    });
+    this.#rememberedWrite = write.catch(() => {});
+    return write;
   }
 
   async #loadRounds(): Promise<void> {
@@ -191,8 +203,8 @@ export class ServerStore {
   /**
    * Registers a team, or updates its token, and seeds v0 if it is new. With
    * `remember` the team is written to the data directory and comes back after
-   * a restart; the admin API passes it. Teams given at startup do not need
-   * it, since they are given again on the next start.
+   * a restart; the admin API and `claimTeam` pass it. Teams given at startup
+   * do not need it, since they are given again on the next start.
    */
   async registerTeam(config: TeamConfig, options: { remember?: boolean } = {}): Promise<void> {
     if (!isValidTeamName(config.name)) {
@@ -209,6 +221,39 @@ export class ServerStore {
     if (options.remember) {
       this.#remembered.set(config.name, tokenHash);
       await this.#saveRememberedTeams();
+    }
+  }
+
+  /**
+   * Registers and remembers a new team for a team that asks for a name itself.
+   * The name is checked and claimed in one step, so of two requests for the
+   * same name at the same moment only one gets it. Answers `taken` if the name
+   * is in use and `full` if the server already has `maxTeams` teams.
+   */
+  async claimTeam(config: TeamConfig, maxTeams: number): Promise<"claimed" | "taken" | "full"> {
+    const { name } = config;
+    if (this.#ledgers.has(name) || this.#claiming.has(name)) return "taken";
+    const teams = new Set([...this.#ledgers.keys(), ...this.#claiming]).size;
+    if (teams >= maxTeams) return "full";
+    this.#claiming.add(name);
+    try {
+      // Uploads left by a team that is no longer registered are still that
+      // team's private source. A newcomer must not get them with the name.
+      if (await this.#hasSubmissions(name)) return "taken";
+      await this.registerTeam(config, { remember: true });
+      return "claimed";
+    } finally {
+      this.#claiming.delete(name);
+    }
+  }
+
+  async #hasSubmissions(name: string): Promise<boolean> {
+    try {
+      await Deno.stat(`${this.dataDir}/submissions/${name}`);
+      return true;
+    } catch (e) {
+      if (e instanceof Deno.errors.NotFound) return false;
+      throw e;
     }
   }
 

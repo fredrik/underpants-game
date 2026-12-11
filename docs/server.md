@@ -85,7 +85,7 @@ Everything in `server/` flows from serving both cleanly from **one single Deno p
 - **Over SQLite / Postgres:** `ClanRunner` *already* needs each clan as a real `.ts` file on disk (`--allow-read=<path>`). Replays are *already* self-contained version-1 JSON blobs compatible with `deno task view`. Putting them in a database would just copy files in and out of BLOB columns while adding native dependencies and migrations.
 - **Precomputed feedback + immutable caching:** Computing `feedback(replay, frames)` replays all 300 turns. Doing that once when a game finishes and saving `games/<id>.feedback.json` makes every `GET /api/games/:id/feedback` and `GET /api/rounds/:n/teams/:team` an instant read, and lets us serve replays and game feedback with `Cache-Control: public, max-age=31536000, immutable`.
 - **Inspectability:** On event day, `ls server-data/rounds/` and `deno task view server-data/games/r4-g2.replay.json` just work.
-- **Teams added while running are remembered:** A team registered through `POST /api/admin/teams` is written to `registered-teams.json` in the data directory and comes back after a restart, on the clan it last uploaded. The file holds a SHA-256 hash of each token, never the token. Teams given at startup (`--teams`, `--team`) are not written there: they are given again on every start, and a startup team wins over a remembered one of the same name. To remove a remembered team, delete its entry from the file and restart.
+- **Teams added while running are remembered:** A team that registers itself through `POST /api/teams`, or is added through `POST /api/admin/teams`, is written to `registered-teams.json` in the data directory and comes back after a restart, on the clan it last uploaded. The file holds a SHA-256 hash of each token, never the token. Teams given at startup (`--teams`, `--team`) are not written there: they are given again on every start, and a startup team wins over a remembered one of the same name. To remove a remembered team, delete its entry from the file and restart.
 
 ---
 
@@ -139,6 +139,25 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 
 ---
 
+### 9. Teams register themselves (`POST /api/teams`)
+
+**Decision:** A team sends `{"name": "gnomads"}` to `POST /api/teams`, with no token, and gets `201` with a token the server made. The team is on the starter clan (`v0`) at once and plays from the next round. This is on by default.
+
+**Why this beats handing out tokens:**
+- **Nothing to prepare:** the organizer does not need to know the teams, or their names, before the day. The hack is 60 to 90 minutes and none of it can go to setup.
+- **The agent does it:** registering is one more `curl` in the loop the agent already runs. `GET /api` tells it the endpoint and whether a join code is needed.
+- **The server makes the token:** 128 random bits. A team cannot pick a weak one, and two teams cannot end up with the same one. Only its SHA-256 hash is kept, so the `201` is the one time the token is shown. A team that loses it asks the organizer, who sets a new one with `POST /api/admin/teams`.
+
+**What keeps an open endpoint in check:**
+- **A team limit (`--max-teams`, default 10):** every team adds a game to each round, so the number of teams is the server's load. At the limit, registration answers `403`. The limit counts every team, however it was added. The admin API is not held to it.
+- **An optional join code (`--join-code`):** with one set, the request must carry it as `"code"`, or it gets `403`. The organizer shows the code in the room. Use one whenever the server is on a public address: a registered team can upload code that the server runs, sandboxed, and a stranger should not get that far.
+- **Closed for the final:** while clans are frozen, registration answers `423`, like uploads do.
+- **One name, one team:** the name is checked and claimed in one step, so two requests for the same name at the same moment give one `201` and one `409`. A name is also taken if uploads under it are still in the data directory, from a team that is no longer registered: its source stays private.
+- **Reserved names:** names starting with `house-` belong to the house clans.
+- **Off switch:** `--no-self-registration` leaves teams to `--teams`, `--team` and the admin API.
+
+---
+
 ## HTTP API Reference
 
 ### Public Endpoints
@@ -158,6 +177,7 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 | `GET /api/games/:id/feedback` | Precomputed `ClanFeedback[]` (with `carryCap`) for all 4 clans in that game (immutable). |
 | `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`). |
 | `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer. |
+| `POST /api/teams` | Register a team: `{"name": "gnomads"}`, plus `"code"` if the server has a join code. Returns `201` with the team's token, shown once. `400` for a name that cannot be used, `403` if registration is off, the join code is wrong or the server is full, `409` if the name is taken, `423` if frozen. |
 
 ### Team Endpoints (`Authorization: Bearer <team-token>`)
 
@@ -187,6 +207,9 @@ export TEAM="gnomads"
 
 # Discover endpoints, rules, and countdown
 curl -s "$SERVER/api" | jq
+
+# Register your team, and keep the token from the reply as $TOKEN (it is shown once)
+curl -s -X POST "$SERVER/api/teams" -d "{\"name\": \"$TEAM\"}" | jq
 
 # Dry-run test a draft clan before activating it
 curl -s -X POST "$SERVER/api/clan/check" \
@@ -223,7 +246,19 @@ Open `http://127.0.0.1:8080/` in your browser to see the live ladder and feature
 
 ### Event / dry-run setup
 
-Create a `teams.json` file (never commit real tokens!):
+Teams can register themselves, so the server can start with none:
+
+```sh
+deno task serve \
+  --host 0.0.0.0 \
+  --no-demo-teams \
+  --join-code "$JOIN_CODE" \
+  --max-teams 10 \
+  --data ./event-data \
+  --admin-token "$ADMIN_TOKEN"
+```
+
+To hand out names and tokens instead, create a `teams.json` file (never commit real tokens!), and add `--no-self-registration` if nobody else should get in:
 
 ```json
 [
@@ -275,7 +310,7 @@ podman run --rm -p 8080:8080 \
 
 - **Docker:** works the same. It does not look for a `Containerfile` by itself, so name it: `docker build -f Containerfile -t underpants-game .`.
 - **Flags:** anything after the image name replaces the default flags, which are `--host 0.0.0.0 --data /data --no-demo-teams`. Repeat the ones you still want: `podman run ... underpants-game --host 0.0.0.0 --data /data --no-demo-teams --interval 120`.
-- **Teams:** the image starts with none. The demo teams' tokens are in `serve.ts`, so a server on a public address must not have them. Register teams through `POST /api/admin/teams`, which remembers them in the data directory, or mount a teams file and pass `--teams`.
+- **Teams:** the image starts with none, and teams register themselves through `POST /api/teams`. The demo teams' tokens are in `serve.ts`, so a server on a public address must not have them. On a public address, add `--join-code`, so that only people in the room can register. The organizer can also add teams through `POST /api/admin/teams`, or mount a teams file and pass `--teams`. Teams added while the server runs are remembered in the data directory.
 - **Admin token:** set `UNDERPANTS_ADMIN_TOKEN` rather than passing `--admin-token`, which would show in the process list. If the variable is unset or empty, the admin routes stay disabled.
 - **Data:** everything the server keeps is under `/data`. Mount a volume there, or it is gone with the container.
 - **Lockdown:** the image runs as the unprivileged `deno` user (uid 1993) and writes only to `/data`, so it works with a read-only root filesystem and all capabilities dropped (`--read-only --cap-drop ALL`).

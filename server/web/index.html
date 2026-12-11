@@ -485,20 +485,45 @@
     const curlHelp = document.getElementById("curl-help");
 
     const origin = location.origin;
-    curlHelp.textContent = [
-      `# 1. Discover endpoints and rules`,
-      `curl -s ${origin}/api | jq`,
-      ``,
-      `# 2. Dry-run check your clan before activating it`,
-      `curl -s -X POST ${origin}/api/clan/check -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
-      ``,
-      `# 3. Upload & activate your clan (runs a sandboxed turn-1 preflight first)`,
-      `curl -s -X PUT ${origin}/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
-      ``,
-      `# 4. Read the rolling ladder & your latest round feedback`,
-      `curl -s ${origin}/api/ladder | jq`,
-      `curl -s ${origin}/api/rounds/latest/teams/$TEAM | jq`,
-    ].join("\n");
+    // The register step is shown only on a server where teams register
+    // themselves, which GET /api tells.
+    function renderCurlHelp(registration) {
+      const steps = [
+        [`Discover endpoints and rules`, `curl -s ${origin}/api | jq`],
+      ];
+      if (registration && registration.maxTeams !== null) {
+        const body = registration.joinCodeRequired
+          ? `{"name": "your-team", "code": "<join code>"}`
+          : `{"name": "your-team"}`;
+        steps.push([
+          `Register your team. The reply holds your token, shown once: keep it as $TOKEN`,
+          `curl -s -X POST ${origin}/api/teams -d '${body}' | jq`,
+        ]);
+      }
+      steps.push(
+        [
+          `Dry-run check your clan before activating it`,
+          `curl -s -X POST ${origin}/api/clan/check -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
+        ],
+        [
+          `Upload & activate your clan (runs a sandboxed turn-1 preflight first)`,
+          `curl -s -X PUT ${origin}/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
+        ],
+        [
+          `Read the rolling ladder & your latest round feedback`,
+          `curl -s ${origin}/api/ladder | jq`,
+          `curl -s ${origin}/api/rounds/latest/teams/$TEAM | jq`,
+        ],
+      );
+      curlHelp.textContent = steps
+        .map(([title, ...commands], i) => [`# ${i + 1}. ${title}`, ...commands].join("\n"))
+        .join("\n\n");
+    }
+    renderCurlHelp(null);
+    fetch("/api")
+      .then((res) => res.json())
+      .then((api) => renderCurlHelp(api.status.registration))
+      .catch(() => {});
 
     let nextRoundAt = null;
     let roundInProgress = false;

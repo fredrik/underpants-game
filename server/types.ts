@@ -5,7 +5,7 @@
 import type { ClanFeedback } from "../play/feedback.ts";
 import type { Orders, TurnStatus } from "../engine/types.ts";
 
-/** One registered team configured at startup or added by an admin. */
+/** One registered team: configured at startup, added by an admin, or self-registered. */
 export type TeamConfig = {
   /** URL-safe slug identifying the team on the ladder and in replays. */
   name: string;
