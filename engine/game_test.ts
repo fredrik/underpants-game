@@ -1028,12 +1028,12 @@ Deno.test("a carrier next to its own burrow delivers the giant underpants for th
   assertEquals(gnome(game, "a1")!.giant, false);
 });
 
-Deno.test("giant underpants are worth 8 by default and picked up next to the burrow go home at once", () => {
+Deno.test("giant underpants are worth 5 by default and picked up next to the burrow go home at once", () => {
   const game = fixture(place(OPEN, { "2,2": "a" }), { giants: [{ x: 2, y: 2 }] });
   const events = play(game, { a1: "pickup" });
   assertEquals(events.map((e) => e.type), ["pickup", "deliver"]);
-  assertEquals(only(events, "deliver"), [{ type: "deliver", clan: 0, id: 1, count: 8, giant: 1 }]);
-  assertEquals(game.stashes, [8, 0]);
+  assertEquals(only(events, "deliver"), [{ type: "deliver", clan: 0, id: 1, count: 5, giant: 1 }]);
+  assertEquals(game.stashes, [5, 0]);
   assertEquals(game.frame().giants, []);
 });
 

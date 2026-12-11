@@ -100,3 +100,16 @@ The rule columns are from the fair runs, 100 games each, ±0.06 to ±0.11. Use t
 - **Knowing only the rule is worth little to a clan that just waits where the next basket should land.** Our simple predictors gain about 0.1 points a game, most on the walk and clotheslines, and lose on where nobody looks, where a wrong guess pulls gnomes away from real underpants. The gap to the seed oracle is what better prediction could still win, so a team that cracks a rule has room to gain, but needs more than a naive forecast.
 - **The map alone is worth little.** The starter never walks into a wall even without it, since it sees walls 6 tiles ahead and sight goes through walls. The fair run gives +0.17, the plain run −0.14, so call it zero to a sixth of a point. It adds a little to the rule oracle, nothing to the seed oracle.
 - **Giant underpants** are not measured: the starter does not carry them, so their schedule is worth nothing to it.
+
+## Giant underpants value (2026-12-11)
+
+`fair:hauler` against three `fair:starter`, 400 games per line, hidden pattern. A clan that plays as well as the others gets 1.50.
+
+| Value | Hauler points | Hauler stash | Starter points | Starter stash |
+|---|---|---|---|---|
+| 3 | 1.12 | 32.6 | 1.64 | 35.3 |
+| 4 | 1.66 | 35.3 | 1.43 | 35.4 |
+| 5 | 2.11 | 37.9 | 1.28 | 35.4 |
+| 6 | 2.36 | 40.5 | 1.19 | 35.4 |
+
+A convoy breaks even at about 4. At 8 the hauler won most games (2.66 points against unwrapped starters), more than exact knowledge of the laundry is worth (+0.66). The value is set to 5: hauling pays about +0.6 points a game, the same order as cracking the laundry, so neither decides the game alone.
