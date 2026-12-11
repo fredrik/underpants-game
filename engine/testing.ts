@@ -8,6 +8,7 @@
 //   a-d    an empty-handed gnome of clan 0-3, on an open tile
 //   A-D    the same, carrying underpants
 //   *      one underpants on an open tile
+//   G      giant underpants on an open tile
 //
 // Gnome ids are counted per clan in reading order, so the first `a` is a1.
 // The game has as many clans as the fixture has burrows. Laundry is off and
@@ -34,6 +35,10 @@ export type FixtureOptions = {
   hp?: Record<string, number>;
   /** More underpants, added to any `*`. */
   underpants?: Pile[];
+  /** More giant underpants on the ground, after any `G`. Gnomes may stand on them. */
+  giants?: Pos[];
+  /** Gnomes that carry giant underpants, by name, such as `["a1"]`. */
+  carriers?: string[];
   stashes?: number[];
   sleeping?: Setup["sleeping"];
   config?: Partial<Config>;
@@ -51,6 +56,7 @@ export function parseFixture(rows: string[]): { map: GameMap; setup: Setup } {
   const burrows: Pos[] = [];
   const gnomes: NonNullable<Setup["gnomes"]> = [];
   const underpants: Pile[] = [];
+  const giants: Pos[] = [];
   const clean = rows.map((row, y) => {
     if (row.length !== size) throw new Error(`row ${y} is ${row.length} wide, not ${size}`);
     return [...row].map((ch, x) => {
@@ -60,12 +66,13 @@ export function parseFixture(rows: string[]): { map: GameMap; setup: Setup } {
       else if (ch >= "A" && ch <= "D") {
         gnomes.push({ clan: ch.charCodeAt(0) - 65, x, y, carrying: true });
       } else if (ch === "*") underpants.push({ x, y, underpants: 1 });
+      else if (ch === "G") giants.push({ x, y });
       else if (ch !== ".") throw new Error(`unknown fixture character ${ch}`);
       return ".";
     }).join("");
   });
   if (burrows.some((b) => !b) || burrows.length === 0) throw new Error("burrows must be 0 to n-1");
-  return { map: { size, rows: clean, burrows }, setup: { gnomes, underpants } };
+  return { map: { size, rows: clean, burrows }, setup: { gnomes, underpants, giants } };
 }
 
 /** A game set up from a fixture. */
@@ -80,8 +87,10 @@ export function fixture(rows: string[], options: FixtureOptions = {}): Game {
     g.id = next[g.clan]++;
     const hp = options.hp?.[name(g.clan, g.id)];
     if (hp !== undefined) g.hp = hp;
+    if (options.carriers?.includes(name(g.clan, g.id))) g.giant = true;
   }
   setup.underpants!.push(...(options.underpants ?? []));
+  setup.giants!.push(...(options.giants ?? []));
   setup.stashes = options.stashes ?? new Array(config.clans).fill(0);
   setup.sleeping = options.sleeping;
   return new Game(map, config, options.seed ?? 1, setup);

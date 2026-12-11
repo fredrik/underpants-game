@@ -101,7 +101,7 @@ function aggregateTeams(played: PlayedGame[]): TeamRoundSummary[] {
   const summaries: TeamRoundSummary[] = [];
   for (const bucket of buckets.values()) {
     const economy = { pickedUp: 0, delivered: 0, dropped: 0, droppedOnKnockout: 0, recruits: 0 };
-    const failedMoves = { wall: 0, burrow: 0, own: 0, enemy: 0 };
+    const failedMoves = { wall: 0, burrow: 0, own: 0, enemy: 0, helpers: 0 };
     const fights = { hitsGiven: 0, hitsTaken: 0, knockoutsGiven: 0, knockoutsTaken: 0 };
     const ignoredOrders = { unknownGnome: 0, invalidAction: 0 };
     const turns = { ok: 0, invalid: 0, timeout: 0, crash: 0, outOfTime: 0 };
@@ -125,6 +125,8 @@ function aggregateTeams(played: PlayedGame[]): TeamRoundSummary[] {
       failedMoves.burrow += fb.movement.failedMoves.burrow;
       failedMoves.own += fb.movement.failedMoves.own;
       failedMoves.enemy += fb.movement.failedMoves.enemy;
+      // Missing in feedback from before giant underpants.
+      failedMoves.helpers += fb.movement.failedMoves.helpers ?? 0;
       fights.hitsGiven += fb.fights.hitsGiven;
       fights.hitsTaken += fb.fights.hitsTaken;
       fights.knockoutsGiven += fb.fights.knockoutsGiven;
