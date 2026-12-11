@@ -4,24 +4,36 @@
 // docs/pattern-laundry.md, which explains the solution, is never shown to the teams.
 //
 // The game number picks one of four rules, in a fixed cycle, and sets the
-// rule's parameters by simple arithmetic. The seed only adds noise inside the
-// rule. Every rule draws its baskets in the drawing quarter (the one
-// `laundrySpots` returns) and turns them into the other three, so every batch
-// is the same for every seat.
+// rule's parameters by simple arithmetic. Every rule is a path of points in
+// the drawing quarter (the one `laundrySpots` returns), one point per basket,
+// worked out from the game number alone. The seed only adds a little noise
+// where each basket lands. Every rule has the same cadence and basket size as
+// plain laundry, so the rules differ only in where the baskets land. Each
+// basket is turned into the other three quarters, so every batch is the same
+// for every seat.
 
 import { rotate } from "../geometry.ts";
-import { type Laundry, type LaundryMaker, laundrySpots, type LaundryView } from "../laundry.ts";
+import { type Laundry, type LaundryMaker, laundrySpots } from "../laundry.ts";
 import { Rng } from "../rng.ts";
 import type { Config, GameMap, Pile, Pos } from "../types.ts";
 
 // ---------------------------------------------------------------------------
-// Rules and their parameters, from the game number
+// What every rule shares
 // ---------------------------------------------------------------------------
 
-export type RuleName = "walk" | "machine" | "clotheslines" | "nobody";
+export type RuleName = "walk" | "machine" | "clotheslines" | "clock";
 
 /** The rule for each game number, by the game number mod 4. */
-export const RULE_CYCLE: readonly RuleName[] = ["nobody", "walk", "machine", "clotheslines"];
+export const RULE_CYCLE: readonly RuleName[] = ["clock", "walk", "machine", "clotheslines"];
+
+/** Baskets before turn 1. */
+export const OPENING = 2;
+/** Turns between batches after the opening: one basket at the end of every 15th turn. */
+export const EVERY = 15;
+/** Underpants per basket, in every rule. */
+export const UNDERPANTS = 2;
+/** How far a basket may land from its rule's point, in x and in y, before it is snapped to a spot. */
+const NOISE = 1;
 
 /** A remainder that is never negative. */
 function mod(a: number, m: number): number {
@@ -38,47 +50,269 @@ export function ruleOf(game: number): RuleName {
 }
 
 /**
- * The walk. `step` is how far the walker goes between baskets, in tiles.
- * `heading` is the compass direction it drifts in, in the drawing quarter's
- * own frame (0 = north, 1 = north-east, ... clockwise).
+ * The numbers of the baskets that land at the Laundry step after `turn`. The
+ * opening's two are baskets 0 and 1, and the one after turn 15·m is basket m + 1.
  */
-export function walkParams(game: number): { step: number; heading: number } {
-  return { step: 3 + mod(game, 5), heading: mod(round4(game), 8) };
+export function basketIndex(turn: number): number[] {
+  if (turn === 0) return [0, 1];
+  return turn % EVERY === 0 ? [turn / EVERY + 1] : [];
 }
 
-/** Washing machine states, in the order the machine runs them. */
+/**
+ * Giant underpants dropped after `turn` land where the basket after next is
+ * aimed: the second basket still to come after that Laundry step.
+ */
+export function giantIndex(turn: number): number {
+  return Math.floor(turn / EVERY) + 3;
+}
+
+/** A unit step towards a compass bearing in degrees: 0 north (towards y = 0), 90 east. */
+function heading(deg: number): Pos {
+  const a = deg * Math.PI / 180;
+  return { x: Math.sin(a), y: -Math.cos(a) };
+}
+
+/** The drawing quarter's width and height: x < wide, y < tall. */
+function quarterSize(size: number): { wide: number; tall: number } {
+  return { wide: Math.floor(size / 2), tall: Math.ceil(size / 2) };
+}
+
+// ---------------------------------------------------------------------------
+// 1. The walk: a walker that turns a fixed angle every step, blown by the wind
+// ---------------------------------------------------------------------------
+
+/**
+ * The walk. The walker starts at `start`, facing `heading` (compass degrees,
+ * 0 north, clockwise). Each step it goes `step` tiles the way it faces, plus
+ * `wind`, and then turns `turn` degrees (clockwise if positive). The quarter
+ * inside its edge wall wraps round like a torus: tiles 1 to 23 on a 48 × 48 map.
+ */
+export function walkParams(game: number): {
+  start: Pos;
+  heading: number;
+  turn: number;
+  step: number;
+  wind: Pos;
+} {
+  const k = round4(game);
+  const facing = 45 * mod(k, 8);
+  const w = heading(facing + 90);
+  return {
+    start: { x: 2 + mod(7 * k, 20), y: 2 + mod(11 * k + 5, 20) },
+    heading: facing,
+    turn: (60 + 15 * mod(game, 3)) * (mod(k, 2) === 0 ? 1 : -1),
+    step: 4 + mod(game, 5),
+    wind: { x: WIND * w.x, y: WIND * w.y },
+  };
+}
+
+/** Tiles the wind carries the walker each step, to the right of where it first faces. */
+const WIND = 1.5;
+
+/**
+ * Wraps a coordinate round the drawing quarter inside its edge wall: from 0.5
+ * up to the quarter's side less a half, so it rounds to tiles 1 to side - 1.
+ */
+function torus(v: number, side: number): number {
+  return 0.5 + mod(v - 0.5, side - 1);
+}
+
+function walkPath(game: number, size: number, n: number): Pos[] {
+  const { start, heading: h, turn, step, wind } = walkParams(game);
+  const { wide, tall } = quarterSize(size);
+  const out: Pos[] = [];
+  let p = start;
+  for (let i = 0; i < n; i++) {
+    out.push(p);
+    const d = heading(h + i * turn);
+    p = { x: torus(p.x + step * d.x + wind.x, wide), y: torus(p.y + step * d.y + wind.y, tall) };
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 2. The washing machine: a drum whose programmes put baskets on rings
+// ---------------------------------------------------------------------------
+
+/** Washing machine programmes, in the order the machine runs them. */
 export const MACHINE_STATES = ["wash", "spin", "dry", "fold"] as const;
 export type MachineState = (typeof MACHINE_STATES)[number];
 
-/**
- * The washing machine. Each state lasts about `length` turns. The machine
- * starts the game in state `MACHINE_STATES[first]` and runs them in order,
- * round and round.
- */
-export function machineParams(game: number): { length: number; first: number } {
-  return { length: 15 + 5 * mod(game, 3), first: mod(round4(game), 4) };
-}
+/** How far from the drum's centre each programme puts its basket, in tiles. */
+const MACHINE_RADIUS: Record<MachineState, number> = { wash: 4.5, spin: 8.5, dry: 6.5, fold: 2.5 };
+/** How far the drum turns after each programme's basket, in degrees, before the game's extra. */
+const MACHINE_PACE: Record<MachineState, number> = { wash: 100, spin: 170, dry: 60, fold: 130 };
+/** How far the drum's centre is from the burrow of the drawing quarter. */
+const MACHINE_OFFSET = 3;
 
 /**
- * Clotheslines. A line between two neighbouring burrows a and b (b is a's
- * clockwise neighbour) is the tiles where a and b are the two nearest burrows
- * by walking distance and `d(a) - d(b) === offset`. Baskets move out along
- * the lines by `stride` tiles of walking distance from the middle of the map
- * each batch, and start again from the middle after the end.
+ * The washing machine. Every basket is one programme, in the order of
+ * `MACHINE_STATES`, starting with `MACHINE_STATES[first]`, round and round.
+ * The basket lands on the programme's ring round the drum's `centre`, at the
+ * drum's angle (compass degrees). After each basket the drum turns by the
+ * programme's pace plus `extra` degrees, clockwise if `clockwise`.
  */
-export function clotheslineParams(game: number): { offset: number; stride: number } {
-  return { offset: 2 * mod(round4(game), 4) - 3, stride: 2 + mod(game, 5) };
+export function machineParams(game: number, size = 48): {
+  first: number;
+  centre: Pos;
+  angle: number;
+  extra: number;
+  clockwise: boolean;
+} {
+  const k = round4(game);
+  const burrow = quarterMiddle(size);
+  const off = heading(45 * mod(k + 3, 8));
+  return {
+    first: mod(k, 4),
+    centre: { x: burrow.x + MACHINE_OFFSET * off.x, y: burrow.y + MACHINE_OFFSET * off.y },
+    angle: 30 * mod(game, 7),
+    extra: 10 * mod(game, 5),
+    clockwise: mod(game, 3) !== 1,
+  };
 }
 
-/**
- * Where nobody looks. A gnome looks at every tile within `reach` tiles of it
- * (the square, diagonals included). Looks are summed over the last `window`
- * turns, over a tile and its three turned copies, and baskets land where the
- * sum is lowest.
- */
-export function nobodyParams(game: number): { window: number; reach: number } {
-  return { window: 10 + 10 * mod(game, 5), reach: 1 + mod(game, 3) };
+/** The middle tile of the drawing quarter, where clan 0's burrow is on the server's maps. */
+function quarterMiddle(size: number): Pos {
+  const { wide, tall } = quarterSize(size);
+  return { x: Math.floor(wide / 2), y: Math.floor(tall / 2) };
 }
+
+/** The programme of every basket, for tests and the docs. */
+export function machineProgrammes(game: number, n: number): MachineState[] {
+  const { first } = machineParams(game);
+  return Array.from({ length: n }, (_, i) => MACHINE_STATES[(first + i) % 4]);
+}
+
+function machinePath(game: number, size: number, n: number): Pos[] {
+  const { centre, angle, extra, clockwise } = machineParams(game, size);
+  const out: Pos[] = [];
+  let a = angle;
+  for (const state of machineProgrammes(game, n)) {
+    const d = heading(a);
+    const r = MACHINE_RADIUS[state];
+    out.push({ x: centre.x + r * d.x, y: centre.y + r * d.y });
+    a += (MACHINE_PACE[state] + extra) * (clockwise ? 1 : -1);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Clotheslines: two crossing lines, hung with baskets in turn
+// ---------------------------------------------------------------------------
+
+/**
+ * Clotheslines. Two straight lines cross at `cross`, at bearings `a` and `b`
+ * (compass degrees). Each runs from one side of the drawing quarter to the
+ * other (from tile 1 to the last tile of the quarter, in x and y). Baskets go
+ * on line a and line b in turn. On each line a peg starts `pegA` (`pegB`)
+ * tiles from the line's north end (or west end, for a line that runs east and
+ * west) and moves `stride` tiles along each time the line gets a basket,
+ * starting over from that end past the other.
+ */
+export function clotheslineParams(game: number): {
+  cross: Pos;
+  a: number;
+  b: number;
+  stride: number;
+  pegA: number;
+  pegB: number;
+} {
+  const k = round4(game);
+  const a = 15 + 30 * mod(k, 6);
+  return {
+    cross: { x: 6 + 3 * mod(game, 5), y: 6 + 3 * mod(k, 5) },
+    a,
+    b: a + 40 + 10 * mod(game, 7),
+    stride: 3 + mod(game, 3),
+    pegA: mod(5 + 3 * k, 11),
+    pegB: mod(2 + 5 * k, 11),
+  };
+}
+
+/** A line through `p` at bearing `deg`, from where it enters the quarter to where it leaves. */
+export function clothesline(
+  p: Pos,
+  deg: number,
+  size: number,
+): { from: Pos; dir: Pos; length: number } {
+  const { wide, tall } = quarterSize(size);
+  let d = heading(deg);
+  // Run every line from its north end (west end if it is level), so it reads the same way round.
+  if (d.y > 1e-9 || (Math.abs(d.y) <= 1e-9 && d.x > 0)) d = { x: -d.x, y: -d.y };
+  const lo = 1, hiX = wide - 1, hiY = tall - 1;
+  let t0 = -Infinity, t1 = Infinity;
+  for (const [o, v, hi] of [[p.x, d.x, hiX], [p.y, d.y, hiY]]) {
+    if (Math.abs(v) < 1e-9) continue;
+    const a = (lo - o) / v, b = (hi - o) / v;
+    t0 = Math.max(t0, Math.min(a, b));
+    t1 = Math.min(t1, Math.max(a, b));
+  }
+  // `d` points north (or west), so that end is at the larger t: run from there backwards.
+  return {
+    from: { x: p.x + t1 * d.x, y: p.y + t1 * d.y },
+    dir: { x: -d.x, y: -d.y },
+    length: t1 - t0,
+  };
+}
+
+function clotheslinePath(game: number, size: number, n: number): Pos[] {
+  const { cross, a, b, stride, pegA, pegB } = clotheslineParams(game);
+  const lines = [clothesline(cross, a, size), clothesline(cross, b, size)];
+  const pegs = [pegA, pegB];
+  const out: Pos[] = [];
+  for (let i = 0; i < n; i++) {
+    const line = lines[i % 2];
+    const t = mod(pegs[i % 2] + Math.floor(i / 2) * stride, line.length);
+    out.push({ x: line.from.x + t * line.dir.x, y: line.from.y + t * line.dir.y });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 4. The clock: a hand round the middle of the map
+// ---------------------------------------------------------------------------
+
+/**
+ * The clock. A hand turns round the middle of the map, `pace` degrees per
+ * basket (clockwise if positive), starting at `angle` (compass degrees). Its
+ * length swings: `length + swing · cos(i · beat)` tiles for basket i. The
+ * basket lands at the tip, turned into the drawing quarter.
+ */
+export function clockParams(game: number): {
+  angle: number;
+  pace: number;
+  length: number;
+  swing: number;
+  beat: number;
+} {
+  const k = round4(game);
+  return {
+    angle: 15 * mod(k, 6),
+    pace: (36 + 4 * mod(game, 5)) * (mod(k, 2) === 0 ? 1 : -1),
+    length: 10 + 3 * mod(game, 3),
+    swing: CLOCK_SWING,
+    beat: 40 + 20 * mod(k, 3),
+  };
+}
+
+const CLOCK_SWING = 4;
+
+function clockPath(game: number, size: number, n: number): Pos[] {
+  const { angle, pace, length, swing, beat } = clockParams(game);
+  const mid = (size - 1) / 2;
+  const out: Pos[] = [];
+  for (let i = 0; i < n; i++) {
+    const r = length + swing * Math.cos(i * beat * Math.PI / 180);
+    // Turned into the north-west quarter: bearings 270 (west) to 360 (north).
+    const d = heading(270 + mod(angle + i * pace, 90));
+    out.push({ x: mid + r * d.x, y: mid + r * d.y });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Giant underpants
+// ---------------------------------------------------------------------------
 
 /**
  * Giant underpants: four per game, on the turns given, the first in the
@@ -95,37 +329,42 @@ export function giantSchedule(game: number): { turns: number[]; quarters: number
 }
 
 // ---------------------------------------------------------------------------
-// The quarter and its spots
+// The laundry source
 // ---------------------------------------------------------------------------
 
-/** A basket in the drawing quarter, before it is turned into the other three. */
-type Basket = { spot: Pos; underpants: number };
-
-interface Rule {
-  /** The baskets that appear at this Laundry step. Called every step, in order. */
-  baskets(view: LaundryView): Basket[];
-  /** Where giant underpants would land now. Called after `baskets` on the same step. */
-  giant(rng: Rng): Pos;
+/**
+ * Where each basket of a game aims, in the drawing quarter, before noise and
+ * before it is moved to the nearest spot: basket i is the i-th point of the
+ * game's rule. From the game number alone.
+ */
+export function basketTargets(
+  game: number,
+  size: number,
+  n = 2 + Math.floor(300 / EVERY) + 2,
+): Pos[] {
+  const rule = ruleOf(game);
+  return rule === "walk"
+    ? walkPath(game, size, n)
+    : rule === "machine"
+    ? machinePath(game, size, n)
+    : rule === "clotheslines"
+    ? clotheslinePath(game, size, n)
+    : clockPath(game, size, n);
 }
 
-/** What every rule shares about the map. */
+/** Every legal spot of the drawing quarter, and the one nearest a point. */
 export class Quarter {
-  readonly map: GameMap;
   readonly size: number;
   /** Every legal spot in the drawing quarter. */
   readonly spots: Pos[];
-  /** Half the map, the middle of it as a coordinate. */
-  readonly mid: number;
 
   constructor(map: GameMap, config: Config) {
-    this.map = map;
     this.size = map.size;
     this.spots = laundrySpots(map, config.laundry).map(({ x, y }) => ({ x, y }));
-    this.mid = (map.size - 1) / 2;
   }
 
-  /** The spot nearest to `p`, not in `used`, ties broken by `rng`. */
-  nearest(p: Pos, used: Pos[], rng: Rng): Pos {
+  /** The spot nearest to `p`, not in `used`, ties broken by `rng` (or the first, without one). */
+  nearest(p: Pos, used: Pos[] = [], rng?: Rng): Pos {
     let best: Pos[] = [];
     let bestD = Infinity;
     for (const s of this.spots) {
@@ -134,347 +373,19 @@ export class Quarter {
       if (d < bestD) [best, bestD] = [[s], d];
       else if (d === bestD) best.push(s);
     }
-    return best.length > 0 ? pick(best, rng) : this.spots[0];
-  }
-
-  /** Walking distances (4 directions, over open tiles) from a set of tiles. -1 where unreachable. */
-  distances(from: Pos[]): Int32Array {
-    const { size, map } = this;
-    const dist = new Int32Array(size * size).fill(-1);
-    const queue: number[] = [];
-    for (const p of from) {
-      dist[p.y * size + p.x] = 0;
-      queue.push(p.y * size + p.x);
-    }
-    const burrow = new Set(map.burrows.map((b) => b.y * size + b.x));
-    for (let head = 0; head < queue.length; head++) {
-      const k = queue[head];
-      const x = k % size, y = (k - x) / size;
-      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= size || ny >= size) continue;
-        const n = ny * size + nx;
-        if (dist[n] >= 0 || map.rows[ny][nx] === "#" || burrow.has(n)) continue;
-        dist[n] = dist[k] + 1;
-        queue.push(n);
-      }
-    }
-    return dist;
+    if (best.length === 0) return this.spots[0];
+    return rng ? best[rng.int(0, best.length - 1)] : best[0];
   }
 }
 
-function pick<T>(list: T[], rng: Rng): T {
-  return list[rng.int(0, list.length - 1)];
+/** Where a basket aimed at `target` lands: rounded, moved by the noise, then to the nearest spot. */
+function land(quarter: Quarter, target: Pos, used: Pos[], rng: Rng): Pos {
+  const p = {
+    x: Math.round(target.x) + rng.int(-NOISE, NOISE),
+    y: Math.round(target.y) + rng.int(-NOISE, NOISE),
+  };
+  return quarter.nearest(p, used, rng);
 }
-
-function sameSpot(a: Pos, b: Pos): boolean {
-  return a.x === b.x && a.y === b.y;
-}
-
-// ---------------------------------------------------------------------------
-// 1. The walk
-// ---------------------------------------------------------------------------
-
-/** Turns between batches, and baskets of how many underpants. */
-const WALK_EVERY = 15;
-const WALK_UNDERPANTS = 2;
-/** How far each step may stray from the heading, either way. */
-const WALK_SPREAD = Math.PI * 40 / 180;
-
-function walkRule(quarter: Quarter, game: number, rng: Rng): Rule {
-  const { step, heading } = walkParams(game);
-  const angle = heading * Math.PI / 4;
-  // The walker wraps around the drawing quarter as if it were a torus.
-  const wide = Math.floor(quarter.size / 2), tall = Math.ceil(quarter.size / 2);
-  const start = pick(quarter.spots, rng);
-  let walker = { x: start.x, y: start.y };
-
-  const move = () => {
-    const a = angle + (rng.next() * 2 - 1) * WALK_SPREAD;
-    walker = {
-      x: mod(walker.x + step * Math.sin(a), wide),
-      y: mod(walker.y - step * Math.cos(a), tall),
-    };
-  };
-  const land = (used: Pos[], r: Rng) => {
-    const p = {
-      x: mod(Math.round(walker.x), wide) + r.int(-1, 1),
-      y: mod(Math.round(walker.y), tall) + r.int(-1, 1),
-    };
-    return quarter.nearest(p, used, r);
-  };
-
-  return {
-    baskets({ turn }) {
-      if (turn === 0) {
-        const first = land([], rng);
-        move();
-        return [first, land([first], rng)].map((spot) => ({ spot, underpants: WALK_UNDERPANTS }));
-      }
-      if (turn % WALK_EVERY !== 0) return [];
-      move();
-      return [{ spot: land([], rng), underpants: WALK_UNDERPANTS }];
-    },
-    giant: (r) => land([], r),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 2. The washing machine
-// ---------------------------------------------------------------------------
-
-/** Underpants per basket in each state. Dry has no baskets. */
-const MACHINE_BASKET: Record<MachineState, number> = { wash: 1, spin: 2, dry: 0, fold: 3 };
-/** Underpants the machine earns per turn outside dry, paid out in baskets of the state's size. */
-const MACHINE_RATE = 0.18;
-/** Credit the machine starts with, so the first state opens with baskets. */
-const MACHINE_OPENING = 4;
-/** How far a state's length may stray from the game's length, as a share of it. */
-const MACHINE_JITTER = 0.2;
-
-/** A stretch of turns in one state: from `from` up to but not including `to`. */
-export type MachineStretch = { state: MachineState; from: number; to: number };
-
-/** Which spots each state uses, by distance from the middle and from the borders between quarters. */
-function machineZone(state: MachineState, quarter: Quarter): Pos[] {
-  const { mid } = quarter;
-  const zone = quarter.spots.filter((s) => {
-    const dx = Math.abs(s.x - mid), dy = Math.abs(s.y - mid);
-    const far = Math.max(dx, dy), seam = Math.min(dx, dy);
-    if (state === "wash") return seam <= 3.5 && far >= 6;
-    if (state === "spin") return far >= mid - 6;
-    if (state === "fold") return far <= 8;
-    return false;
-  });
-  return zone.length > 0 ? zone : quarter.spots;
-}
-
-function machineRule(
-  quarter: Quarter,
-  game: number,
-  turns: number,
-  rng: Rng,
-): Rule & { stretches: MachineStretch[] } {
-  const { length, first } = machineParams(game);
-  const jitter = Math.round(length * MACHINE_JITTER);
-  const timing = rng.fork();
-  const stretches: MachineStretch[] = [];
-  for (let t = 0, i = first; t <= turns; i++) {
-    const to = t + length + timing.int(-jitter, jitter);
-    stretches.push({ state: MACHINE_STATES[i % 4], from: t, to });
-    t = to;
-  }
-  const zones = {
-    wash: machineZone("wash", quarter),
-    spin: machineZone("spin", quarter),
-    dry: [],
-    fold: machineZone("fold", quarter),
-  } as Record<MachineState, Pos[]>;
-  const stateAt = (turn: number) => {
-    const i = stretches.findIndex((s) => turn < s.to);
-    return i >= 0 ? i : stretches.length - 1;
-  };
-  let credit = MACHINE_OPENING;
-  let now = 0;
-
-  const draw = (zone: Pos[], used: Pos[], r: Rng) => {
-    const free = zone.filter((s) => !used.some((u) => sameSpot(u, s)));
-    return pick(free.length > 0 ? free : zone, r);
-  };
-
-  return {
-    stretches,
-    baskets({ turn }) {
-      now = stateAt(turn);
-      const { state } = stretches[now];
-      if (state === "dry") return [];
-      if (turn > 0) credit += MACHINE_RATE;
-      const size = MACHINE_BASKET[state];
-      const out: Basket[] = [];
-      while (credit >= size) {
-        credit -= size;
-        out.push({ spot: draw(zones[state], out.map((b) => b.spot), rng), underpants: size });
-      }
-      return out;
-    },
-    giant(r) {
-      // In dry, giant underpants land where the next state will put its baskets.
-      const { state } = stretches[now];
-      const zone = state === "dry"
-        ? zones[MACHINE_STATES[(MACHINE_STATES.indexOf(state) + 1) % 4]]
-        : zones[state];
-      return draw(zone, [], r);
-    },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 3. Clotheslines
-// ---------------------------------------------------------------------------
-
-const LINE_EVERY = 21;
-const LINE_UNDERPANTS = 3;
-const LINE_OPENING = 2;
-const LINE_OPENING_UNDERPANTS = 2;
-
-/** A spot on a clothesline and how far it is from the middle of the map, walking. */
-export type LineSpot = Pos & { along: number };
-
-/** The clothesline spots of the drawing quarter for an offset. */
-export function clotheslineSpots(quarter: Quarter, offset: number): LineSpot[] {
-  const { size, map } = quarter;
-  const fromBurrow = map.burrows.map((b) => quarter.distances([b]));
-  const middle: Pos[] = [];
-  const half = size / 2;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const near = Math.max(Math.abs(x + 0.5 - half), Math.abs(y + 0.5 - half)) <= 2;
-      if (near && map.rows[y][x] !== "#") middle.push({ x, y });
-    }
-  }
-  const fromMiddle = quarter.distances(middle);
-
-  const onLine = (s: Pos, slack: number) => {
-    const k = s.y * size + s.x;
-    const d = fromBurrow.map((dist) => dist[k]);
-    const sorted = d.slice().sort((a, b) => a - b);
-    for (let a = 0; a < 4; a++) {
-      const b = (a + 1) % 4;
-      // a and b must be the two nearest burrows.
-      if (Math.max(d[a], d[b]) > sorted[1]) continue;
-      if (Math.abs(d[a] - d[b] - offset) <= slack) return true;
-    }
-    return false;
-  };
-  for (const slack of [0, 2, 4]) {
-    const line = quarter.spots.filter((s) => onLine(s, slack));
-    if (line.length >= 8) {
-      return line.map((s) => ({ ...s, along: fromMiddle[s.y * size + s.x] }));
-    }
-  }
-  return quarter.spots.map((s) => ({ ...s, along: fromMiddle[s.y * size + s.x] }));
-}
-
-function clotheslineRule(quarter: Quarter, game: number, rng: Rng): Rule {
-  const { offset, stride } = clotheslineParams(game);
-  const line = clotheslineSpots(quarter, offset);
-  const lo = Math.min(...line.map((s) => s.along));
-  const hi = Math.max(...line.map((s) => s.along));
-  const span = hi - lo + 1;
-  let at = rng.int(0, span - 1);
-
-  const land = (used: Pos[], r: Rng) => {
-    const target = lo + at + r.int(-1, 1);
-    let best: LineSpot[] = [];
-    let bestD = Infinity;
-    for (const s of line) {
-      if (used.some((u) => sameSpot(u, s))) continue;
-      const d = Math.abs(s.along - target);
-      if (d < bestD) [best, bestD] = [[s], d];
-      else if (d === bestD) best.push(s);
-    }
-    const s = best.length > 0 ? pick(best, r) : pick(line, r);
-    return { x: s.x, y: s.y };
-  };
-  const move = () => (at = (at + stride) % span);
-
-  return {
-    baskets({ turn }) {
-      if (turn === 0) {
-        const out: Basket[] = [];
-        for (let i = 0; i < LINE_OPENING; i++) {
-          if (i > 0) move();
-          out.push({
-            spot: land(out.map((b) => b.spot), rng),
-            underpants: LINE_OPENING_UNDERPANTS,
-          });
-        }
-        return out;
-      }
-      if (turn % LINE_EVERY !== 0) return [];
-      move();
-      return [{ spot: land([], rng), underpants: LINE_UNDERPANTS }];
-    },
-    giant: (r) => land([], r),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 4. Where nobody looks
-// ---------------------------------------------------------------------------
-
-const NOBODY_EVERY = 30;
-const NOBODY_BASKETS = 2;
-const NOBODY_UNDERPANTS = 2;
-/** Baskets land among at least this many of the least looked-at spots. */
-const NOBODY_POOL = 6;
-
-function nobodyRule(quarter: Quarter, game: number, rng: Rng): Rule {
-  const { window, reach } = nobodyParams(game);
-  const { size } = quarter;
-  // Every tile's turned copy in the drawing quarter, as an index.
-  const home = new Int32Array(size * size);
-  const inQuarter = (p: Pos) => p.x < Math.floor(size / 2) && p.y < Math.ceil(size / 2);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      for (let q = 0; q < 4; q++) {
-        const p = rotate({ x, y }, size, q);
-        if (inQuarter(p)) {
-          home[y * size + x] = p.y * size + p.x;
-          break;
-        }
-      }
-    }
-  }
-  const looks = new Float64Array(size * size);
-  const past: number[][] = [];
-
-  const record = (view: LaundryView) => {
-    const marks: number[] = [];
-    for (const g of view.gnomes) {
-      for (let y = g.y - reach; y <= g.y + reach; y++) {
-        if (y < 0 || y >= size) continue;
-        for (let x = g.x - reach; x <= g.x + reach; x++) {
-          if (x >= 0 && x < size) marks.push(home[y * size + x]);
-        }
-      }
-    }
-    for (const k of marks) looks[k]++;
-    past.push(marks);
-    if (past.length > window) { for (const k of past.shift()!) looks[k]--; }
-  };
-
-  const choose = (used: Pos[], r: Rng): Pos => {
-    const free = quarter.spots.filter((s) => !used.some((u) => sameSpot(u, s)));
-    const ranked = free.map((s) => ({ s, look: looks[s.y * size + s.x], tie: r.next() }))
-      .sort((a, b) => a.look - b.look || a.tie - b.tie);
-    let n = 0;
-    while (n < ranked.length && ranked[n].look === ranked[0].look) n++;
-    n = Math.max(n, Math.min(NOBODY_POOL, ranked.length));
-    return ranked[r.int(0, n - 1)].s;
-  };
-
-  return {
-    baskets(view) {
-      record(view);
-      const count = view.turn === 0
-        ? NOBODY_BASKETS
-        : view.turn % NOBODY_EVERY === 0
-        ? NOBODY_BASKETS
-        : 0;
-      const out: Basket[] = [];
-      for (let i = 0; i < count; i++) {
-        out.push({ spot: choose(out.map((b) => b.spot), rng), underpants: NOBODY_UNDERPANTS });
-      }
-      return out;
-    },
-    giant: (r) => choose([], r),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// The laundry source
-// ---------------------------------------------------------------------------
 
 /**
  * The server's laundry: one of four hidden rules, picked and tuned by the
@@ -485,42 +396,29 @@ export const patternLaundry: LaundryMaker = (map, config, seed, game): Laundry =
   const root = new Rng(seed);
   const rng = root.fork();
   const giantRng = root.fork();
-  const name = ruleOf(game);
-  const rule = quarter.spots.length === 0
-    ? null
-    : name === "walk"
-    ? walkRule(quarter, game, rng)
-    : name === "machine"
-    ? machineRule(quarter, game, config.turns, rng)
-    : name === "clotheslines"
-    ? clotheslineRule(quarter, game, rng)
-    : nobodyRule(quarter, game, rng);
+  const n = 2 + Math.floor(config.turns / EVERY) + 2;
+  const targets = basketTargets(game, map.size, n);
   const giants = giantSchedule(game);
 
   return {
-    next(view) {
-      if (!rule) return { piles: [], giants: [] };
+    next({ turn }) {
+      if (quarter.spots.length === 0) return { piles: [], giants: [] };
       const piles: Pile[] = [];
-      for (const { spot, underpants } of rule.baskets(view)) {
-        for (let q = 0; q < 4; q++) piles.push({ ...rotate(spot, map.size, q), underpants });
+      const used: Pos[] = [];
+      for (const i of basketIndex(turn)) {
+        const spot = land(quarter, targets[i], used, rng);
+        used.push(spot);
+        for (let q = 0; q < 4; q++) {
+          piles.push({ ...rotate(spot, map.size, q), underpants: UNDERPANTS });
+        }
       }
       const out: Pos[] = [];
-      const i = giants.turns.indexOf(view.turn);
-      if (config.giant && i >= 0) {
-        out.push(rotate(rule.giant(giantRng), map.size, giants.quarters[i]));
+      const g = giants.turns.indexOf(turn);
+      if (config.giant && g >= 0) {
+        const target = targets[Math.min(giantIndex(turn), targets.length - 1)];
+        out.push(rotate(land(quarter, target, [], giantRng), map.size, giants.quarters[g]));
       }
       return { piles, giants: out };
     },
   };
 };
-
-/** The machine's states over a game, for tests and the docs. */
-export function machineStretches(
-  map: GameMap,
-  config: Config,
-  seed: number,
-  game: number,
-): MachineStretch[] {
-  const rng = new Rng(seed).fork();
-  return machineRule(new Quarter(map, config), game, config.turns, rng).stretches;
-}
