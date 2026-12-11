@@ -9,8 +9,9 @@
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
-import { PLAIN_LAUNDRY } from "./play/play_game.ts";
-import { plainMap, RoundCoordinator } from "./server/rounds.ts";
+import { patternLaundry } from "./engine/pattern/laundry.ts";
+import { patternMap } from "./engine/pattern/maps.ts";
+import { type MapMaker, RoundCoordinator } from "./server/rounds.ts";
 import { DEFAULT_RETAIN_ROUNDS, ServerStore } from "./server/store.ts";
 import type { TeamConfig } from "./server/types.ts";
 
@@ -29,11 +30,11 @@ const BACKLOG_CLANS = [
   { name: "house-idle", file: new URL("./clans/idle.ts", import.meta.url).pathname },
 ];
 
-// Where laundry appears and how maps are made. Swap in the server's own
-// generators here, e.g. `{ kind: "pattern", make: patternLaundry }` and
-// `(game, _seed, config) => patternMap(game, config)`.
-const LAUNDRY = PLAIN_LAUNDRY;
-const MAP = plainMap;
+// Where laundry appears and how maps are made: the server's own generators,
+// which follow the game number (docs/pattern-laundry.md, docs/pattern-maps.md).
+// `PLAIN_LAUNDRY` and `plainMap` give the random ones of local games instead.
+const LAUNDRY = { kind: "pattern", make: patternLaundry } as const;
+const MAP: MapMaker = (game, _seed, config) => patternMap(game, config);
 
 const DEMO_TEAMS: TeamConfig[] = [
   { name: "gnomads", token: "dev-gnomads" },
