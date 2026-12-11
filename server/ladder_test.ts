@@ -6,7 +6,6 @@ function makeTeamRound(
   team: string,
   points: number,
   avgStash: number,
-  knockoutsGiven = 0,
   isReference = false,
 ): TeamRoundSummary {
   return {
@@ -17,18 +16,6 @@ function makeTeamRound(
     points,
     avgPoints: points / 4,
     avgStash,
-    economy: { pickedUp: 10, delivered: 10, dropped: 0, droppedOnKnockout: 0, recruits: 2 },
-    movement: {
-      gnomeTurns: 100,
-      idleGnomeTurns: 10,
-      idleRate: 0.1,
-      failedMoves: { wall: 0, burrow: 0, own: 0, enemy: 0, helpers: 0 },
-    },
-    fights: { hitsGiven: 0, hitsTaken: 0, knockoutsGiven, knockoutsTaken: 0 },
-    ignoredOrders: { unknownGnome: 0, invalidAction: 0 },
-    timing: { p50: 1, p95: 2, max: 3 },
-    turns: { ok: 1200, invalid: 0, timeout: 0, crash: 0, outOfTime: 0 },
-    games: [],
   };
 }
 
@@ -57,7 +44,7 @@ Deno.test("computeLadder rolls over the last W rounds and computes rank trends",
       makeTeamRound("alpha", 10, 20),
       makeTeamRound("beta", 4, 12),
       makeTeamRound("gamma", 2, 8),
-      makeTeamRound("house-starter", 8, 15, 0, true),
+      makeTeamRound("house-starter", 8, 15, true),
     ]),
     makeRound(2, [
       makeTeamRound("alpha", 2, 10),
