@@ -66,7 +66,7 @@ export function feedback(replay: Replay, frames: Frame[]): ClanFeedback[] {
 
   for (const frame of frames) {
     for (const event of frame.events) {
-      if (event.type === "laundry") continue;
+      if (event.type === "laundry" || event.type === "giant") continue;
       const own = clans[event.clan];
       switch (event.type) {
         case "blocked":
