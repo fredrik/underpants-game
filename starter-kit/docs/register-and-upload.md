@@ -109,8 +109,9 @@ curl -s "$SERVER/api/me" -H "Authorization: Bearer $TOKEN" | jq
 # Rolling 5-round ladder and countdown to the next round
 curl -s "$SERVER/api/ladder" | jq
 
-# Detailed feedback from the latest round (all 4 games, economy, fights, timing, stashOverTime)
-curl -s "$SERVER/api/rounds/latest/teams/$TEAM" | jq
+# Your feedback from the latest round: points, rank, stash, and your own errors
+# (timeouts, crashes, invalid orders, with their messages)
+curl -s "$SERVER/api/rounds/latest/teams/$TEAM" -H "Authorization: Bearer $TOKEN" | jq
 
 # Download your own currently active source code
 curl -s "$SERVER/api/clan?source=1" -H "Authorization: Bearer $TOKEN"
@@ -118,4 +119,24 @@ curl -s "$SERVER/api/clan?source=1" -H "Authorization: Bearer $TOKEN"
 
 Open `$SERVER/` in a browser to watch the live ladder and featured game replay, or `$SERVER/games/<gameId>/` to inspect any game (add `?view=1` through `?view=4` to see through one clan's eyes).
 
-For the full API reference and server flags, see [docs/server.md](server.md).
+Run `curl -s "$SERVER/api" | jq` for the full list of endpoints.
+
+---
+
+## 5. The event archive
+
+Everything that happens in every game is published as raw events, one line of JSON per event, for the whole map. There are no ready-made statistics: what you want to know, you work out yourself.
+
+```sh
+# Games in the archive, oldest first, one page at a time. Pass the `next` cursor back as `after`.
+curl -s "$SERVER/api/archive?limit=50" | jq
+curl -s "$SERVER/api/archive?after=<next>&limit=50" | jq
+
+# One game's events, and which team played which clan
+curl -s "$SERVER/api/archive/games/<gameId>.ndjson"
+curl -s "$SERVER/api/archive/games/<gameId>/roster" | jq
+```
+
+The server only keeps the last 10 rounds. Older games are gone for good, so collect what you want to keep. A few practice games played by house clans are there from the start.
+
+Laundry doesn't land just anywhere. Keep your eyes peeled and your mittens ready.
