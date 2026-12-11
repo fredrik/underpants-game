@@ -3,6 +3,11 @@
 // Everything lives under `dataDir` as plain TypeScript and JSON files written
 // atomically (temp file + rename), so a restart mid-event loses nothing and
 // every replay works directly with `deno task view`.
+//
+// Teams come from two places. Those given at startup are registered again on
+// every start, so the startup configuration stays the source of truth for
+// them. Those added through the admin API are remembered in
+// `registered-teams.json`, as a hash of the token and never the token itself.
 
 import type { Replay } from "../engine/types.ts";
 import type {
@@ -18,6 +23,13 @@ import type {
 
 const TEAM_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const GAME_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+/** The teams added through the admin API, as kept in `registered-teams.json`. */
+type RememberedTeams = {
+  version: 1;
+  teams: Record<string, { tokenHash: string }>;
+};
 
 export function isValidTeamName(name: string): boolean {
   return TEAM_NAME_RE.test(name);
@@ -69,6 +81,7 @@ export class ServerStore {
   #starterSource: string;
   #starterSha: string;
   #tokenHashes = new Map<string, string>(); // team -> sha256(token)
+  #remembered = new Map<string, string>(); // admin-added team -> sha256(token)
   #ledgers = new Map<string, TeamLedger>();
   #rounds: RoundSummary[] = [];
   #games = new Map<string, GameSummary>();
@@ -80,8 +93,9 @@ export class ServerStore {
   }
 
   /**
-   * Opens `dataDir`, reloads any existing rounds and submissions, and ensures
-   * every configured team has at least v0 (the starter clan) ready to play.
+   * Opens `dataDir`, reloads any existing rounds and submissions, brings back
+   * the teams added through the admin API, and ensures every configured team
+   * has at least v0 (the starter clan) ready to play.
    */
   static async open(
     dataDir: string,
@@ -97,10 +111,50 @@ export class ServerStore {
     const store = new ServerStore(dataDir, starterSource, starterSha);
 
     await store.#loadRounds();
+    await store.#loadRememberedTeams();
+    // After the remembered teams, so a configured team's token wins.
     for (const team of teams) {
       await store.registerTeam(team);
     }
     return store;
+  }
+
+  get #rememberedPath(): string {
+    return `${this.dataDir}/registered-teams.json`;
+  }
+
+  async #loadRememberedTeams(): Promise<void> {
+    let text: string;
+    try {
+      text = await Deno.readTextFile(this.#rememberedPath);
+    } catch (e) {
+      if (e instanceof Deno.errors.NotFound) return;
+      throw e;
+    }
+    // A file that cannot be read as teams stops the server. Starting without
+    // the teams would look like a server that works and has forgotten everyone.
+    let raw: RememberedTeams;
+    try {
+      raw = JSON.parse(text);
+    } catch (e) {
+      throw new Error(`${this.#rememberedPath} is not valid JSON: ${e}`);
+    }
+    for (const [name, entry] of Object.entries(raw?.teams ?? {})) {
+      if (!isValidTeamName(name) || !SHA256_HEX_RE.test(entry?.tokenHash ?? "")) {
+        throw new Error(`${this.#rememberedPath} has an invalid entry for team "${name}"`);
+      }
+      this.#remembered.set(name, entry.tokenHash);
+      this.#tokenHashes.set(name, entry.tokenHash);
+      await this.#loadOrSeedLedger(name);
+    }
+  }
+
+  async #saveRememberedTeams(): Promise<void> {
+    const doc: RememberedTeams = { version: 1, teams: {} };
+    for (const name of [...this.#remembered.keys()].sort()) {
+      doc.teams[name] = { tokenHash: this.#remembered.get(name)! };
+    }
+    await atomicWrite(this.#rememberedPath, JSON.stringify(doc, null, 2) + "\n");
   }
 
   async #loadRounds(): Promise<void> {
@@ -134,8 +188,13 @@ export class ServerStore {
     }
   }
 
-  /** Registers a team (or updates its token on restart) and seeds v0 if new. */
-  async registerTeam(config: TeamConfig): Promise<void> {
+  /**
+   * Registers a team, or updates its token, and seeds v0 if it is new. With
+   * `remember` the team is written to the data directory and comes back after
+   * a restart; the admin API passes it. Teams given at startup do not need
+   * it, since they are given again on the next start.
+   */
+  async registerTeam(config: TeamConfig, options: { remember?: boolean } = {}): Promise<void> {
     if (!isValidTeamName(config.name)) {
       throw new Error(
         `invalid team name "${config.name}": use 1-32 lowercase letters, digits, - or _`,
@@ -144,19 +203,28 @@ export class ServerStore {
     if (!config.token || config.token.length < 4) {
       throw new Error(`team "${config.name}" needs a token of at least 4 characters`);
     }
-    this.#tokenHashes.set(config.name, await sha256Hex(config.token));
+    const tokenHash = await sha256Hex(config.token);
+    await this.#loadOrSeedLedger(config.name);
+    this.#tokenHashes.set(config.name, tokenHash);
+    if (options.remember) {
+      this.#remembered.set(config.name, tokenHash);
+      await this.#saveRememberedTeams();
+    }
+  }
 
-    const metaPath = `${this.dataDir}/submissions/${config.name}/meta.json`;
+  /** Reads a team's uploads from the data directory, or seeds v0 if it has none. */
+  async #loadOrSeedLedger(name: string): Promise<void> {
+    const metaPath = `${this.dataDir}/submissions/${name}/meta.json`;
     try {
       const existing = JSON.parse(await Deno.readTextFile(metaPath)) as TeamLedger;
-      this.#ledgers.set(config.name, existing);
+      this.#ledgers.set(name, existing);
       return;
     } catch {
       // First time seeing this team: seed v0 with the starter clan.
     }
 
     const file = "v0.ts";
-    const filePath = `${this.dataDir}/submissions/${config.name}/${file}`;
+    const filePath = `${this.dataDir}/submissions/${name}/${file}`;
     await atomicWrite(filePath, this.#starterSource);
     const v0: StoredSubmission = {
       version: 0,
@@ -167,12 +235,12 @@ export class ServerStore {
       preflight: { ok: true, status: "ok", ms: 0 },
     };
     const ledger: TeamLedger = {
-      team: config.name,
+      team: name,
       activeVersion: 0,
       history: [v0],
     };
     await atomicWrite(metaPath, JSON.stringify(ledger, null, 2));
-    this.#ledgers.set(config.name, ledger);
+    this.#ledgers.set(name, ledger);
   }
 
   /** Resolves a bearer token to a team name using constant-time digest comparison. */

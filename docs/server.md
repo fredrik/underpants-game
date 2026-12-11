@@ -85,6 +85,7 @@ Everything in `server/` flows from serving both cleanly from **one single Deno p
 - **Over SQLite / Postgres:** `ClanRunner` *already* needs each clan as a real `.ts` file on disk (`--allow-read=<path>`). Replays are *already* self-contained version-1 JSON blobs compatible with `deno task view`. Putting them in a database would just copy files in and out of BLOB columns while adding native dependencies and migrations.
 - **Precomputed feedback + immutable caching:** Computing `feedback(replay, frames)` replays all 300 turns. Doing that once when a game finishes and saving `games/<id>.feedback.json` makes every `GET /api/games/:id/feedback` and `GET /api/rounds/:n/teams/:team` an instant read, and lets us serve replays and game feedback with `Cache-Control: public, max-age=31536000, immutable`.
 - **Inspectability:** On event day, `ls server-data/rounds/` and `deno task view server-data/games/r4-g2.replay.json` just work.
+- **Teams added while running are remembered:** A team registered through `POST /api/admin/teams` is written to `registered-teams.json` in the data directory and comes back after a restart, on the clan it last uploaded. The file holds a SHA-256 hash of each token, never the token. Teams given at startup (`--teams`, `--team`) are not written there: they are given again on every start, and a startup team wins over a remembered one of the same name. To remove a remembered team, delete its entry from the file and restart.
 
 ---
 
@@ -173,7 +174,7 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 |---|---|
 | `POST /api/admin/round` | Trigger a round immediately (joins the in-flight round if one is already running). |
 | `POST /api/admin/freeze` | Freeze or unfreeze uploads (`{"frozen": true}` / `{"frozen": false}`). |
-| `POST /api/admin/teams` | Register or update a team on the fly (`{"name": "gnomads", "token": "secret"}`), seeded at `v0` with the starter clan. |
+| `POST /api/admin/teams` | Register a team on the fly, or change its token (`{"name": "gnomads", "token": "secret"}`). A new team is seeded at `v0` with the starter clan. The team is remembered across restarts. |
 
 ---
 

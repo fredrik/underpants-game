@@ -672,7 +672,7 @@ export function createServerHandler(
         return apiError(400, "token must be at least 4 characters");
       }
       const existed = store.hasTeam(name);
-      await store.registerTeam({ name, token });
+      await store.registerTeam({ name, token }, { remember: true });
       return json(
         {
           team: name,
