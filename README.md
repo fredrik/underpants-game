@@ -26,6 +26,7 @@ deno task view replays/7.json        # play a replay back in the terminal
 deno task view replays/7.json --serve       # or in a browser
 deno task view replays/7.json --feedback    # every clan's feedback figures as JSON
 deno task serve --run-first          # contestant HTTP server + live ladder at http://127.0.0.1:8080/
+podman build -t underpants-game .    # the same server as a container image, see docs/server.md
 deno task test
 deno task check
 ```

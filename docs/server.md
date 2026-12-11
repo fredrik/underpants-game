@@ -258,3 +258,26 @@ curl -s -X POST "http://127.0.0.1:8080/api/admin/freeze" \
   -H "Content-Type: application/json" \
   -d '{"frozen": true}' | jq
 ```
+
+### As a container
+
+The `Containerfile` in the repo root packages the server as an image: the Deno runtime plus the source files `serve.ts` imports. There is no build step, and the server needs nothing from the network when it runs.
+
+The image is built where it runs: on the laptop, or on the server from a checkout of this repo. It is not pushed to a registry, and nothing builds it automatically.
+
+```sh
+podman build -t underpants-game .
+podman run --rm -p 8080:8080 \
+  -v underpants-data:/data \
+  -e UNDERPANTS_ADMIN_TOKEN="$ADMIN_TOKEN" \
+  underpants-game
+```
+
+- **Docker:** works the same. It does not look for a `Containerfile` by itself, so name it: `docker build -f Containerfile -t underpants-game .`.
+- **Flags:** anything after the image name replaces the default flags, which are `--host 0.0.0.0 --data /data --no-demo-teams`. Repeat the ones you still want: `podman run ... underpants-game --host 0.0.0.0 --data /data --no-demo-teams --interval 120`.
+- **Teams:** the image starts with none. The demo teams' tokens are in `serve.ts`, so a server on a public address must not have them. Register teams through `POST /api/admin/teams`, which remembers them in the data directory, or mount a teams file and pass `--teams`.
+- **Admin token:** set `UNDERPANTS_ADMIN_TOKEN` rather than passing `--admin-token`, which would show in the process list. If the variable is unset or empty, the admin routes stay disabled.
+- **Data:** everything the server keeps is under `/data`. Mount a volume there, or it is gone with the container.
+- **Lockdown:** the image runs as the unprivileged `deno` user (uid 1993) and writes only to `/data`, so it works with a read-only root filesystem and all capabilities dropped (`--read-only --cap-drop ALL`).
+- **CPU:** do not give the container a CPU limit below four cores. A game's four clans think at the same time, and a throttled container makes them miss the 50 ms turn cap through no fault of their own.
+- **Deno version:** `DENO_VERSION` in the `Containerfile` must match `mise.toml`. Clans run on that binary, so a different version means different timing and a different sandbox from a local game.

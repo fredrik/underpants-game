@@ -150,6 +150,7 @@ Clans talk to the engine as JSON over stdin and stdout, so the engine does not d
 ## Server
 
 - An Azure VM with 16 virtual CPUs, started for the dry run and for the day. The laptop is for development and is the fallback.
+- The server is also packaged as a container image (`Containerfile`), so the VM and the laptop can run the same thing. The image is built where it runs. There is no registry and no CI.
 - A game needs four cores while its clans think. How many games the VM can run side by side without the time budget becoming unfair is measured at the dry run. Even two at a time finishes a full round of 10 games in under 20 seconds.
 - The server serves the ladder, the replays, the browser replay viewer (`/games/:id/`), and the upload endpoint (`PUT /api/clan`) over one public address.
 - Uploads run a synchronous sandboxed turn-1 preflight via `ClanRunner`: broken uploads fail fast (`422`) with diagnostics and never overwrite the team's previous working clan.
