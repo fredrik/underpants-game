@@ -1,4 +1,4 @@
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertNotEquals, assertThrows } from "@std/assert";
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "../engine/config.ts";
 import { generateMap, validateMap } from "../engine/map.ts";
 import { seatClan } from "../engine/testing.ts";
@@ -6,6 +6,7 @@ import type { Frame } from "../engine/types.ts";
 import { ClanRunner } from "../runner/clan_runner.ts";
 import { feedback } from "./feedback.ts";
 import { type GameSetup, localPlayer, playGame } from "./play_game.ts";
+import { type LaundryMaker, plainLaundry } from "../engine/laundry.ts";
 import { replayFrames } from "./replay.ts";
 
 function setup(seed: number, turns = DEFAULT_CONFIG.turns): GameSetup {
@@ -91,4 +92,58 @@ Deno.test("a game with clans in their own processes", async () => {
   } finally {
     await Promise.all(players.map((player) => player.close()));
   }
+});
+
+Deno.test("clans see the game number and the team names, and the replay records them", async () => {
+  const game = { ...setup(9, 3), game: 42 };
+  const seen: { game: number; teams: string[]; clan: number }[] = [];
+  const players = game.teams.map(() =>
+    localPlayer((state) => {
+      seen.push({ game: state.game, teams: state.teams, clan: state.clan });
+      return {};
+    })
+  );
+  const replay = await playGame(game, players);
+  assertEquals(replay.game, 42);
+  assertEquals(replay.laundry, "plain");
+  assertEquals(seen.length, 3 * 4);
+  for (const s of seen) {
+    assertEquals(s.game, 42);
+    assertEquals(s.teams, game.teams);
+  }
+});
+
+Deno.test("a replay from before game numbers and laundry kinds plays back as plain", async () => {
+  const game = setup(13, 20);
+  const players = game.teams.map((_, clan) => localPlayer((state) => seatClan(state, 2 + clan)));
+  const frames: Frame[] = [];
+  const replay = await playGame(game, players, (frame) => frames.push(frame));
+  const { game: _game, laundry: _laundry, ...old } = replay;
+  assertEquals(replayFrames(JSON.parse(JSON.stringify(old))), frames);
+});
+
+Deno.test("a pattern replay plays back only with the laundry maker it was played with", async () => {
+  // A stand-in for the server's own laundry: plain laundry drawn from another seed.
+  const calls: number[] = [];
+  const other: LaundryMaker = (map, config, seed, number) => {
+    calls.push(number);
+    return plainLaundry(map, config, seed + 1000, number);
+  };
+  const game = { ...setup(17, 20), game: 7, laundry: { kind: "pattern" as const, make: other } };
+  const players = game.teams.map((_, clan) => localPlayer((state) => seatClan(state, 1 + clan)));
+  const frames: Frame[] = [];
+  const replay = await playGame(game, players, (frame) => frames.push(frame));
+  assertEquals(replay.laundry, "pattern");
+  assertEquals(calls, [7]);
+
+  const error = assertThrows(() => replayFrames(replay));
+  assert(String(error).includes("only the server can play back"), String(error));
+
+  assertEquals(replayFrames(replay, { patternLaundry: other }), frames);
+  assertEquals(calls, [7, 7]);
+  // And the maker mattered: plain laundry from the seed gives other piles.
+  assertNotEquals(
+    replayFrames({ ...replay, laundry: "plain" })[0].underpants,
+    frames[0].underpants,
+  );
 });
