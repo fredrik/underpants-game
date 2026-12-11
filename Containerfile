@@ -42,5 +42,6 @@ ENTRYPOINT ["/tini", "--", "deno", "run", \
   "serve.ts"]
 
 # No demo teams: their tokens are in the source, and this may face the internet.
-# Teams come from --teams, --team or the admin API (UNDERPANTS_ADMIN_TOKEN).
+# Teams register themselves (POST /api/teams), or come from --teams, --team or
+# the admin API (UNDERPANTS_ADMIN_TOKEN). Facing the internet, add --join-code.
 CMD ["--host", "0.0.0.0", "--data", "/data", "--no-demo-teams"]

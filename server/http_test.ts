@@ -49,6 +49,7 @@ async function startTestServer(
   ],
   existingDir?: string,
   config = FAST_CONFIG,
+  selfRegistration?: { maxTeams: number; joinCode?: string },
 ): Promise<TestHarness> {
   const dataDir = existingDir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
   const store = await ServerStore.open(dataDir, teams, STARTER);
@@ -69,6 +70,7 @@ async function startTestServer(
     budget: DEFAULT_BUDGET,
     windowRounds: 5,
     adminToken: "admin-secret",
+    selfRegistration,
     signal: stop.signal,
   });
   const server = Deno.serve(
@@ -384,6 +386,253 @@ Deno.test("a team added through the admin API is remembered across a restart, wi
       assertEquals((await configured.json()).submission.version, 1);
     } finally {
       await again.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+function register(base: string, body: unknown): Promise<Response> {
+  return fetch(`${base}/api/teams`, { method: "POST", body: JSON.stringify(body) });
+}
+
+Deno.test("a team registers itself, gets a token once, and is remembered across a restart", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-self-" });
+  const me = (base: string, token: string) =>
+    fetch(`${base}/api/me`, { headers: { authorization: `Bearer ${token}` } });
+  try {
+    let token: string;
+    const srv = await startTestServer([], dataDir, FAST_CONFIG, { maxTeams: 10 });
+    try {
+      const api = await (await fetch(`${srv.base}/api`)).json();
+      assertEquals(api.status.registration, {
+        open: true,
+        joinCodeRequired: false,
+        maxTeams: 10,
+      });
+      assertStringIncludes(api.endpoints.registerTeam, "POST /api/teams");
+
+      const res = await register(srv.base, { name: "newcomers" });
+      assertEquals(res.status, 201);
+      assertEquals(res.headers.get("cache-control"), "no-store");
+      const joined = await res.json();
+      assertEquals(joined.team, "newcomers");
+      assertEquals(joined.activeVersion, 0);
+      assertEquals(joined.activeFromRound, 1);
+      token = joined.token;
+      assert(/^[0-9a-f]{32}$/.test(token));
+
+      // The token works at once: the team is on the starter clan and can upload.
+      const profile = await me(srv.base, token);
+      assertEquals(profile.status, 200);
+      assertEquals((await profile.json()).team, "newcomers");
+      const up = await fetch(`${srv.base}/api/clan`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}` },
+        body: VALID_CLAN,
+      });
+      assertEquals(up.status, 200);
+      await up.body?.cancel();
+
+      const ladder = await (await fetch(`${srv.base}/api/ladder`)).json();
+      assertEquals(ladder.standings.map((s: { team: string }) => s.team), ["newcomers"]);
+
+      // The name is taken now, and asking again gives nobody a second token.
+      const again = await register(srv.base, { name: "newcomers" });
+      assertEquals(again.status, 409);
+      const taken = await again.json();
+      assertStringIncludes(taken.error, "taken");
+      assertEquals("token" in taken, false);
+      assertEquals((await me(srv.base, token)).status, 200);
+
+      // Names that cannot be team names, and the house clans' names.
+      for (const name of ["Has Spaces", "", "-dash", "x".repeat(33), 7, undefined]) {
+        const bad = await register(srv.base, { name });
+        assertEquals(bad.status, 400);
+        await bad.body?.cancel();
+      }
+      const house = await register(srv.base, { name: "house-starter" });
+      assertEquals(house.status, 400);
+      assertStringIncludes((await house.json()).error, "reserved");
+
+      const notJson = await fetch(`${srv.base}/api/teams`, { method: "POST", body: "newcomers" });
+      assertEquals(notJson.status, 400);
+      await notJson.body?.cancel();
+      const huge = await register(srv.base, { name: "big", padding: "x".repeat(8 * 1024) });
+      assertEquals(huge.status, 413);
+      await huge.body?.cancel();
+      const get = await fetch(`${srv.base}/api/teams`);
+      assertEquals(get.status, 405);
+      await get.body?.cancel();
+    } finally {
+      await srv.close();
+    }
+
+    // Kept as a hash, never as the token.
+    const kept = await Deno.readTextFile(`${dataDir}/registered-teams.json`);
+    assert(!kept.includes(token));
+    assertEquals(Object.keys(JSON.parse(kept).teams), ["newcomers"]);
+
+    const restarted = await startTestServer([], dataDir, FAST_CONFIG, { maxTeams: 10 });
+    try {
+      const profile = await me(restarted.base, token);
+      assertEquals(profile.status, 200);
+      assertEquals((await profile.json()).submission.version, 1);
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("self-registration is off unless asked for, closes for the final, and stops at the team limit", async () => {
+  // The default test server does not offer it.
+  const closed = await startTestServer();
+  try {
+    const res = await register(closed.base, { name: "newcomers" });
+    assertEquals(res.status, 403);
+    assertStringIncludes((await res.json()).hint, "organizer");
+    const api = await (await fetch(`${closed.base}/api`)).json();
+    assertEquals(api.status.registration, { open: false, joinCodeRequired: false, maxTeams: null });
+    assertEquals(closed.store.hasTeam("newcomers"), false);
+  } finally {
+    await closed.close();
+  }
+
+  // One team given at startup and room for two: one more gets in.
+  const srv = await startTestServer(
+    [{ name: "lords", token: "tok-lords" }],
+    undefined,
+    FAST_CONFIG,
+    { maxTeams: 2 },
+  );
+  try {
+    const admin = { authorization: "Bearer admin-secret" };
+    const freeze = (frozen: boolean) =>
+      fetch(`${srv.base}/api/admin/freeze`, {
+        method: "POST",
+        headers: admin,
+        body: JSON.stringify({ frozen }),
+      }).then((res) => res.body?.cancel());
+
+    await freeze(true);
+    const sealed = await register(srv.base, { name: "second" });
+    assertEquals(sealed.status, 423);
+    await sealed.body?.cancel();
+    assertEquals((await (await fetch(`${srv.base}/api`)).json()).status.registration.open, false);
+    await freeze(false);
+
+    const second = await register(srv.base, { name: "second" });
+    assertEquals(second.status, 201);
+    await second.body?.cancel();
+
+    const third = await register(srv.base, { name: "third" });
+    assertEquals(third.status, 403);
+    assertStringIncludes((await third.json()).error, "full");
+    assertEquals((await (await fetch(`${srv.base}/api`)).json()).status.registration.open, false);
+    assertEquals(srv.store.teamNames(), ["lords", "second"]);
+
+    // The organizer is not held to the limit.
+    const byAdmin = await fetch(`${srv.base}/api/admin/teams`, {
+      method: "POST",
+      headers: admin,
+      body: JSON.stringify({ name: "third", token: "tok-third" }),
+    });
+    assertEquals(byAdmin.status, 201);
+    await byAdmin.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("with a join code, only a request that carries it registers a team", async () => {
+  const srv = await startTestServer([], undefined, FAST_CONFIG, {
+    maxTeams: 10,
+    joinCode: "laundry-day",
+  });
+  try {
+    const api = await (await fetch(`${srv.base}/api`)).json();
+    assertEquals(api.status.registration.joinCodeRequired, true);
+    assertStringIncludes(api.endpoints.registerTeam, '"code"');
+    assert(!JSON.stringify(api).includes("laundry-day"));
+
+    for (const body of [{ name: "newcomers" }, { name: "newcomers", code: "wash-day" }]) {
+      const res = await register(srv.base, body);
+      assertEquals(res.status, 403);
+      assertStringIncludes((await res.json()).error, "join code");
+    }
+    assertEquals(srv.store.teamNames(), []);
+
+    const res = await register(srv.base, { name: "newcomers", code: "laundry-day" });
+    assertEquals(res.status, 201);
+    await res.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a name asked for many times at once goes to one team, and every team is remembered", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-race-" });
+  try {
+    const srv = await startTestServer([], dataDir, FAST_CONFIG, { maxTeams: 6 });
+    try {
+      const same = await Promise.all(
+        Array.from({ length: 8 }, () => register(srv.base, { name: "wanted" })),
+      );
+      const statuses = same.map((res) => res.status).sort();
+      assertEquals(statuses, [201, 409, 409, 409, 409, 409, 409, 409]);
+      const winner = await same.find((res) => res.status === 201)!.json();
+      for (const res of same) if (!res.bodyUsed) await res.body?.cancel();
+      const profile = await fetch(`${srv.base}/api/me`, {
+        headers: { authorization: `Bearer ${winner.token}` },
+      });
+      assertEquals(profile.status, 200);
+      await profile.body?.cancel();
+
+      // Eight different names at once, with room for five more: five get in.
+      const others = await Promise.all(
+        Array.from({ length: 8 }, (_, i) => register(srv.base, { name: `team-${i}` })),
+      );
+      for (const res of others) await res.body?.cancel();
+      assertEquals(others.filter((res) => res.status === 201).length, 5);
+      assertEquals(others.filter((res) => res.status === 403).length, 3);
+      assertEquals(srv.store.teamNames().length, 6);
+    } finally {
+      await srv.close();
+    }
+    const kept = JSON.parse(await Deno.readTextFile(`${dataDir}/registered-teams.json`));
+    assertEquals(Object.keys(kept.teams).length, 6);
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a name whose uploads are still in the data directory cannot be registered by a newcomer", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-stale-" });
+  try {
+    // "lords" uploads a clan, then the server restarts without them.
+    const first = await startTestServer([{ name: "lords", token: "tok-lords" }], dataDir);
+    try {
+      const up = await fetch(`${first.base}/api/clan`, {
+        method: "PUT",
+        headers: { authorization: "Bearer tok-lords" },
+        body: VALID_CLAN,
+      });
+      assertEquals(up.status, 200);
+      await up.body?.cancel();
+    } finally {
+      await first.close();
+    }
+
+    const srv = await startTestServer([], dataDir, FAST_CONFIG, { maxTeams: 10 });
+    try {
+      const res = await register(srv.base, { name: "lords" });
+      assertEquals(res.status, 409);
+      await res.body?.cancel();
+      assertEquals(srv.store.hasTeam("lords"), false);
+    } finally {
+      await srv.close();
     }
   } finally {
     await Deno.remove(dataDir, { recursive: true }).catch(() => {});

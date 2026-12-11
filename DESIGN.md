@@ -103,7 +103,7 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 
 - Up to 20 people in 5 to 10 teams of 2 to 4. That is 5 to 10 games per round.
 - The hack is 60 to 90 minutes, so a team gets perhaps 10 to 15 improvements in. Nothing can be spent on setup.
-- Every team starts with the same starter clan already entered, so the ladder is live from the first round.
+- A team registers itself in one request and is on the starter clan from that moment, so the ladder is live from the first round.
 - Rounds are practice and feed the live ladder. The final decides the ranking.
 
 | When (75 minutes) | What |
@@ -126,6 +126,7 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 - **Isolation:** each clan runs in its own process with no file or network access, a V8 memory cap (e.g. 128 MB) and no web workers, and gets a fresh process for each game. Between its turns the process is paused, so a clan cannot think off the clock.
 - **Local play:** whether the teams get the engine to play games on their own machines is undecided. A seed fixes the map and the laundry. The replay file records the seed, the map, the team names and every clan's orders, so any game that has been played plays back exactly. Running a seed again gives the same game only if every clan is deterministic and none times out.
 - **Starter kit:** only what a team needs to write its first clan: a starter clan and an instruction file that tells the team's agent the rules and how to submit and read results. The engine is not part of it. The starter clan gathers underpants and does nothing else well, so every team finds early wins.
+- **Registering:** a team picks a name and sends it to the server, which answers with the team's token. No organizer is needed, and nothing is handed out beforehand. The token is shown once. The team plays the starter clan from the next round, until it uploads its own.
 - **Submitting:** a clan is a single file. One command uploads it with the team's token, and the server uses each team's latest upload when the round starts. No git access to set up.
 - **Feedback:** each round publishes JSON per clan: points, stash over time, economy breakdown (underpants picked up, delivered, dropped on knockout), movement efficiency (failed moves split by self-collision vs. enemy block, and idle gnome-turns), knockouts given and taken, recruits, ignored orders (unknown gnome ids and invalid actions), turn timing (`p50`, `p95` and `max` ms, as the server's clock measures it), and timeouts and crashes. Every game also has a replay file.
 - **Visibility:** replays are public to all teams. Source is not.
@@ -152,7 +153,8 @@ Clans talk to the engine as JSON over stdin and stdout, so the engine does not d
 - An Azure VM with 16 virtual CPUs, started for the dry run and for the day. The laptop is for development and is the fallback.
 - The server is also packaged as a container image (`Containerfile`), so the VM and the laptop can run the same thing. The image is built where it runs. There is no registry and no CI.
 - A game needs four cores while its clans think. How many games the VM can run side by side without the time budget becoming unfair is measured at the dry run. Even two at a time finishes a full round of 10 games in under 20 seconds.
-- The server serves the ladder, the replays, the browser replay viewer (`/games/:id/`), and the upload endpoint (`PUT /api/clan`) over one public address.
+- The server serves the ladder, the replays, the browser replay viewer (`/games/:id/`), registration (`POST /api/teams`) and the upload endpoint (`PUT /api/clan`) over one public address.
+- Registration needs no token, so it is bounded: the server holds at most 10 teams unless told otherwise, it can ask for a join code that the organizer shows in the room, and it closes when the clans are frozen. The organizer can still add a team or replace a lost token through the admin API.
 - Uploads run a synchronous sandboxed turn-1 preflight via `ClanRunner`: broken uploads fail fast (`422`) with diagnostics and never overwrite the team's previous working clan.
 - State (versioned submissions, rounds, replays, and precomputed feedback) is persisted atomically as plain files under a data directory so restarts mid-event lose nothing.
 - Full server architecture, design decisions, and HTTP API reference live in [docs/server.md](docs/server.md).

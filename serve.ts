@@ -5,6 +5,7 @@
 // Run with no flags for an instant local sandbox with 4 demo teams, or pass
 // --teams <file.json> / --team name:token for a real event. The Containerfile
 // starts it with --no-demo-teams, since the demo tokens are in this file.
+// Teams can also register themselves while it runs, through POST /api/teams.
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
@@ -27,6 +28,8 @@ const DEMO_TEAMS: TeamConfig[] = [
 ];
 
 const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
+// The day is planned for 5 to 10 teams, and every team adds a game to each round.
+const DEFAULT_MAX_TEAMS = 10;
 
 const USAGE = `usage: deno task serve [options]
 
@@ -41,7 +44,10 @@ const USAGE = `usage: deno task serve [options]
   --carry-cap N        how many underpants one gnome can carry (default: ${DEFAULT_CONFIG.carryCap})
   --seed N             base seed for maps and matchmaking (default: random)
   --admin-token TOK    enable POST /api/admin/{round,freeze,teams}
-  --no-demo-teams      start with no teams when none are given, and add them through the admin API
+  --max-teams N        teams the server holds before it turns self-registration away (default: ${DEFAULT_MAX_TEAMS})
+  --join-code CODE     a code a team must send to register itself (default: none)
+  --no-self-registration  teams cannot register themselves through POST /api/teams
+  --no-demo-teams      start with no teams when none are given, and let them register
   --run-first          play round 1 immediately on startup
   -h, --help           show this help
 
@@ -94,6 +100,9 @@ let windowRounds = 5;
 let carryCap = DEFAULT_CONFIG.carryCap;
 let seedBase = Math.floor(Math.random() * 1_000_000) + 1;
 let adminToken: string | undefined;
+let selfRegistration = true;
+let maxTeams = DEFAULT_MAX_TEAMS;
+let joinCode: string | undefined;
 let demoTeams = true;
 let runFirst = false;
 const teamFiles: string[] = [];
@@ -139,6 +148,13 @@ while (args.length) {
     seedBase = Math.floor(num("--seed"));
   } else if (arg === "--admin-token") {
     adminToken = next();
+  } else if (arg === "--max-teams") {
+    maxTeams = Math.floor(num("--max-teams"));
+    if (maxTeams < 1) fail("--max-teams must be at least 1");
+  } else if (arg === "--join-code") {
+    joinCode = next();
+  } else if (arg === "--no-self-registration") {
+    selfRegistration = false;
   } else if (arg === "--no-demo-teams") {
     demoTeams = false;
   } else if (arg === "--run-first") {
@@ -197,6 +213,7 @@ const handler = createServerHandler({
   budget,
   windowRounds,
   adminToken,
+  selfRegistration: selfRegistration ? { maxTeams, joinCode } : undefined,
   signal: stop.signal,
 });
 
@@ -221,6 +238,8 @@ const server = Deno.serve(
         for (const t of teams) console.log(`    - ${t.name}  (token: ${t.token})`);
       } else if (store.teamNames().length > 0) {
         console.log(`  teams:    ${store.teamNames().join(", ")}`);
+      } else if (selfRegistration) {
+        console.log("  teams:    none yet (they register with POST /api/teams)");
       } else {
         console.log(
           adminToken
@@ -228,6 +247,13 @@ const server = Deno.serve(
             : "  teams:    none, and no admin token to add any with",
         );
       }
+      console.log(
+        selfRegistration
+          ? `  register: open, POST /api/teams (up to ${maxTeams} teams, ${
+            joinCode ? "join code needed" : "no join code"
+          })`
+          : "  register: closed (teams come from startup and the admin API)",
+      );
       if (adminToken) console.log("  admin:    enabled (POST /api/admin/round|freeze|teams)");
       console.log("Press Ctrl-C to stop.");
     },

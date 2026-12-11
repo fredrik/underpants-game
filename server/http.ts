@@ -13,6 +13,10 @@ import type { LadderSnapshot, TeamRoundDetail } from "./types.ts";
 
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
+const MAX_REGISTRATION_BYTES = 4 * 1024;
+// The house clans that fill empty seats are named house-*, and a round tells
+// them from the teams by name.
+const RESERVED_TEAM_PREFIX = "house-";
 
 const GNOME_WISDOM = [
   "Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.",
@@ -33,6 +37,12 @@ export type HttpServerOptions = {
   budget: TimeBudget;
   windowRounds: number;
   adminToken?: string;
+  /**
+   * Lets a team register itself through `POST /api/teams`, up to `maxTeams`
+   * teams on the server. With a `joinCode`, the request has to carry it.
+   * Left out, teams come from startup and the admin API only.
+   */
+  selfRegistration?: { maxTeams: number; joinCode?: string };
   maxUploadBytes?: number;
   signal?: AbortSignal;
 };
@@ -51,9 +61,16 @@ function extractBearer(req: Request): string | null {
   return match ? match[1].trim() : null;
 }
 
+/** A team token made by the server: 128 random bits as hex. */
+function newTeamToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function readBoundedText(
   req: Request,
   maxBytes: number,
+  what = "clan file",
 ): Promise<{ ok: true; text: string } | { ok: false; status: number; error: string }> {
   const lengthHeader = req.headers.get("content-length");
   if (lengthHeader !== null) {
@@ -62,7 +79,7 @@ async function readBoundedText(
       return {
         ok: false,
         status: 413,
-        error: `clan file is too large (limit is ${maxBytes} bytes)`,
+        error: `${what} is too large (limit is ${maxBytes} bytes)`,
       };
     }
   }
@@ -80,7 +97,7 @@ async function readBoundedText(
         return {
           ok: false,
           status: 413,
-          error: `clan file is too large (limit is ${maxBytes} bytes)`,
+          error: `${what} is too large (limit is ${maxBytes} bytes)`,
         };
       }
       chunks.push(value);
@@ -125,6 +142,7 @@ export function createServerHandler(
     budget,
     windowRounds,
     adminToken,
+    selfRegistration,
     maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
     signal,
   } = options;
@@ -132,6 +150,9 @@ export function createServerHandler(
   const startedAt = Date.now();
   const inFlightPreflight = new Set<string>();
   const adminHashPromise = adminToken ? sha256Hex(adminToken) : null;
+  const joinCodeHashPromise = selfRegistration?.joinCode
+    ? sha256Hex(selfRegistration.joinCode)
+    : null;
   let wisdomCounter = 0;
 
   function gnomeHeaders(extra: Record<string, string> = {}): Headers {
@@ -204,6 +225,16 @@ export function createServerHandler(
     return null;
   }
 
+  /** What a team needs to know before it tries to register itself. */
+  function registrationStatus() {
+    return {
+      open: selfRegistration !== undefined && !coordinator.frozen &&
+        store.teamNames().length < selfRegistration.maxTeams,
+      joinCodeRequired: joinCodeHashPromise !== null,
+      maxTeams: selfRegistration?.maxTeams ?? null,
+    };
+  }
+
   function buildLadder(): LadderSnapshot {
     const rounds = store.allRounds();
     const { roundsIncluded, standings } = computeLadder(rounds, store.ladderTeams(), windowRounds);
@@ -232,6 +263,7 @@ export function createServerHandler(
         nextRoundAt: coordinator.nextRoundAt,
         frozen: coordinator.frozen,
         teams: store.teamNames().length,
+        registration: registrationStatus(),
       },
       rules: publicRules(config),
       budget,
@@ -247,6 +279,9 @@ export function createServerHandler(
         gameReplay: "GET /api/games/:id/replay",
         gameFeedback: "GET /api/games/:id/feedback",
         gameViewer: "GET /games/:id/",
+        registerTeam: joinCodeHashPromise
+          ? 'POST /api/teams  (JSON body {"name": "your-team", "code": "<join code>"}, answers with your token)'
+          : 'POST /api/teams  (JSON body {"name": "your-team"}, answers with your token)',
         myProfile: "GET /api/me  (Authorization: Bearer <token>)",
         myClanMeta: "GET /api/clan  (Authorization: Bearer <token>)",
         myClanSource: "GET /api/clan?source=1  (Authorization: Bearer <token>)",
@@ -254,6 +289,93 @@ export function createServerHandler(
         dryRunCheck: "POST /api/clan/check  (Authorization: Bearer <token>, raw TypeScript body)",
       },
     };
+  }
+
+  async function handleSelfRegistration(req: Request): Promise<Response> {
+    if (!selfRegistration) {
+      return apiError(
+        403,
+        "teams cannot register themselves on this server",
+        "Ask the organizer for a team name and token.",
+      );
+    }
+    if (coordinator.frozen) {
+      return apiError(
+        423,
+        "registration is closed for the final",
+        "The burrows are sealed! No new teams until the organizer unfreezes submissions.",
+      );
+    }
+
+    const example = joinCodeHashPromise
+      ? '{"name": "your-team", "code": "<join code>"}'
+      : '{"name": "your-team"}';
+    const read = await readBoundedText(req, MAX_REGISTRATION_BYTES, "registration");
+    if (!read.ok) return apiError(read.status, read.error, `Send \`${example}\`.`);
+    let body: unknown;
+    try {
+      body = JSON.parse(read.text);
+    } catch {
+      return apiError(400, "invalid JSON body", `Send \`${example}\`.`);
+    }
+    const { name, code } = (body ?? {}) as { name?: unknown; code?: unknown };
+
+    if (joinCodeHashPromise) {
+      const given = await sha256Hex(typeof code === "string" ? code : "");
+      if (!constantTimeEqual(given, await joinCodeHashPromise)) {
+        return apiError(
+          403,
+          "wrong or missing join code",
+          `Send \`${example}\`. The organizer has the join code.`,
+        );
+      }
+    }
+    if (typeof name !== "string" || !isValidTeamName(name)) {
+      return apiError(
+        400,
+        "invalid team name",
+        `Send \`${example}\`. A name is 1-32 lowercase letters, digits, - or _, and starts with a letter or digit.`,
+      );
+    }
+    if (name.startsWith(RESERVED_TEAM_PREFIX)) {
+      return apiError(
+        400,
+        `team names starting with "${RESERVED_TEAM_PREFIX}" are reserved`,
+        "Pick another name.",
+      );
+    }
+
+    const token = newTeamToken();
+    const outcome = await store.claimTeam({ name, token }, selfRegistration.maxTeams);
+    if (outcome === "taken") {
+      return apiError(
+        409,
+        `team name "${name}" is taken`,
+        "Pick another name. If it is your team and the token is lost, ask the organizer for a new one.",
+      );
+    }
+    if (outcome === "full") {
+      return apiError(
+        403,
+        `the server is full: all ${selfRegistration.maxTeams} team places are taken`,
+        "Ask the organizer to make room.",
+      );
+    }
+
+    const activeFromRound = store.currentRound + (coordinator.roundInProgress ? 2 : 1);
+    return json(
+      {
+        team: name,
+        token,
+        activeVersion: store.teamSubmissions(name)!.active.version,
+        activeFromRound,
+        message:
+          `Welcome, ${name}! Keep the token safe: it is shown this once and cannot be read back. ` +
+          `Your clan starts as the starter clan and plays from round ${activeFromRound}. ` +
+          "Send the token as `Authorization: Bearer <token>` to upload your own.",
+      },
+      201,
+    );
   }
 
   async function handlePreflightAndUpload(
@@ -547,6 +669,18 @@ export function createServerHandler(
       const asset = await serveViewerAsset(subpath);
       if (asset) return asset;
       return apiError(404, "viewer asset not found");
+    }
+
+    // Self-registration: the one write that needs no token.
+    if (pathname === "/api/teams") {
+      if (method !== "POST") {
+        return apiError(
+          405,
+          "method not allowed",
+          "Use `POST /api/teams` to register a team. `GET /api/ladder` lists the teams.",
+        );
+      }
+      return await handleSelfRegistration(req);
     }
 
     // Authenticated team endpoints
