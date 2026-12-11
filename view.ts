@@ -47,7 +47,12 @@ const number = (flag: string, fallback: number) => {
 };
 
 const replay = await readReplay(path).catch((error) => fail(String(error.message ?? error)));
-const frames = replayFrames(replay);
+let frames;
+try {
+  frames = replayFrames(replay);
+} catch (error) {
+  fail(String((error as Error).message ?? error));
+}
 const { map, teams, config } = replay;
 
 if (flags.has("--feedback")) {
