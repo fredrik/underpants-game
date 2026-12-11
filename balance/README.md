@@ -136,3 +136,15 @@ Use the fair runs for anything per rule: seats turn every game and the rule chan
 | 6 | 2.36 | 40.5 | 1.19 | 35.4 |
 
 A convoy breaks even at about 4. At 8 the hauler won most games (2.66 points against unwrapped starters), more than exact knowledge of the laundry is worth (+0.66). The value is set to 5: hauling pays about +0.6 points a game, the same order as cracking the laundry, so neither decides the game alone.
+
+## After the laundry retune and value 5 (2026-12-11)
+
+400 games per line, fair clans, hidden pattern.
+
+Four `fair:starter`, seats still: 1.51, 1.54, 1.49, 1.46 points by seat (±0.04). The seats stay fair.
+
+| Clans | Points | Stash | Giant underpants delivered | Knockouts given |
+|---|---|---|---|---|
+| raider / hauler / starter / starter | 1.26 / 1.58 / 1.64 / 1.52 | 38.1 / 39.2 / 39.9 / 39.3 | 1.88 / 1.58 / 0.05 / 0.03 | 16.6 / 12.7 / 7.4 / 6.5 |
+
+Alone, the hauler gains about +0.6 a game. With a raider in the game, the two spend their gnomes fighting each other over giant underpants and the starters come out level with them: hauling pays when nobody contests it, and contesting it costs both sides.
