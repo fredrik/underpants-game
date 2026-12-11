@@ -35,14 +35,14 @@ Everything in `server/` flows from serving both cleanly from **one single Deno p
              ▼
   ┌─────────────────────────────────────────────────────────────┐
   │                server/store.ts (dataDir/)                   │
-  │  submissions/<team>/v*.ts  ·  rounds/<n>/  ·  games/*.json  │
+  │ submissions/<team>/v*.ts · rounds/<n>/ · games/ · archive/  │
   └──────────────────────────────┬──────────────────────────────┘
                                  │ snapshot active clans every 60s
                                  ▼
   ┌─────────────────────────────────────────────────────────────┐
   │                   server/rounds.ts                          │
   │  matchmaking.ts (Latin rectangle) -> parallel ClanRunners   │
-  │  playGame() -> feedback() -> save replay & pick featured    │
+  │  playGame() -> replay, thin feedback, archive NDJSON        │
   └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -78,12 +78,12 @@ Everything in `server/` flows from serving both cleanly from **one single Deno p
 
 ### 3. Filesystem-as-database with atomic writes (zero dependencies)
 
-**Decision:** All state lives in plain files under `--data <dir>` (`submissions/`, `rounds/`, `games/`), written atomically via temp file + `Deno.rename`, and reloaded into memory on startup (`server/store.ts`).
+**Decision:** All state lives in plain files under `--data <dir>` (`submissions/`, `rounds/`, `games/`, `archive/`, plus `counters.json` and `backlog.json`), written atomically via temp file + `Deno.rename`, and reloaded into memory on startup (`server/store.ts`).
 
 **Why this beats SQLite, Postgres, or pure in-memory storage:**
 - **Over pure in-memory:** A single crash or restart mid-hack would wipe every team's uploads, the ladder, and all replays. Reloading from `dataDir` makes restarts painless.
 - **Over SQLite / Postgres:** `ClanRunner` *already* needs each clan as a real `.ts` file on disk (`--allow-read=<path>`). Replays are *already* self-contained version-1 JSON blobs compatible with `deno task view`. Putting them in a database would just copy files in and out of BLOB columns while adding native dependencies and migrations.
-- **Precomputed feedback + immutable caching:** Computing `feedback(replay, frames)` replays all 300 turns. Doing that once when a game finishes and saving `games/<id>.feedback.json` makes every `GET /api/games/:id/feedback` and `GET /api/rounds/:n/teams/:team` an instant read, and lets us serve replays and game feedback with `Cache-Control: public, max-age=31536000, immutable`.
+- **Precomputed feedback + immutable caching:** Playing a replay back takes all 300 turns. Doing that once when a game finishes and saving `games/<id>.feedback.json` and `archive/<id>.ndjson` makes every feedback and archive read instant, and lets us serve replays, game feedback and archive files with `Cache-Control: public, max-age=31536000, immutable` (until they expire, see section 10).
 - **Inspectability:** On event day, `ls server-data/rounds/` and `deno task view server-data/games/r4-g2.replay.json` just work.
 - **Teams added while running are remembered:** A team that registers itself through `POST /api/teams`, or is added through `POST /api/admin/teams`, is written to `registered-teams.json` in the data directory and comes back after a restart, on the clan it last uploaded. The file holds a SHA-256 hash of each token, never the token. Teams given at startup (`--teams`, `--team`) are not written there: they are given again on every start, and a startup team wins over a remembered one of the same name. To remove a remembered team, delete its entry from the file and restart.
 
@@ -105,14 +105,16 @@ Everything in `server/` flows from serving both cleanly from **one single Deno p
 **Decision:**
 - At the start of a round, `RoundCoordinator` snapshots every team's active clan file and version. Uploads arriving *during* a running round never mutate the in-flight round; they cleanly take effect in the next round.
 - Rounds never overlap: if a round somehow runs close to the interval, the scheduler waits for it to finish and leaves a short breather rather than piling two rounds onto the same CPU cores and ruining every clan's 50 ms turn clock.
-- `server/ladder.ts` ranks real teams over the last `window` rounds (default 5) by total points, breaking ties cleanly (average stash → knockouts given → name), with shared ranks on equal points and a round-over-round `trend` delta (`+2`, `-1`, `0`).
+- `server/ladder.ts` ranks real teams over the last `window` rounds (default 5) by total points, breaking display ties by average stash, then name, with shared ranks on equal points and a round-over-round `trend` delta (`+2`, `-1`, `0`).
+- Round summaries keep only what the ladder needs per team (points, games played, average stash) and are never deleted, so the ladder outlives the archive's retention.
 
 ---
 
 ### 6. Strict source privacy & server-detail boundaries
 
 **Decision:**
-- Replays, feedback, rounds, and the ladder are **public** so teams can learn from everyone's strategies (as specified in `DESIGN.md`).
+- Replays, feedback, rounds, the archive, and the ladder are **public** so teams can learn from everyone's strategies (as specified in `DESIGN.md`).
+- A team's **error messages** are the exception: `GET /api/rounds/:round/teams/:team` shows them only with that team's own bearer token, and every public feedback leaves them out. File paths are replaced by `clan.ts` before they are stored.
 - Clan source code is **strictly private**: `GET /api/clan?source=1` only ever returns the authenticated bearer token's *own* active source. No public endpoint exposes source code, tokens, or local disk paths.
 - Token comparison hashes bearer tokens with SHA-256 and compares digests in constant time.
 - **`GET /api` intentionally omits `config.laundry`:** Per `DESIGN.md` ("Contestant rules vs. server details"), exact laundry spawn weights and cadence stay server-side so agents design strong strategies instead of overfitting to internal tuning numbers.
@@ -125,7 +127,7 @@ Everything in `server/` flows from serving both cleanly from **one single Deno p
 **Decision:** The existing pixel-art viewer (`viewer/browser/`) already uses relative paths (`EventSource("events")`, `viewer.js`, `sprites/*.png`). Rather than building a second viewer, we exported two tiny helpers (`serveViewerAsset`, `sseResponse`) from `viewer/stream.ts` and mounted the exact same viewer at `/games/:id/`.
 
 - `GET /games/:id` redirects (`302`) to `/games/:id/` (preserving `?turn=N&view=M` query parameters!) so relative URLs always resolve cleanly.
-- `GET /` serves the Big-Screen Lobby (`server/web/index.html`): dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus clickable cards for every game in every round.
+- `GET /` serves the Big-Screen Lobby (`server/web/index.html`): dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and links to watch it and to its events and replay while the round is still kept.
 
 ---
 
@@ -158,6 +160,81 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 
 ---
 
+### 10. Game numbers and the backlog
+
+**Decision:** Every game gets a **game number** from one counter for the whole event, persisted in `counters.json`. The clans see it in `state.game`, the replay records it as `game`, and the archive header has it as `g`.
+
+- Numbers are handed out in the order games are scheduled. A round reserves one block, so its games have consecutive numbers in schedule order (`r5-g1` is n, `r5-g2` is n + 1, ...), even though they finish in any order.
+- On first start, before any round, the server plays the **backlog**: `--backlog` games (default 8) between house clans with clearly different styles (`house-fighter`, `house-starter`, `house-insular`, `house-idle`), turned one seat per game. They take the first numbers, are round 0 with ids `r0-g1 ...`, use the same laundry and map makers as every other game, and are archived like any game. They never touch the ladder. `backlog.json` records that the backlog is done; a backlog cut short by a restart is thrown away and played again.
+- Every game's state also carries **team names** by clan (`state.teams`), in rounds, in the backlog and in the upload preflight (where the uploading team sits in seat 0).
+
+---
+
+### 11. The raw event archive, with short retention
+
+**Decision:** For every finished game the server writes `archive/<id>.ndjson`: one line of JSON per raw fact, short keys, the whole map with no fog of war, and no figures worked out from the facts. Clans appear by number only; `archive/<id>.roster.json` maps clan numbers to team names. The file is made by playing the replay back, so it holds exactly what the viewer shows.
+
+Lines, in file order:
+
+| `t` | When | Keys |
+|---|---|---|
+| `game` | first line | `g` game number, `r` round, `seed`, `size`, `turns`, `clans`, `burrows` (`{x, y}` by clan), `map` (rows, `#` is a wall). No team names. |
+| `laundry`, `giant` | `n` 0 | what lies on the map before turn 1: `x`, `y`, `u` (underpants), or giant underpants `id`, `x`, `y` |
+| `pos` | `n` 0 | every gnome before turn 1: `c`, `id`, `x`, `y` |
+| `orders` | each turn `n` | one per clan: `c`, `s` (turn status: `ok`, `invalid`, `timeout`, `crash`, `out-of-time`), `ms` (server clock), `o` (the orders as given; null unless `ok`) |
+| any engine event | each turn `n` | `t` is the event's type: `blocked`, `hit`, `knockout`, `pickup`, `drop`, `deliver`, `heal`, `wake`, `recruit`, `laundry`, `giant`, `ignored`, and any type the engine adds later. Fields keep their names, except `clan` → `c`, `damage` → `dmg`, `count`/`dropped` → `k`, `underpants` → `u`, `wakes` → `w`, `reason` → `why`, `giant` → `gi`, `carrier` → `car`. |
+| `pos` | each turn `n` | every gnome on the map after the turn: its position after the move step, plus gnomes that woke or were recruited this turn. A gnome knocked out this turn has no `pos`; its `knockout` line holds where it fell. |
+
+Example (shortened):
+
+```text
+{"t":"game","g":17,"r":3,"seed":918273,"size":48,"turns":300,"clans":4,"burrows":[{"x":7,"y":7},{"x":40,"y":7},{"x":40,"y":40},{"x":7,"y":40}],"map":["################################################","#..............................................#", ...]}
+{"t":"laundry","n":0,"x":20,"y":22,"u":2}
+{"t":"pos","n":0,"c":0,"id":1,"x":8,"y":8}
+{"t":"orders","n":1,"c":0,"s":"ok","ms":3.12,"o":{"actions":{"1":"east","2":"south"},"recruit":false}}
+{"t":"orders","n":1,"c":1,"s":"timeout","ms":50,"o":null}
+{"t":"blocked","n":1,"c":2,"id":3,"by":"own"}
+{"t":"pos","n":1,"c":0,"id":1,"x":9,"y":8}
+...
+{"t":"hit","n":9,"c":1,"id":2,"dmg":1,"by":[{"c":0,"id":1}]}
+...
+{"t":"knockout","n":11,"c":1,"id":2,"x":19,"y":21,"k":1,"w":31,"by":[0]}
+...
+{"t":"deliver","n":14,"c":0,"id":2,"k":1}
+```
+
+**Endpoints:**
+
+- `GET /api/archive?after=<cursor>&limit=<n>` lists archived games, oldest first, `limit` per page (default 50, at most 200). Each game is published when it finishes and gets the next cursor, so the order never changes and nothing slips in behind a cursor. The response has `games` (each with `cursor`, `id`, `game`, `round`, `finishedAt` and the two links), `next` (pass it as `after` next time; it stays put when nothing is new), `more`, and `missed` (games after your cursor that expired before you fetched them). There is no bulk download: a team keeps its own cursor and fetches each new game.
+- `GET /api/archive/games/:id.ndjson` is one game's lines (`application/x-ndjson`).
+- `GET /api/archive/games/:id/roster` is `{ id, game, round, clans: [{ c, team }] }`.
+
+**Retention:** the server keeps only the last `--retain` rounds (default 10). After each round it deletes the archive files, replays and per-game feedback of the round that just fell out, from disk and from memory. The backlog is exempt and stays all event. Round summaries and the ladder stay too. Every endpoint for an expired game (`/api/games/:id/replay`, `/feedback`, the viewer, the archive file and roster, and `/api/rounds/:round/teams/:team`) answers **`410 Gone`** with a hint that the archive only keeps recent rounds; `GET /api/games/:id` still answers, with `expired: true` and no links.
+
+**Why:** the data has to be collected over time, stored and shaped by the teams. A team that does not collect continuously loses games for good.
+
+---
+
+### 12. Thinner feedback
+
+**Decision:** per team and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong.
+
+Stash over time, the economy breakdown, movement efficiency, knockouts, recruits, turn timing and the rich per-team round summaries are gone from every endpoint. All of it can be derived from the archive, and doing that is the teams' work. The ladder stays as it was.
+
+---
+
+### 13. Pluggable laundry and maps
+
+**Decision:** `RoundCoordinator` takes `laundry: { kind: "plain" | "pattern", make: LaundryMaker }` and `map: (game, seed, config) => GameMap`, defaulting to plain random laundry and `generateMap(seed)`. Both are used for the backlog and every round. Each replay records `game` and `laundry`; a `pattern` replay can only be played back with the same maker, which the server passes to its viewer and archive (`coordinator.frames(replay)`). Local tools (`deno task view`) refuse such a replay with a clear error instead of playing it back with the wrong laundry. Replays from before these fields play back as game 0 with plain laundry.
+
+To switch the server to its own laundry, change the line at the top of `serve.ts`:
+
+```ts
+const LAUNDRY = { kind: "pattern", make: patternLaundry } as const;
+```
+
+---
+
 ## HTTP API Reference
 
 ### Public Endpoints
@@ -165,17 +242,20 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 | Method & Path | Description |
 |---|---|
 | `GET /` | Big-screen Web Lobby & Ladder (returns API index JSON if `Accept: application/json`). |
-| `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, and live server status. |
+| `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, archive line format and retention, and live server status (including `nextGame`). |
 | `GET /api/health` | Health check (`ok`, `phase`, `round`, `carryCap`, `roundInProgress`, `frozen`, `uptimeMs`). |
 | `GET /api/ladder` | Rolling ladder standings, active `carryCap`, round-by-round points, rank trends, featured game, next round timestamp. |
 | `GET /api/rounds` | List of completed rounds (newest first), including each round's `carryCap`. |
-| `GET /api/rounds/latest` | Full summary of the latest completed round (`carryCap`, per-team aggregates, games). |
-| `GET /api/rounds/:round` | Full summary of round `:round`. |
-| `GET /api/rounds/:round/teams/:team` | Deep feedback for one team in round `:round` (or `latest`), including full per-game `ClanFeedback` with `stashOverTime`, economy, movement, fights, timing, and turn statuses. |
-| `GET /api/games/:id` | Summary (`carryCap`, teams, stashes, points) and links for one game (immutable). |
-| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `config.carryCap`), directly playable with `deno task view` (immutable). |
-| `GET /api/games/:id/feedback` | Precomputed `ClanFeedback[]` (with `carryCap`) for all 4 clans in that game (immutable). |
-| `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`). |
+| `GET /api/rounds/latest` | Summary of the latest completed round (`carryCap`, games with game numbers, stashes and points, per-team points for the ladder, `retained`). |
+| `GET /api/rounds/:round` | Summary of round `:round`. |
+| `GET /api/rounds/:round/teams/:team` | One team's feedback for round `:round` (or `latest`): per game `points`, `rank`, `stash`, `turns`, `ignoredOrders`; with that team's bearer token also its `errors` messages. `410` once the round has expired. |
+| `GET /api/games/:id` | Summary (game number, `carryCap`, teams, stashes, points) and links for one game; `expired: true` once its files are gone. |
+| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `game`, `laundry`, `config.carryCap`) (immutable; `410` once expired). |
+| `GET /api/games/:id/feedback` | Public feedback for all 4 clans in that game: points, rank, stash, turn statuses and ignored order counts (immutable; `410` once expired). |
+| `GET /api/archive?after=<cursor>&limit=<n>` | Archived games, oldest first, page by page (`games`, `next`, `more`, `missed`). |
+| `GET /api/archive/games/:id.ndjson` | One game's raw events, one JSON line per fact (`410` once expired). |
+| `GET /api/archive/games/:id/roster` | Which team played which clan number in that game (`410` once expired). |
+| `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`; `410` once expired). |
 | `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer. |
 | `POST /api/teams` | Register a team: `{"name": "gnomads"}`, plus `"code"` if the server has a join code. Returns `201` with the team's token, shown once. `400` for a name that cannot be used, `403` if registration is off, the join code is wrong or the server is full, `409` if the name is taken, `423` if frozen. |
 
@@ -224,8 +304,13 @@ curl -s -X PUT "$SERVER/api/clan" \
 # Inspect the rolling 5-round ladder
 curl -s "$SERVER/api/ladder" | jq
 
-# Fetch your detailed feedback from the latest round (all 4 games + stashOverTime)
-curl -s "$SERVER/api/rounds/latest/teams/$TEAM" | jq
+# Your feedback from the latest round: points, rank, stash and your own errors
+curl -s "$SERVER/api/rounds/latest/teams/$TEAM" -H "Authorization: Bearer $TOKEN" | jq
+
+# Collect the archive: list new games after your last cursor, fetch each one
+curl -s "$SERVER/api/archive?after=$CURSOR&limit=50" | jq
+curl -s "$SERVER/api/archive/games/r1-g1.ndjson" -o r1-g1.ndjson
+curl -s "$SERVER/api/archive/games/r1-g1/roster" | jq
 
 # Download a replay to inspect locally
 curl -s "$SERVER/api/games/r1-g1/replay" -o r1-g1.json
@@ -280,6 +365,8 @@ deno task serve \
   --interval 60 \
   --parallel 2 \
   --window 5 \
+  --retain 10 \
+  --backlog 8 \
   --carry-cap 2 \
   --admin-token "$ADMIN_TOKEN" \
   --run-first

@@ -11,6 +11,7 @@ import { ClanRunner } from "../runner/clan_runner.ts";
 import type { PreflightResult } from "./types.ts";
 
 const PREFLIGHT_SEED = 4242;
+const PREFLIGHT_RIVALS = ["house-starter", "house-fighter", "house-insular"];
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -51,10 +52,13 @@ export async function runPreflight(
   filePath: string,
   config: Config,
   budget: TimeBudget,
-  options: { startupMs?: number; memoryMb?: number } = {},
+  options: { startupMs?: number; memoryMb?: number; team?: string } = {},
 ): Promise<PreflightResult> {
   const map = generateMap(PREFLIGHT_SEED, config);
-  const game = new Game(map, config, PREFLIGHT_SEED);
+  // The clan sits in seat 0 and sees team names as it will in a real game.
+  const teams = [options.team ?? "you", ...PREFLIGHT_RIVALS].slice(0, config.clans);
+  while (teams.length < config.clans) teams.push(`house-${teams.length}`);
+  const game = new Game(map, config, PREFLIGHT_SEED, undefined, { game: 0, teams });
   const state = game.state(0);
 
   const runner = await ClanRunner.start(filePath, {

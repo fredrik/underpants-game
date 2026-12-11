@@ -12,6 +12,7 @@
 
 import type { Replay } from "../engine/types.ts";
 import type {
+  ArchiveEntry,
   GameFeedbackDocument,
   GameSummary,
   PreflightResult,
@@ -71,6 +72,20 @@ function publicMeta(sub: StoredSubmission): TeamSubmissionMeta {
   };
 }
 
+/** Rounds of archive files, replays and per-game feedback kept by default. */
+export const DEFAULT_RETAIN_ROUNDS = 10;
+
+export type StoreOptions = {
+  /**
+   * How many of the latest rounds keep their archive files, replays and
+   * per-game feedback. Older ones are deleted after each round. The backlog
+   * (round 0) is always kept, and so are the round summaries the ladder needs.
+   */
+  retainRounds?: number;
+};
+
+type ArchiveIndex = { nextSeq: number; entries: ArchiveEntry[] };
+
 export type ActiveClanSnapshot = {
   team: string;
   version: number;
@@ -88,11 +103,24 @@ export class ServerStore {
   #ledgers = new Map<string, TeamLedger>();
   #rounds: RoundSummary[] = [];
   #games = new Map<string, GameSummary>();
+  #backlog: GameSummary[] | null = null;
+  #nextGame = 1;
+  #archive: ArchiveEntry[] = [];
+  #nextSeq = 1;
+  /** Writes of the small shared index files, one after another so none is lost. */
+  #writes: Promise<void> = Promise.resolve();
+  readonly retainRounds: number;
 
-  private constructor(dataDir: string, starterSource: string, starterSha: string) {
+  private constructor(
+    dataDir: string,
+    starterSource: string,
+    starterSha: string,
+    retainRounds: number,
+  ) {
     this.dataDir = dataDir;
     this.#starterSource = starterSource;
     this.#starterSha = starterSha;
+    this.retainRounds = retainRounds;
   }
 
   /**
@@ -104,18 +132,25 @@ export class ServerStore {
     dataDir: string,
     teams: TeamConfig[],
     starterPath: string,
+    options: StoreOptions = {},
   ): Promise<ServerStore> {
     await Deno.mkdir(`${dataDir}/submissions`, { recursive: true });
     await Deno.mkdir(`${dataDir}/rounds`, { recursive: true });
     await Deno.mkdir(`${dataDir}/games`, { recursive: true });
+    await Deno.mkdir(`${dataDir}/archive`, { recursive: true });
 
     const starterSource = await Deno.readTextFile(starterPath);
     const starterSha = await sha256Hex(starterSource);
-    const store = new ServerStore(dataDir, starterSource, starterSha);
+    const retain = Math.max(1, Math.floor(options.retainRounds ?? DEFAULT_RETAIN_ROUNDS));
+    const store = new ServerStore(dataDir, starterSource, starterSha, retain);
 
     await store.#loadRounds();
     await store.#loadRememberedTeams();
     // After the remembered teams, so a configured team's token wins.
+    await store.#loadBacklog();
+    await store.#loadCounters();
+    await store.#loadArchive();
+    await store.#prune(0);
     for (const team of teams) {
       await store.registerTeam(team);
     }
@@ -184,6 +219,16 @@ export class ServerStore {
           ...raw,
           carryCap,
           games: raw.games.map((g) => ({ ...g, carryCap: g.carryCap ?? carryCap })),
+          // Rounds from before the thinner feedback carry more per team; keep what the ladder needs.
+          teams: raw.teams.map((t) => ({
+            team: t.team,
+            version: t.version,
+            isReference: t.isReference,
+            gamesPlayed: t.gamesPlayed,
+            points: t.points,
+            avgPoints: t.avgPoints,
+            avgStash: t.avgStash,
+          })),
         };
         found.push(summary);
       } catch {
@@ -198,6 +243,84 @@ export class ServerStore {
         this.#games.set(game.id, game);
       }
     }
+  }
+
+  async #loadBacklog(): Promise<void> {
+    try {
+      const raw = JSON.parse(await Deno.readTextFile(`${this.dataDir}/backlog.json`)) as {
+        games: GameSummary[];
+      };
+      this.#backlog = raw.games;
+      for (const game of raw.games) this.#games.set(game.id, game);
+    } catch {
+      this.#backlog = null;
+    }
+  }
+
+  async #loadCounters(): Promise<void> {
+    let next = 1;
+    try {
+      const raw = JSON.parse(await Deno.readTextFile(`${this.dataDir}/counters.json`));
+      if (Number.isInteger(raw?.nextGame) && raw.nextGame > 0) next = raw.nextGame;
+    } catch {
+      // A fresh data directory: games count from 1.
+    }
+    // Never hand out a number a known game already has.
+    for (const game of this.#games.values()) {
+      if (game.game !== undefined && game.game >= next) next = game.game + 1;
+    }
+    this.#nextGame = next;
+  }
+
+  async #loadArchive(): Promise<void> {
+    try {
+      const raw = JSON.parse(
+        await Deno.readTextFile(`${this.dataDir}/archive/index.json`),
+      ) as ArchiveIndex;
+      this.#archive = raw.entries;
+      this.#nextSeq = raw.nextSeq;
+    } catch {
+      this.#archive = [];
+      this.#nextSeq = 1;
+    }
+    for (const entry of this.#archive) {
+      if (entry.seq >= this.#nextSeq) this.#nextSeq = entry.seq + 1;
+    }
+  }
+
+  /** Runs writes of shared files one after another, in the order they were asked for. */
+  #serialized(write: () => Promise<void>): Promise<void> {
+    const next = this.#writes.then(write, write);
+    this.#writes = next.catch(() => {});
+    return next;
+  }
+
+  #saveArchiveIndex(): Promise<void> {
+    return this.#serialized(() =>
+      atomicWrite(
+        `${this.dataDir}/archive/index.json`,
+        JSON.stringify({ nextSeq: this.#nextSeq, entries: this.#archive } satisfies ArchiveIndex),
+      )
+    );
+  }
+
+  /**
+   * Reserves `count` consecutive game numbers and returns the first. Numbers
+   * count up over the whole event and are never handed out twice.
+   */
+  async reserveGameNumbers(count: number): Promise<number> {
+    const first = this.#nextGame;
+    this.#nextGame += count;
+    const nextGame = this.#nextGame;
+    await this.#serialized(() =>
+      atomicWrite(`${this.dataDir}/counters.json`, JSON.stringify({ nextGame }))
+    );
+    return first;
+  }
+
+  /** The number the next game will get. */
+  get nextGameNumber(): number {
+    return this.#nextGame;
   }
 
   /**
@@ -412,7 +535,91 @@ export class ServerStore {
     this.#games.set(summary.id, summary);
   }
 
-  /** Persists a finished round summary and appends it to memory. */
+  /**
+   * Publishes a finished game in the event archive: its NDJSON file, its
+   * roster, and an entry at the end of the listing.
+   */
+  async saveArchive(
+    summary: GameSummary,
+    ndjson: string,
+    roster: unknown,
+  ): Promise<ArchiveEntry> {
+    await atomicWrite(`${this.dataDir}/archive/${summary.id}.ndjson`, ndjson);
+    await atomicWrite(`${this.dataDir}/archive/${summary.id}.roster.json`, JSON.stringify(roster));
+    const entry: ArchiveEntry = {
+      seq: this.#nextSeq++,
+      id: summary.id,
+      game: summary.game ?? 0,
+      round: summary.round,
+      finishedAt: new Date().toISOString(),
+    };
+    this.#archive.push(entry);
+    this.#games.set(summary.id, summary);
+    await this.#saveArchiveIndex();
+    return entry;
+  }
+
+  /** Archive entries after the cursor `after` (a `seq`), at most `limit` of them, oldest first. */
+  listArchive(
+    after: number,
+    limit: number,
+  ): { entries: ArchiveEntry[]; more: boolean; missed: number } {
+    const rest = this.#archive.filter((e) => e.seq > after);
+    // Cursors count up by one per game, so any gap right after the cursor is
+    // games that expired before they were fetched.
+    const firstKept = rest[0]?.seq ?? this.#nextSeq;
+    const missed = Math.max(0, firstKept - 1 - after);
+    return { entries: rest.slice(0, limit), more: rest.length > limit, missed };
+  }
+
+  /** How many games the archive holds right now. */
+  get archiveSize(): number {
+    return this.#archive.length;
+  }
+
+  async readArchiveLines(gameId: string): Promise<string | null> {
+    if (!this.#archive.some((e) => e.id === gameId)) return null;
+    try {
+      return await Deno.readTextFile(`${this.dataDir}/archive/${gameId}.ndjson`);
+    } catch {
+      return null;
+    }
+  }
+
+  async readArchiveRoster(gameId: string): Promise<unknown | null> {
+    if (!this.#archive.some((e) => e.id === gameId)) return null;
+    try {
+      return JSON.parse(await Deno.readTextFile(`${this.dataDir}/archive/${gameId}.roster.json`));
+    } catch {
+      return null;
+    }
+  }
+
+  /** True once the backlog has been played in full. */
+  get hasBacklog(): boolean {
+    return this.#backlog !== null;
+  }
+
+  backlogGames(): GameSummary[] {
+    return [...(this.#backlog ?? [])];
+  }
+
+  /** Records the backlog as played in full. Its games were saved one by one with `saveGame`. */
+  async saveBacklog(games: GameSummary[]): Promise<void> {
+    await atomicWrite(`${this.dataDir}/backlog.json`, JSON.stringify({ games }, null, 2));
+    this.#backlog = games;
+    for (const g of games) this.#games.set(g.id, g);
+  }
+
+  /** Deletes whatever a backlog that was cut short left behind, so it can be played again. */
+  async discardUnfinishedBacklog(): Promise<void> {
+    if (this.#backlog !== null) return;
+    const ids = new Set(this.#archive.filter((e) => e.round === 0).map((e) => e.id));
+    for (const [id, game] of this.#games) if (game.round === 0) ids.add(id);
+    await this.#deleteGames(ids);
+  }
+
+  /** Persists a finished round summary, appends it to memory, and drops what has expired. */
   async saveRound(round: RoundSummary): Promise<void> {
     await atomicWrite(
       `${this.dataDir}/rounds/${round.round}/round.json`,
@@ -420,6 +627,59 @@ export class ServerStore {
     );
     this.#rounds.push(round);
     for (const g of round.games) this.#games.set(g.id, g);
+    await this.#prune(round.round - this.retainRounds);
+  }
+
+  /** The oldest round whose games are still kept. The backlog is kept regardless. */
+  get oldestRetainedRound(): number {
+    return Math.max(1, this.currentRound - this.retainRounds + 1);
+  }
+
+  /** True for a game that was played but whose files have been deleted. */
+  isExpired(gameId: string): boolean {
+    const game = this.#games.get(gameId);
+    return !!game && game.round > 0 && game.round < this.oldestRetainedRound;
+  }
+
+  /** True when round `round` was played but its games' files have been deleted. */
+  isRoundExpired(round: number): boolean {
+    return round > 0 && round < this.oldestRetainedRound && this.getRound(round) !== null;
+  }
+
+  /**
+   * Deletes the files of every game in an expired round. With `from` > 0 only
+   * rounds from `from` on are looked at, since older ones went earlier.
+   */
+  async #prune(from: number): Promise<void> {
+    const oldest = this.oldestRetainedRound;
+    const ids = new Set<string>();
+    for (const round of this.#rounds) {
+      if (round.round >= oldest || round.round < from) continue;
+      for (const game of round.games) ids.add(game.id);
+    }
+    for (const entry of this.#archive) {
+      if (entry.round > 0 && entry.round < oldest) ids.add(entry.id);
+    }
+    await this.#deleteGames(ids);
+  }
+
+  async #deleteGames(ids: Set<string>): Promise<void> {
+    if (ids.size === 0) return;
+    for (const id of ids) {
+      for (
+        const file of [
+          `games/${id}.replay.json`,
+          `games/${id}.feedback.json`,
+          `archive/${id}.ndjson`,
+          `archive/${id}.roster.json`,
+        ]
+      ) {
+        await Deno.remove(`${this.dataDir}/${file}`).catch(() => {});
+      }
+    }
+    const before = this.#archive.length;
+    this.#archive = this.#archive.filter((e) => !ids.has(e.id));
+    if (this.#archive.length !== before) await this.#saveArchiveIndex();
   }
 
   get currentRound(): number {
@@ -444,7 +704,7 @@ export class ServerStore {
   }
 
   async readReplay(gameId: string): Promise<Replay | null> {
-    if (!isValidGameId(gameId) || !this.#games.has(gameId)) return null;
+    if (!isValidGameId(gameId) || !this.#games.has(gameId) || this.isExpired(gameId)) return null;
     try {
       return JSON.parse(
         await Deno.readTextFile(`${this.dataDir}/games/${gameId}.replay.json`),
@@ -455,7 +715,7 @@ export class ServerStore {
   }
 
   async readGameFeedback(gameId: string): Promise<GameFeedbackDocument | null> {
-    if (!isValidGameId(gameId) || !this.#games.has(gameId)) return null;
+    if (!isValidGameId(gameId) || !this.#games.has(gameId) || this.isExpired(gameId)) return null;
     try {
       const raw = JSON.parse(
         await Deno.readTextFile(`${this.dataDir}/games/${gameId}.feedback.json`),
