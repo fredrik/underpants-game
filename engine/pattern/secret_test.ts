@@ -1,6 +1,7 @@
 // The hidden pattern is the teams' puzzle, so its code must never reach them.
-// Only the server's entry point may import it: not the engine, the clans, the
-// viewers, the local tools or the starter kit.
+// Only the server's entry point and the balance harness (balance/, behind the
+// scenes) may import it: not the engine, the clans, the viewers, the local
+// tools or the starter kit.
 
 import { assertEquals } from "@std/assert";
 
@@ -25,7 +26,9 @@ Deno.test("only the server imports the hidden pattern", async () => {
   const importers: string[] = [];
   for await (const path of files(ROOT)) {
     const text = await Deno.readTextFile(new URL(path, ROOT));
-    if (/pattern\/(laundry|maps)\.ts/.test(text) && !ALLOWED.has(path)) importers.push(path);
+    if (
+      /pattern\/(laundry|maps)\.ts/.test(text) && !ALLOWED.has(path) && !path.startsWith("balance/")
+    ) importers.push(path);
   }
   assertEquals(importers, []);
 });
