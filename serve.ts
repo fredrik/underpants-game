@@ -28,6 +28,7 @@ const DEMO_TEAMS: TeamConfig[] = [
 ];
 
 const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
+const JOIN_CODE_ENV = "UNDERPANTS_JOIN_CODE";
 // The day is planned for 5 to 10 teams, and every team adds a game to each round.
 const DEFAULT_MAX_TEAMS = 10;
 
@@ -56,7 +57,8 @@ unless --no-demo-teams is set. Their tokens are public, so never serve them on a
 public address.
 
 The admin token can also come from the environment, as ${ADMIN_TOKEN_ENV}, which
-keeps it out of the process list. --admin-token wins when both are set.`;
+keeps it out of the process list. --admin-token wins when both are set.
+The join code can come from ${JOIN_CODE_ENV} in the same way.`;
 
 function fail(message: string): never {
   console.error(message + "\n\n" + USAGE);
@@ -174,10 +176,12 @@ if (usingDemoTeams) {
   teams = DEMO_TEAMS;
 }
 
-// An empty variable counts as unset. The variable is then removed, so that the
-// clan processes do not inherit it.
+// An empty variable counts as unset. The variables are then removed, so that
+// the clan processes do not inherit them.
 adminToken ??= Deno.env.get(ADMIN_TOKEN_ENV) || undefined;
 Deno.env.delete(ADMIN_TOKEN_ENV);
+joinCode ??= Deno.env.get(JOIN_CODE_ENV) || undefined;
+Deno.env.delete(JOIN_CODE_ENV);
 
 const config = { ...DEFAULT_CONFIG, carryCap };
 const budget = DEFAULT_BUDGET;
