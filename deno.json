@@ -12,7 +12,7 @@
     "view": "deno run --allow-read --allow-env=COLORTERM,NO_COLOR,TERM --allow-net=127.0.0.1 view.ts",
     "serve": "deno run --allow-read --allow-write --allow-run --allow-net --allow-env=UNDERPANTS_ADMIN_TOKEN serve.ts",
     "test": "deno test --allow-read --allow-write --allow-run --allow-net=127.0.0.1",
-    "check": "deno check *.ts engine/*.ts runner/*.ts play/*.ts viewer/*.ts clans/*.ts server/*.ts && deno check viewer/browser/viewer.js && deno lint && deno fmt --check"
+    "check": "deno check *.ts engine/*.ts engine/pattern/*.ts runner/*.ts play/*.ts viewer/*.ts clans/*.ts server/*.ts && deno check viewer/browser/viewer.js && deno lint && deno fmt --check"
   },
   "fmt": {
     "lineWidth": 100,
