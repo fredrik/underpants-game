@@ -29,7 +29,6 @@ Deno.test("the archive has a header, every clan's orders, every event and every 
     t: "game",
     g: 12,
     r: 3,
-    seed: 5,
     size: replay.map.size,
     turns: 60,
     clans: 4,

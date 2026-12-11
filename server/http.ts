@@ -174,7 +174,10 @@ export function createServerHandler(
       "cache-control": "no-store",
       ...extra,
     });
-    return new Response(JSON.stringify(body, null, 2) + "\n", { status, headers });
+    // A game's seed never leaves the server: it drives the laundry's noise, part of the
+    // hidden pattern the teams are meant to work out from what they see.
+    const text = JSON.stringify(body, (key, value) => (key === "seed" ? undefined : value), 2);
+    return new Response(text + "\n", { status, headers });
   }
 
   function publicJson(
@@ -321,7 +324,7 @@ export function createServerHandler(
           `Games are kept for the last ${store.retainRounds} rounds, then answer 410 Gone. The backlog (round 0) stays all event.`,
         lines: {
           game:
-            "header: g (game number), r (round), seed, size, turns, clans, burrows, map (rows, # is a wall)",
+            "header: g (game number), r (round), size, turns, clans, burrows, map (rows, # is a wall)",
           orders:
             "n (turn), c (clan), s (turn status), ms, o (the orders as given, null unless s is ok)",
           pos: "n, c, id, x, y: every gnome on the map after turn n (n 0 is the start)",
