@@ -1008,7 +1008,7 @@ Deno.test("the archive lists every finished game page by page and serves its eve
     assertEquals(header.t, "game");
     assertEquals(header.g, game.game);
     assertEquals(header.r, 2);
-    assertEquals(header.seed, game.seed);
+    assertEquals(header.seed, undefined);
     assertEquals(header.size, FAST_CONFIG.size);
     assertEquals(header.burrows.length, 4);
     assertEquals(header.map.length, FAST_CONFIG.size);
