@@ -13,6 +13,7 @@
 /** @typedef {import("../../engine/types.ts").Pos} Pos */
 /** @typedef {import("../../engine/types.ts").Frame} Frame */
 /** @typedef {import("../../engine/types.ts").FrameGnome} FrameGnome */
+/** @typedef {import("../../engine/types.ts").Giant} Giant */
 /** @typedef {import("../../engine/types.ts").GameMap} GameMap */
 /** @typedef {import("../../engine/types.ts").Config} Config */
 /** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; config: Config }} GameStart */
@@ -21,12 +22,17 @@
  * Something drawn over the map for a while after a turn's event. `start` and
  * `dur` are in ms on the page's clock; `frame` is the frame it belongs to.
  * Hits and knockouts leave a faint mark while their frame is on screen.
- * `clan` is the clan it happened to, if any.
+ * `clan` is the clan it happened to, if any. `giant` is giant underpants
+ * appearing, `lift` a gnome picking giant underpants up, and `strain` a
+ * carrier of giant underpants that could not move for want of helpers.
  *
  * @typedef {{ kind: "hit"; at: Pos; from: Pos[]; damage: number; clan: number; victimKey: string; attackers: { key: string; at: Pos }[] }
- *   | { kind: "knockout"; at: Pos; from: Pos; clan: number; carrying: boolean; dir: number; variant: number }
- *   | { kind: "deliver"; at: Pos; to: Pos; clan: number; gnomeKey: string; variant: number }
+ *   | { kind: "knockout"; at: Pos; from: Pos; clan: number; carrying: boolean; dir: number; variant: number; giant: number | null }
+ *   | { kind: "deliver"; at: Pos; to: Pos; clan: number; gnomeKey: string; variant: number; giant: boolean; count: number }
  *   | { kind: "laundry"; at: Pos; underpants: number }
+ *   | { kind: "giant"; at: Pos }
+ *   | { kind: "lift"; at: Pos; clan: number }
+ *   | { kind: "strain"; at: Pos; clan: number }
  *   | { kind: "arrive"; at: Pos; clan: number; recruit: boolean; gnomeKey: string }
  *   | { kind: "heal"; at: Pos; clan: number }} EffectShape
  * @typedef {EffectShape & { start: number; dur: number; frame: number }} Effect
@@ -43,6 +49,9 @@ const WALL_EDGE = "#4b5468";
 const PANTS = "#f4f1ec";
 const PANTS_EDGE = "#3a3a44";
 const HIT = "#ff4b3e";
+/** Giant underpants are violet and gold, as their sprite; the terminal viewer uses the same violet. */
+const GIANT = "#b05cff";
+const GIANT_GOLD = "#ffc83a";
 const SKIN = "#f1c7a0";
 const BEARD = "#f4f4f4";
 
@@ -85,9 +94,12 @@ const BASKET_INDEX = 11;
 const BURROW_W = 128;
 const BURROW_H = 96;
 const TILE_CELL = 64;
+/** `sprites/giant.png` is one sprite, drawn by viewer/giant_sprite.ts. */
+const GIANT_W = 160;
+const GIANT_H = 120;
 
-/** @type {{ gnomes: HTMLImageElement | null; underpants: HTMLImageElement | null; burrows: HTMLImageElement | null; tiles: HTMLImageElement | null }} */
-const sprites = { gnomes: null, underpants: null, burrows: null, tiles: null };
+/** @type {{ gnomes: HTMLImageElement | null; underpants: HTMLImageElement | null; giant: HTMLImageElement | null; burrows: HTMLImageElement | null; tiles: HTMLImageElement | null }} */
+const sprites = { gnomes: null, underpants: null, giant: null, burrows: null, tiles: null };
 
 /**
  * Loads a sprite sheet and stores it on `sprites[slot]` once decoded.
@@ -107,6 +119,7 @@ function loadSprite(slot, src, onReady) {
 
 loadSprite("gnomes", "sprites/gnomes.png");
 loadSprite("underpants", "sprites/underpants.png");
+loadSprite("giant", "sprites/giant.png");
 loadSprite("burrows", "sprites/burrows.png");
 loadSprite("tiles", "sprites/tiles.png", () => drawBackground());
 
@@ -393,7 +406,13 @@ function addEffects(i, now, animate, delay) {
       case "pickup": {
         const k = key(e);
         const g = at.get(k);
-        if (g) carriedVariant.set(k, tilePantsVariant(g.x, g.y, 0));
+        if (g && e.giant !== undefined) add({ kind: "lift", at: g, clan: e.clan }, 700);
+        else if (g) carriedVariant.set(k, tilePantsVariant(g.x, g.y, 0));
+        break;
+      }
+      case "blocked": {
+        const g = at.get(key(e));
+        if (g && e.by === "helpers") add({ kind: "strain", at: g, clan: e.clan }, 600);
         break;
       }
       case "drop": {
@@ -427,8 +446,18 @@ function addEffects(i, now, animate, delay) {
         const variant = carriedVariant.get(k) ?? gnomePantsVariant(e.clan, e.id);
         carriedVariant.delete(k);
         facing.delete(k);
+        const giant = e.giant ?? null;
         add(
-          { kind: "knockout", at: pos, from: was ?? pos, clan: e.clan, carrying, dir, variant },
+          {
+            kind: "knockout",
+            at: pos,
+            from: was ?? pos,
+            clan: e.clan,
+            carrying,
+            dir,
+            variant,
+            giant,
+          },
           1100,
         );
         break;
@@ -447,14 +476,19 @@ function addEffects(i, now, animate, delay) {
               clan: e.clan,
               gnomeKey: k,
               variant,
+              giant: e.giant !== undefined,
+              count: e.count,
             },
-            600,
+            e.giant !== undefined ? 1000 : 600,
           );
         }
         break;
       }
       case "laundry":
         add({ kind: "laundry", at: { x: e.x, y: e.y }, underpants: e.underpants }, 1000);
+        break;
+      case "giant":
+        add({ kind: "giant", at: { x: e.x, y: e.y } }, 1400);
         break;
       case "wake":
       case "recruit":
@@ -712,6 +746,53 @@ function drawPantsSprite(cx, cy, size, index) {
   );
 }
 
+/**
+ * Giant underpants centred on (cx, cy), `w` tiles wide. Falls back to big
+ * violet briefs with a gold band while the sprite loads or at tiny tile sizes.
+ *
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} w
+ */
+function drawGiantSprite(cx, cy, w) {
+  const sheet = sprites.giant;
+  if (!sheet || tilePx < SPRITE_MIN_TILE_PX) {
+    pants(cx, cy, w * 0.9, GIANT);
+    const h = w * 0.9 * 0.72;
+    ctx.beginPath();
+    ctx.moveTo(cx - w * 0.4, cy - h / 2 + h * 0.2);
+    ctx.lineTo(cx + w * 0.4, cy - h / 2 + h * 0.2);
+    ctx.lineWidth = w * 0.08;
+    ctx.strokeStyle = GIANT_GOLD;
+    ctx.stroke();
+    return;
+  }
+  const h = w * (GIANT_H / GIANT_W);
+  ctx.drawImage(sheet, 0, 0, GIANT_W, GIANT_H, cx - w / 2, cy - h / 2, w, h);
+}
+
+/**
+ * Giant underpants lying on tile (x, y): wider than the tile, on a slowly
+ * breathing gold glow so they stand out from every pile.
+ *
+ * @param {number} x
+ * @param {number} y
+ * @param {number} now
+ */
+function drawGiant(x, y, now) {
+  const cx = x + 0.5;
+  const glow = 0.5 + 0.5 * Math.sin(now / 420 + x * 1.3 + y * 0.7);
+  ctx.beginPath();
+  ctx.ellipse(cx, y + 0.8, 0.78, 0.2, 0, 0, Math.PI * 2);
+  ctx.fillStyle = rgba(GIANT_GOLD, 0.16 + 0.14 * glow);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(cx, y + 0.8, 0.6, 0.13, 0, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
+  ctx.fill();
+  drawGiantSprite(cx, y + 0.45, 1.5);
+}
+
 /** @param {Pos} p @param {number} clan @param {number} pulse 0 to 1 after a delivery */
 function drawBurrow(p, clan, pulse) {
   const sheet = sprites.burrows;
@@ -807,8 +888,9 @@ function drawPile(x, y, underpants) {
  * @param {number} [pose]
  * @param {number} [dir] +1 facing east, -1 facing west
  * @param {number} [variant] carried underpants sprite index (0..10)
+ * @param {boolean} [giant] what it carries is giant underpants
  */
-function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 0) {
+function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 0, giant = false) {
   const sheet = sprites.gnomes;
   if (sheet && tilePx >= SPRITE_MIN_TILE_PX) {
     const row = clan % 4;
@@ -846,7 +928,12 @@ function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 
     );
     ctx.restore();
 
-    if (carrying) {
+    if (carrying && giant) {
+      // Giant underpants are hoisted overhead too, wider than the gnome, and
+      // they weigh it down: a slower, deeper bob than ordinary underpants.
+      const bob = pose === POSE.CARRY_1 || pose === POSE.CARRY_2 ? 0.03 : 0;
+      drawGiantSprite(cx, footY - size * 0.9 + bob, 1.3);
+    } else if (carrying) {
       // Hoist the carried underpants clearly overhead between the gnome's raised hands.
       const bob = pose === POSE.CARRY_1 || pose === POSE.CARRY_2 ? -0.04 : 0;
       drawPantsSprite(cx, footY - size * 0.86 + bob, 0.72, variant);
@@ -907,7 +994,8 @@ function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 
   ctx.strokeStyle = dark;
   ctx.stroke();
 
-  if (carrying) pants(cx + 0.14, cy + 0.16, 0.48, PANTS);
+  if (carrying && giant) drawGiantSprite(cx, cy - 0.5, 0.9);
+  else if (carrying) pants(cx + 0.14, cy + 0.16, 0.48, PANTS);
   ctx.restore();
 }
 
@@ -1030,13 +1118,44 @@ function drawEffectUnder(e, t) {
       break;
     }
     case "deliver": {
-      // The burrow's rim lights up as the underpants arrive.
+      // The burrow's rim lights up as the underpants arrive, in gold and
+      // twice over for giant underpants.
       const k = clamp((t - 0.5) / 0.5, 0, 1);
       if (k <= 0) break;
       ctx.globalAlpha = 1 - k;
       ctx.strokeStyle = CLAN_COLORS[e.clan];
       ctx.lineWidth = 0.08;
       ring(e.to, 0.55 + 0.6 * k);
+      ctx.stroke();
+      if (e.giant) {
+        ctx.strokeStyle = GIANT_GOLD;
+        ctx.lineWidth = 0.1;
+        ring(e.to, 0.7 + 1.4 * easeOut(k));
+        ctx.stroke();
+      }
+      break;
+    }
+    case "giant": {
+      // Two gold rings and a violet one roll out where giant underpants appear.
+      ctx.globalAlpha = 1 - t;
+      ctx.lineWidth = 0.1;
+      ctx.strokeStyle = GIANT_GOLD;
+      ring(e.at, 0.4 + 1.6 * easeOut(t));
+      ctx.stroke();
+      ring(e.at, 0.3 + 0.9 * easeOut(t));
+      ctx.stroke();
+      ctx.strokeStyle = GIANT;
+      ctx.lineWidth = 0.07;
+      ring(e.at, 0.35 + 1.25 * easeOut(t));
+      ctx.stroke();
+      break;
+    }
+    case "lift": {
+      // A gold ring closing in on the gnome that takes the giant underpants.
+      ctx.globalAlpha = 1 - t * t;
+      ctx.strokeStyle = GIANT_GOLD;
+      ctx.lineWidth = 0.09;
+      ring(e.at, 1.2 - 0.7 * easeOut(t));
       ctx.stroke();
       break;
     }
@@ -1060,7 +1179,16 @@ function drawEffectOver(e, t, move) {
       const walkPose = e.carrying
         ? CARRY_CYCLE[Math.floor(move * CARRY_CYCLE.length) % CARRY_CYCLE.length]
         : WALK_CYCLE[Math.floor(move * WALK_CYCLE.length) % WALK_CYCLE.length];
-      drawGnome(x + 0.5, y + 0.5, e.clan, e.carrying, walkPose, e.dir, e.variant);
+      drawGnome(
+        x + 0.5,
+        y + 0.5,
+        e.clan,
+        e.carrying,
+        walkPose,
+        e.dir,
+        e.variant,
+        e.giant !== null,
+      );
     }
     return;
   }
@@ -1092,7 +1220,7 @@ function drawEffectOver(e, t, move) {
         const fall = easeOut(Math.min(1, t * 2));
         ctx.translate(e.at.x + 0.5, e.at.y + 0.5);
         ctx.rotate((fall * Math.PI) / 2);
-        drawGnome(0, 0, e.clan, e.carrying && t < 0.15);
+        drawGnome(0, 0, e.clan, e.carrying && t < 0.15, POSE.IDLE, 1, 0, e.giant !== null);
       }
       ctx.restore();
       ctx.globalAlpha = 1 - t;
@@ -1105,12 +1233,20 @@ function drawEffectOver(e, t, move) {
       break;
     }
     case "deliver": {
+      // Giant underpants show what they add to the stash, rising from the burrow.
+      if (e.giant && t > 0.45) {
+        const r = (t - 0.45) / 0.55;
+        ctx.globalAlpha = 1 - easeInOut(r);
+        label(`+${e.count}`, e.to.x + 0.5, e.to.y - 0.3 - 0.6 * r, 0.8, GIANT_GOLD);
+        ctx.globalAlpha = 1;
+      }
       // The underpants hop from the gnome into the burrow.
       const k = easeInOut(Math.min(1, t / 0.6));
       if (k >= 1) break;
       const x = e.at.x + (e.to.x - e.at.x) * k + 0.5;
       const y = e.at.y + (e.to.y - e.at.y) * k + 0.35 - Math.sin(k * Math.PI) * 0.55;
-      drawPantsSprite(x, y, 0.68 * (1 - 0.35 * k), e.variant);
+      if (e.giant) drawGiantSprite(x, y - 0.15, 1.3 * (1 - 0.45 * k));
+      else drawPantsSprite(x, y, 0.68 * (1 - 0.35 * k), e.variant);
       break;
     }
     case "laundry": {
@@ -1132,6 +1268,21 @@ function drawEffectOver(e, t, move) {
     case "heal": {
       ctx.globalAlpha = 0.7 * (1 - t);
       label("+", e.at.x + 0.85, e.at.y + 0.1 - 0.3 * t, 0.42, "#bff5c8");
+      break;
+    }
+    case "giant": {
+      if (t < 0.7) {
+        ctx.globalAlpha = 1 - t / 0.7;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 0.07;
+        spikes(e.at, 0.7, 0.7 + 0.6 * easeOut(t / 0.7));
+      }
+      break;
+    }
+    case "strain": {
+      // Too few helpers: the carrier strains under the load and stays put.
+      ctx.globalAlpha = 1 - easeInOut(t);
+      label("!", e.at.x + 1.25, e.at.y - 0.45 - 0.15 * t, 0.6, GIANT_GOLD);
       break;
     }
   }
@@ -1220,6 +1371,8 @@ function seen(p) {
 /** True if the chosen clan would know of effect `e`: its own, or in view. @param {Effect} e */
 function knows(e) {
   if (!levels) return true;
+  // Every clan is told where every giant underpants is, so it sees them appear.
+  if (e.kind === "giant") return true;
   if ("clan" in e && e.clan === view) return true;
   return seen(e.at);
 }
@@ -1267,6 +1420,19 @@ function draw(now) {
 
   for (const p of f.underpants) if (seen(p)) drawPile(p.x, p.y, p.underpants);
 
+  // Giant underpants are always drawn, through the fog too: every clan knows
+  // where they are. One dropped in a knockout waits until its carrier, still
+  // walking there, falls.
+  const giants = f.giants ?? [];
+  const falling = new Set(
+    active.flatMap(({ e, t }) =>
+      e.kind === "knockout" && e.giant !== null && t < 0 && e.frame === pos ? [e.giant] : []
+    ),
+  );
+  for (const g of giants) {
+    if (g.carrier === null && !falling.has(g.id)) drawGiant(g.x, g.y, now);
+  }
+
   for (const { e, t } of active) if (t >= 0 && knows(e)) drawEffectUnder(e, t);
 
   // Derive transient action poses (attack, hit, cheer) from active effects.
@@ -1289,6 +1455,17 @@ function draw(now) {
   const visibleGnomes = f.gnomes
     .filter((g) => g.clan === view || seen(g))
     .sort((a, b) => a.y - b.y || a.x - b.x);
+
+  // A carried giant underpants whose carrier is out of the chosen clan's sight
+  // is drawn on its own, where the carrier stands.
+  const shownKeys = new Set(visibleGnomes.map(key));
+  for (const g of giants) {
+    if (g.carrier && !shownKeys.has(key(g.carrier))) {
+      ctx.globalAlpha = 0.8;
+      drawGiantSprite(g.x + 0.5, g.y + 0.3, 1.3);
+      ctx.globalAlpha = 1;
+    }
+  }
 
   for (const g of visibleGnomes) {
     const k = key(g);
@@ -1319,7 +1496,7 @@ function draw(now) {
     }
     const variant = g.carrying ? (carriedVariant.get(k) ?? gnomePantsVariant(g.clan, g.id)) : 0;
     ctx.globalAlpha = alpha;
-    drawGnome(x + 0.5, y + 0.5, g.clan, g.carrying, pose, dir, variant);
+    drawGnome(x + 0.5, y + 0.5, g.clan, g.carrying, pose, dir, variant, g.giant === true);
     if (g.hp < maxHp) drawHp(x + 0.5, y + 0.5, g.hp, maxHp);
     ctx.globalAlpha = 1;
   }

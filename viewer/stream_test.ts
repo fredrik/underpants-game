@@ -200,7 +200,7 @@ Deno.test("the page is served at /, with its scripts and sprites", async () => {
     assertEquals(sight.status, 200);
     assertStringIncludes(sight.headers.get("content-type")!, "javascript");
     assertStringIncludes(await sight.text(), "export class Sight");
-    for (const name of ["gnomes", "underpants", "burrows", "tiles"]) {
+    for (const name of ["gnomes", "underpants", "giant", "burrows", "tiles"]) {
       const sprite = await fetch(`${base}/sprites/${name}.png`);
       assertEquals(sprite.status, 200, name);
       assertEquals(sprite.headers.get("content-type"), "image/png", name);
@@ -228,4 +228,36 @@ Deno.test("the feed refuses frames after the end", () => {
   assertEquals(feed.frames, 1);
   assert(feed.ended);
   assertThrows(() => feed.push(frame(1)));
+});
+
+Deno.test("frames with and without giant underpants reach the viewer as they are", async () => {
+  const feed = new GameFeed({
+    ...START,
+    config: { ...START.config, giant: { value: 8, helpers: 2 } },
+  });
+  const old = frame(0);
+  const giant: Frame = {
+    ...frame(1),
+    gnomes: [{ clan: 0, id: 0, x: 1, y: 2, hp: 3, carrying: true, carried: 0, giant: true }],
+    giants: [{ id: 1, x: 1, y: 2, carrier: { clan: 0, id: 0 } }, {
+      id: 2,
+      x: 2,
+      y: 2,
+      carrier: null,
+    }],
+    events: [
+      { type: "giant", id: 2, x: 2, y: 2 },
+      { type: "blocked", clan: 0, id: 0, by: "helpers" },
+    ],
+  };
+  feed.push(old);
+  feed.push(giant);
+  feed.end();
+  await withServer(feed, async (base) => {
+    const events = await connect(base);
+    assertEquals((await events.next())?.data, feed.start);
+    assertEquals(await events.next(), { event: "frame", data: old });
+    assertEquals(await events.next(), { event: "frame", data: giant });
+    assertEquals((await events.next())?.event, "end");
+  });
 });

@@ -66,7 +66,7 @@ if (flags.has("--feedback")) {
   console.log(`watch at http://127.0.0.1:${port}/  (Ctrl-C to stop)`);
 } else {
   await watchInTerminal(
-    { map, teams, turns: config.turns, maxHp: config.maxHp },
+    { map, teams, turns: config.turns, maxHp: config.maxHp, giants: config.giant !== undefined },
     frames,
     {
       mode: terminalMode(flags.has("--plain")),
