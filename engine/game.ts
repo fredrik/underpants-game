@@ -6,7 +6,8 @@
 //
 // Fairness between seats: nothing that decides an outcome depends on the
 // order clans or gnomes are processed in. Moves and fights are settled for
-// everyone at once, no two gnomes can compete for a pickup (one gnome per
+// everyone at once, helpers for giant underpants are counted for every carrier
+// before anyone moves, no two gnomes can compete for a pickup (one gnome per
 // tile), wake and recruit tiles are chosen for every clan before any is
 // placed, and every tie-break that refers to a direction is made for clan 0
 // and turned with the clan's seat. Clans and gnomes are still always processed
@@ -22,6 +23,7 @@ import type {
   Event,
   Frame,
   GameMap,
+  Giant,
   GnomeRef,
   Orders,
   Pile,
@@ -31,9 +33,19 @@ import type {
 
 const ACTIONS = new Set<string>(["north", "east", "south", "west", "stay", "pickup", "drop"]);
 
-/** A gnome on the map. */
-/** `carried` is how many underpants the gnome carries; it is carrying when that is above 0. */
-type Gnome = GnomeRef & Pos & { hp: number; carried: number };
+/**
+ * A gnome on the map. `carried` is how many underpants it carries and `giant`
+ * the giant underpants it carries, if any. It is carrying when it has either.
+ */
+type Gnome = GnomeRef & Pos & { hp: number; carried: number; giant: GiantUnderpants | null };
+
+/** Giant underpants, on the ground or carried. A carried one moves with its carrier. */
+type GiantUnderpants = Pos & { id: number; carrier: Gnome | null };
+
+/** True if the gnome carries anything. */
+function carrying(g: Gnome): boolean {
+  return g.carried > 0 || g.giant !== null;
+}
 
 /** A knocked-out gnome. It can wake in the Wake step of turn `wakes` or later. */
 type Sleeper = GnomeRef & { wakes: number };
@@ -45,10 +57,22 @@ type Sleeper = GnomeRef & { wakes: number };
  * order listed.
  */
 export type Setup = {
-  gnomes?:
-    (Pos & { clan: ClanId; id?: number; hp?: number; carrying?: boolean; carried?: number })[];
+  /** `giant: true` gives the gnome new giant underpants to carry, instead of any underpants. */
+  gnomes?: (Pos & {
+    clan: ClanId;
+    id?: number;
+    hp?: number;
+    carrying?: boolean;
+    carried?: number;
+    giant?: boolean;
+  })[];
   sleeping?: Sleeper[];
   underpants?: Pile[];
+  /**
+   * Giant underpants on the ground. Without ids they count up from 1 in the
+   * order listed, then the carried ones in the order their gnomes are listed.
+   */
+  giants?: (Pos & { id?: number })[];
   stashes?: number[];
 };
 
@@ -83,6 +107,9 @@ export class Game {
   /** Clan + 1 on a burrow's tile, else 0. */
   #burrow: Int8Array;
   #underpants: Int32Array;
+  /** Every giant underpants in the game, by id. */
+  #giants: GiantUnderpants[] = [];
+  #nextGiant = 1;
   /** The gnome on each tile. */
   #at: (Gnome | undefined)[];
   /** By clan, sorted by id. */
@@ -153,16 +180,32 @@ export class Game {
       for (const g of setup.gnomes ?? []) {
         if (g.id !== undefined) this.#nextId[g.clan] = Math.max(this.#nextId[g.clan], g.id + 1);
       }
+      const carriers = (setup.gnomes ?? []).filter((g) => g.giant);
+      if ((carriers.length > 0 || (setup.giants ?? []).length > 0) && !config.giant) {
+        throw new Error("giant underpants need config.giant");
+      }
+      for (const p of setup.giants ?? []) {
+        if (p.id !== undefined) this.#nextGiant = Math.max(this.#nextGiant, p.id + 1);
+      }
+      for (const p of setup.giants ?? []) {
+        this.#addGiant({ id: p.id ?? this.#nextGiant++, x: p.x, y: p.y, carrier: null });
+      }
       for (const g of setup.gnomes ?? []) {
         const id = g.id ?? this.#nextId[g.clan]++;
-        this.#place({
+        const gnome: Gnome = {
           clan: g.clan,
           id,
           x: g.x,
           y: g.y,
           hp: g.hp ?? config.maxHp,
-          carried: g.carried ?? (g.carrying ? 1 : 0),
-        });
+          carried: g.giant ? 0 : g.carried ?? (g.carrying ? 1 : 0),
+          giant: null,
+        };
+        if (g.giant) {
+          gnome.giant = { id: this.#nextGiant++, x: g.x, y: g.y, carrier: gnome };
+          this.#addGiant(gnome.giant);
+        }
+        this.#place(gnome);
       }
       for (const p of setup.underpants ?? []) this.#underpants[p.y * size + p.x] += p.underpants;
       setup.stashes?.forEach((s, c) => (this.stashes[c] = s));
@@ -230,9 +273,9 @@ export class Game {
           y,
           clan: g.clan,
           id: g.id,
-          carrying: g.carried > 0,
+          carrying: carrying(g),
           carried: g.carried,
-          giant: false,
+          giant: g.giant !== null,
         });
       }
     }
@@ -252,9 +295,9 @@ export class Game {
         x: g.x,
         y: g.y,
         hp: g.hp,
-        carrying: g.carried > 0,
+        carrying: carrying(g),
         carried: g.carried,
-        giant: false,
+        giant: g.giant !== null,
       })),
       sleeping: this.#sleeping[clan]
         .map((s) => ({ id: s.id, wakes: s.wakes }))
@@ -262,7 +305,7 @@ export class Game {
       enemies,
       walls,
       underpants,
-      giants: [],
+      giants: this.#giantList(),
     };
   }
 
@@ -279,19 +322,21 @@ export class Game {
     return {
       turn: this.#turn,
       stashes: this.stashes.slice(),
-      gnomes: this.#gnomes.flat().map(({ clan, id, x, y, hp, carried }) => ({
-        clan,
-        id,
-        x,
-        y,
-        hp,
-        carrying: carried > 0,
-        carried,
+      gnomes: this.#gnomes.flat().map((g) => ({
+        clan: g.clan,
+        id: g.id,
+        x: g.x,
+        y: g.y,
+        hp: g.hp,
+        carrying: carrying(g),
+        carried: g.carried,
+        giant: g.giant !== null,
       })),
       sleeping: this.#sleeping
         .flatMap((list) => list.slice().sort((a, b) => a.id - b.id))
         .map(({ clan, id, wakes }) => ({ clan, id, wakes })),
       underpants,
+      giants: this.#giantList(),
       events: this.#events.slice(),
     };
   }
@@ -332,13 +377,19 @@ export class Game {
     // can make more moves fail, so this repeats until nothing more fails.
     // What is left all happens, so followers and rings go through.
     //
-    // Who was in the way: a move into a wall or a burrow is `wall` or
-    // `burrow`. Otherwise the move failed in some round against the gnomes
+    // A gnome carrying giant underpants cannot move at all unless enough
+    // other gnomes of its clan stood next to it at the start of the turn,
+    // counted for every carrier before anyone moves. Its move fails like a
+    // move into a wall.
+    //
+    // Who was in the way: a carrier without its helpers is `helpers`, a
+    // move into a wall or a burrow is `wall` or `burrow`. Otherwise the move failed in some round against the gnomes
     // that claimed the same tile in that round, plus the swap partner; it is
     // `enemy` if any of them is another clan's, else `own`.
     const from = new Int32Array(n);
     const to = new Int32Array(n);
     const blocked: (Blocker | undefined)[] = new Array(n);
+    const helpers = cfg.giant?.helpers ?? 0;
     for (let i = 0; i < n; i++) {
       const g = all[i];
       from[i] = to[i] = g.y * size + g.x;
@@ -346,7 +397,8 @@ export class Game {
       if (a !== "north" && a !== "east" && a !== "south" && a !== "west") continue;
       const x = g.x + STEP[a].x, y = g.y + STEP[a].y;
       const k = y * size + x;
-      if (x < 0 || y < 0 || x >= size || y >= size || this.#wall[k]) blocked[i] = "wall";
+      if (g.giant && this.#ownNextTo(g) < helpers) blocked[i] = "helpers";
+      else if (x < 0 || y < 0 || x >= size || y >= size || this.#wall[k]) blocked[i] = "wall";
       else if (this.#burrow[k]) blocked[i] = "burrow";
       else to[i] = k;
     }
@@ -387,11 +439,16 @@ export class Game {
       g.x = to[i] % size;
       g.y = (to[i] - g.x) / size;
       this.#at[to[i]] = g;
+      if (g.giant) {
+        g.giant.x = g.x;
+        g.giant.y = g.y;
+      }
     }
 
     // 3. Fight. A fighter is empty-handed and did not order `pickup`; an
-    // empty-handed `drop` is a plain stay, so that gnome fights.
-    const fighter = all.map((g, i) => g.carried === 0 && action[i] !== "pickup");
+    // empty-handed `drop` is a plain stay, so that gnome fights. A gnome
+    // carrying giant underpants is not empty-handed.
+    const fighter = all.map((g, i) => !carrying(g) && action[i] !== "pickup");
     const attackers: Gnome[][] = all.map((g) => {
       const by: Gnome[] = [];
       for (const d of AROUND) {
@@ -423,6 +480,12 @@ export class Game {
       const k = g.y * size + g.x;
       const dropped = g.carried;
       this.#underpants[k] += dropped;
+      g.carried = 0;
+      const giant = g.giant;
+      if (giant) {
+        giant.carrier = null;
+        g.giant = null;
+      }
       this.#at[k] = undefined;
       const wakes = turn + cfg.sleepTurns;
       this.#sleeping[g.clan].push({ clan: g.clan, id: g.id, wakes });
@@ -433,10 +496,11 @@ export class Game {
         id: g.id,
         x: g.x,
         y: g.y,
-        droppedUnderpants: dropped > 0,
+        droppedUnderpants: dropped > 0 || giant !== null,
         dropped,
         wakes,
         by,
+        ...(giant ? { giant: giant.id } : {}),
       });
     }
     if (knocked) {
@@ -445,24 +509,45 @@ export class Game {
     const awake = knocked ? this.#gnomes.flat() : all;
 
     // 5. Carry: pick up one underpants, then drop all, then deliver all.
+    // An empty-handed gnome picks up giant underpants before any underpants
+    // on the same tile. A gnome carrying giant underpants carries nothing
+    // else, and a gnome carrying underpants cannot pick up giant underpants.
     const cap = cfg.carryCap ?? 1;
     for (const g of awake) {
+      if (action[slot.get(g)!] !== "pickup" || g.giant) continue;
       const k = g.y * size + g.x;
-      if (action[slot.get(g)!] === "pickup" && g.carried < cap && this.#underpants[k] > 0) {
+      const giant = g.carried === 0 && cfg.giant ? this.#giantOnGround(g) : undefined;
+      if (giant) {
+        giant.carrier = g;
+        g.giant = giant;
+        events.push({ type: "pickup", clan: g.clan, id: g.id, giant: giant.id });
+      } else if (g.carried < cap && this.#underpants[k] > 0) {
         this.#underpants[k]--;
         g.carried++;
         events.push({ type: "pickup", clan: g.clan, id: g.id });
       }
     }
     for (const g of awake) {
-      if (action[slot.get(g)!] === "drop" && g.carried > 0) {
+      if (action[slot.get(g)!] !== "drop") continue;
+      if (g.giant) {
+        events.push({ type: "drop", clan: g.clan, id: g.id, count: 0, giant: g.giant.id });
+        g.giant.carrier = null;
+        g.giant = null;
+      } else if (g.carried > 0) {
         this.#underpants[g.y * size + g.x] += g.carried;
         events.push({ type: "drop", clan: g.clan, id: g.id, count: g.carried });
         g.carried = 0;
       }
     }
     for (const g of awake) {
-      if (g.carried > 0 && this.#nextToBurrow(g)) {
+      if (!this.#nextToBurrow(g)) continue;
+      if (g.giant) {
+        const value = cfg.giant?.value ?? 0;
+        this.stashes[g.clan] += value;
+        events.push({ type: "deliver", clan: g.clan, id: g.id, count: value, giant: g.giant.id });
+        this.#giants = this.#giants.filter((p) => p !== g.giant);
+        g.giant = null;
+      } else if (g.carried > 0) {
         this.stashes[g.clan] += g.carried;
         events.push({ type: "deliver", clan: g.clan, id: g.id, count: g.carried });
         g.carried = 0;
@@ -512,8 +597,10 @@ export class Game {
       events.push({ type: "recruit", clan: c, id: g.id, x: g.x, y: g.y });
     }
 
-    // 9. Laundry.
-    for (const p of this.#laundry()) events.push({ type: "laundry", ...p });
+    // 9. Laundry, then giant underpants.
+    const batch = this.#laundry();
+    for (const p of batch.piles) events.push({ type: "laundry", ...p });
+    for (const p of batch.giants) events.push({ type: "giant", id: p.id, x: p.x, y: p.y });
 
     return events;
   }
@@ -590,7 +677,7 @@ export class Game {
       let count = 0;
       for (const d of AROUND) {
         const o = this.#gnomeAt(x + d.x, y + d.y);
-        if (o && o.clan !== clan && o.carried === 0) count++;
+        if (o && o.clan !== clan && !carrying(o)) count++;
       }
       if (count < fewest) {
         best = k;
@@ -606,7 +693,7 @@ export class Game {
 
   #tileGnome(clan: ClanId, id: number, k: number): Gnome {
     const x = k % this.#size;
-    return { clan, id, x, y: (k - x) / this.#size, hp: this.config.maxHp, carried: 0 };
+    return { clan, id, x, y: (k - x) / this.#size, hp: this.config.maxHp, carried: 0, giant: null };
   }
 
   #place(g: Gnome) {
@@ -619,14 +706,53 @@ export class Game {
   }
 
   /**
-   * Asks the laundry source what appears now, puts the piles down and returns
-   * them. Giant underpants in the batch are not placed yet.
+   * Asks the laundry source what appears now, puts the piles and any giant
+   * underpants down and returns them. Giant underpants are only placed when
+   * the config has them.
    */
-  #laundry(): Pile[] {
+  #laundry(): { piles: Pile[]; giants: GiantUnderpants[] } {
     const gnomes = this.#gnomes.flat().map(({ clan, id, x, y }) => ({ clan, id, x, y }));
-    const { piles } = this.#laundrySource.next({ turn: this.#turn, gnomes });
-    for (const p of piles) this.#underpants[p.y * this.#size + p.x] += p.underpants;
-    return piles;
+    const batch = this.#laundrySource.next({ turn: this.#turn, gnomes });
+    for (const p of batch.piles) this.#underpants[p.y * this.#size + p.x] += p.underpants;
+    const giants: GiantUnderpants[] = [];
+    if (this.config.giant) {
+      for (const p of batch.giants ?? []) {
+        const giant = { id: this.#nextGiant++, x: p.x, y: p.y, carrier: null };
+        this.#addGiant(giant);
+        giants.push(giant);
+      }
+    }
+    return { piles: batch.piles, giants };
+  }
+
+  #addGiant(giant: GiantUnderpants) {
+    if (this.#giants.some((p) => p.id === giant.id)) {
+      throw new Error(`two giant underpants with id ${giant.id}`);
+    }
+    this.#giants.push(giant);
+    this.#giants.sort((a, b) => a.id - b.id);
+  }
+
+  /** The giant underpants with the lowest id on the ground under a gnome, if any. */
+  #giantOnGround(g: Gnome): GiantUnderpants | undefined {
+    return this.#giants.find((p) => p.carrier === null && p.x === g.x && p.y === g.y);
+  }
+
+  /** How many other gnomes of its clan stand next to a gnome. */
+  #ownNextTo(g: Gnome): number {
+    let count = 0;
+    for (const d of AROUND) if (this.#gnomeAt(g.x + d.x, g.y + d.y)?.clan === g.clan) count++;
+    return count;
+  }
+
+  /** Every giant underpants, by id, as the state and the frames show them. */
+  #giantList(): Giant[] {
+    return this.#giants.map((p) => ({
+      id: p.id,
+      x: p.x,
+      y: p.y,
+      carrier: p.carrier ? { clan: p.carrier.clan, id: p.carrier.id } : null,
+    }));
   }
 }
 

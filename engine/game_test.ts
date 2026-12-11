@@ -3,8 +3,20 @@ import { DEFAULT_CONFIG } from "./config.ts";
 import { Game } from "./game.ts";
 import { rotate } from "./geometry.ts";
 import { Rng } from "./rng.ts";
-import { at, fixture, gnome, name, only, play, seatClan, symmetricMap } from "./testing.ts";
-import type { Event, Frame, GameMap, Orders } from "./types.ts";
+import type { Laundry } from "./laundry.ts";
+import {
+  at,
+  fixture,
+  gnome,
+  name,
+  only,
+  parseFixture,
+  play,
+  seatClan,
+  symmetricMap,
+  TEST_CONFIG,
+} from "./testing.ts";
+import type { Config, Event, Frame, GameMap, Orders, Pos } from "./types.ts";
 
 // ---------------------------------------------------------------------------
 // Start
@@ -742,6 +754,339 @@ Deno.test("laundry appears every `every` turns, with events", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Giant underpants
+// ---------------------------------------------------------------------------
+
+/** A laundry source that brings giant underpants on the turns given, and nothing else. */
+function giantLaundry(byTurn: Record<number, Pos[]>): Laundry {
+  return { next: ({ turn }) => ({ piles: [], giants: byTurn[turn] ?? [] }) };
+}
+
+/** OPEN with the given laundry source and config changes. */
+function withLaundry(laundry: Laundry, config: Partial<Config> = {}): Game {
+  const { map } = parseFixture(OPEN);
+  return new Game(map, { ...TEST_CONFIG, clans: 2, ...config }, 1, { stashes: [0, 0] }, {
+    laundry,
+  });
+}
+
+Deno.test("giant underpants appear in the Laundry step, with ids in order of appearance", () => {
+  const game = withLaundry(
+    giantLaundry({ 0: [{ x: 3, y: 3 }], 2: [{ x: 5, y: 5 }, { x: 4, y: 6 }] }),
+  );
+  const start = game.frame();
+  assertEquals(start.giants, [{ id: 1, x: 3, y: 3, carrier: null }]);
+  assertEquals(start.events, [], "no events before turn 1");
+  assertEquals(only(play(game), "giant"), []);
+  const events = play(game);
+  assertEquals(only(events, "giant"), [
+    { type: "giant", id: 2, x: 5, y: 5 },
+    { type: "giant", id: 3, x: 4, y: 6 },
+  ]);
+  assertEquals(game.frame().giants!.map((g) => g.id), [1, 2, 3]);
+});
+
+Deno.test("without giant underpants in the config, none appear", () => {
+  const game = withLaundry(giantLaundry({ 0: [{ x: 3, y: 3 }], 1: [{ x: 5, y: 5 }] }), {
+    giant: undefined,
+  });
+  assertEquals(game.frame().giants, []);
+  assertEquals(only(play(game), "giant"), []);
+  assertEquals(game.state(0).giants, []);
+  const { map, setup } = parseFixture(place(OPEN, { "3,3": "G" }));
+  assertThrows(() => new Game(map, { ...TEST_CONFIG, clans: 2, giant: undefined }, 1, setup));
+});
+
+Deno.test("plain laundry brings giant underpants only when the config has them", () => {
+  const map = symmetricMap(QUARTER);
+  const config = { ...DEFAULT_CONFIG, size: map.size, turns: 45 };
+  const none: Orders[] = [{}, {}, {}, {}];
+  const game = new Game(map, config, 3);
+  const old = new Game(map, { ...config, giant: undefined }, 3);
+  for (let turn = 1; turn <= 45; turn++) {
+    const giants = only(game.step(none), "giant");
+    assertEquals(giants.length, turn === 40 ? 1 : 0, `turn ${turn}`);
+    assertEquals(only(old.step(none), "giant"), []);
+  }
+  assertEquals(game.frame().giants!.length, 1);
+  assertEquals(old.frame().giants, []);
+  assertEquals(old.frame().underpants, game.frame().underpants, "the baskets are the same");
+});
+
+Deno.test("an empty-handed gnome picks up giant underpants before underpants on the tile", () => {
+  const game = fixture(place(OPEN, { "3,3": "a" }), {
+    giants: [{ x: 3, y: 3 }],
+    underpants: [{ x: 3, y: 3, underpants: 2 }],
+  });
+  const events = play(game, { a1: "pickup" });
+  assertEquals(only(events, "pickup"), [{ type: "pickup", clan: 0, id: 1, giant: 1 }]);
+  assertEquals(game.frame().underpants, [{ x: 3, y: 3, underpants: 2 }]);
+  assertEquals(game.frame().giants, [{ id: 1, x: 3, y: 3, carrier: { clan: 0, id: 1 } }]);
+  assertEquals(gnome(game, "a1"), {
+    clan: 0,
+    id: 1,
+    x: 3,
+    y: 3,
+    hp: 3,
+    carrying: true,
+    carried: 0,
+    giant: true,
+  });
+  // It carries nothing else.
+  assertEquals(only(play(game, { a1: "pickup" }), "pickup"), []);
+  assertEquals(game.frame().underpants, [{ x: 3, y: 3, underpants: 2 }]);
+  assertEquals(gnome(game, "a1")!.carried, 0);
+});
+
+Deno.test("of several giant underpants on a tile, the lowest id is picked up", () => {
+  const game = fixture(place(OPEN, { "3,3": "a", "5,5": "a" }), {
+    giants: [{ x: 5, y: 5 }, { x: 3, y: 3 }, { x: 3, y: 3 }],
+  });
+  const events = play(game, { a1: "pickup" });
+  assertEquals(only(events, "pickup"), [{ type: "pickup", clan: 0, id: 1, giant: 2 }]);
+  assertEquals(game.frame().giants!.map((g) => g.carrier), [null, { clan: 0, id: 1 }, null]);
+});
+
+Deno.test("a gnome carrying underpants cannot pick up giant underpants", () => {
+  const game = fixture(place(OPEN, { "3,3": "A", "5,5": "a" }), {
+    giants: [{ x: 3, y: 3 }, { x: 5, y: 5 }],
+    underpants: [{ x: 5, y: 5, underpants: 1 }],
+    config: { carryCap: 3 },
+  });
+  assertEquals(only(play(game, { a1: "pickup" }), "pickup"), []);
+  assertEquals(gnome(game, "a1")!.giant, false);
+  assertEquals(game.frame().giants!.map((g) => g.carrier), [null, null]);
+  // With room for more, it picks up the ordinary underpants instead.
+  const more = fixture(place(OPEN, { "3,3": "A" }), {
+    giants: [{ x: 3, y: 3 }],
+    underpants: [{ x: 3, y: 3, underpants: 1 }],
+    config: { carryCap: 3 },
+  });
+  assertEquals(only(play(more, { a1: "pickup" }), "pickup"), [{ type: "pickup", clan: 0, id: 1 }]);
+  assertEquals(gnome(more, "a1")!.carried, 2);
+  assertEquals(more.frame().giants![0].carrier, null);
+});
+
+Deno.test("a gnome carrying giant underpants cannot pick up underpants", () => {
+  const game = fixture(place(OPEN, { "3,3": "a" }), {
+    carriers: ["a1"],
+    underpants: [{ x: 3, y: 3, underpants: 1 }],
+    config: { carryCap: 3 },
+  });
+  assertEquals(only(play(game, { a1: "pickup" }), "pickup"), []);
+  assertEquals(gnome(game, "a1")!.carried, 0);
+  assertEquals(game.frame().underpants, [{ x: 3, y: 3, underpants: 1 }]);
+});
+
+Deno.test("a gnome carrying giant underpants moves only with two of its clan next to it", () => {
+  // a1 carries; a2 is next to it on a diagonal; b1 is an enemy next to it.
+  const rows = place(OPEN, { "4,4": "a", "3,5": "a", "4,3": "b" });
+  const config = { maxHp: 9 };
+  let game = fixture(rows, { carriers: ["a1"], config });
+  let events = play(game, { a1: "east" });
+  assertEquals(at(game, "a1"), [4, 4]);
+  assertEquals(only(events, "blocked"), [{ type: "blocked", clan: 0, id: 1, by: "helpers" }]);
+
+  // Two of its own, diagonals included, are enough. It takes the giant underpants along.
+  game = fixture(place(rows, { "5,5": "a" }), { carriers: ["a1"], config });
+  events = play(game, { a1: "east" });
+  assertEquals(at(game, "a1"), [5, 4]);
+  assertEquals(only(events, "blocked"), []);
+  assertEquals(game.frame().giants, [{ id: 1, x: 5, y: 4, carrier: { clan: 0, id: 1 } }]);
+
+  // The number of helpers comes from the config.
+  game = fixture(rows, {
+    carriers: ["a1"],
+    config: { ...config, giant: { value: 8, helpers: 1 } },
+  });
+  play(game, { a1: "east" });
+  assertEquals(at(game, "a1"), [5, 4]);
+
+  // Staying, picking up and dropping need no helpers and are not blocked.
+  game = fixture(rows, { carriers: ["a1"], config });
+  assertEquals(only(play(game, { a1: "stay" }), "blocked"), []);
+});
+
+Deno.test("helpers are counted where they stand at the start of the turn", () => {
+  // a2 carries; a1 and a3 stand next to it and walk away as it moves.
+  let game = fixture(place(OPEN, { "3,3": "a", "4,4": "a", "3,5": "a" }), { carriers: ["a2"] });
+  let events = play(game, { a1: "north", a2: "east", a3: "south" });
+  assertEquals(only(events, "blocked"), []);
+  assertEquals(at(game, "a2"), [5, 4]);
+
+  // a1 and a3 walk up to it as it moves: too late for this turn.
+  game = fixture(place(OPEN, { "2,3": "a", "4,4": "a", "2,5": "a" }), { carriers: ["a2"] });
+  events = play(game, { a1: "east", a2: "east", a3: "east" });
+  assertEquals(only(events, "blocked"), [{ type: "blocked", clan: 0, id: 2, by: "helpers" }]);
+  assertEquals(at(game, "a1"), [3, 3]);
+  assertEquals(at(game, "a2"), [4, 4]);
+  events = play(game, { a2: "east" });
+  assertEquals(only(events, "blocked"), []);
+  assertEquals(at(game, "a2"), [5, 4]);
+});
+
+Deno.test("a carrier without helpers fails every gnome lined up behind it", () => {
+  // a2 carries and walks east with a1 behind it, a1's only helper. b1 follows a1.
+  const game = fixture(place(OPEN, { "2,4": "b", "3,4": "a", "4,4": "a" }), {
+    carriers: ["a2"],
+  });
+  const events = play(game, { a1: "east", a2: "east", b1: "east" });
+  assertEquals(at(game, "a1"), [3, 4]);
+  assertEquals(at(game, "a2"), [4, 4]);
+  assertEquals(at(game, "b1"), [2, 4]);
+  assertEquals(only(events, "blocked"), [
+    { type: "blocked", clan: 0, id: 1, by: "own" },
+    { type: "blocked", clan: 0, id: 2, by: "helpers" },
+    { type: "blocked", clan: 1, id: 1, by: "enemy" },
+  ]);
+});
+
+Deno.test("a convoy moves together when the carrier has its helpers", () => {
+  // a2 carries; a1 behind it and a3 beside it all walk east.
+  const game = fixture(place(OPEN, { "3,4": "a", "4,4": "a", "4,5": "a" }), {
+    carriers: ["a2"],
+  });
+  const events = play(game, { a1: "east", a2: "east", a3: "east" });
+  assertEquals(only(events, "blocked"), []);
+  assertEquals([at(game, "a1"), at(game, "a2"), at(game, "a3")], [[4, 4], [5, 4], [5, 5]]);
+});
+
+Deno.test("a gnome carrying giant underpants deals no damage, and its helpers fight", () => {
+  const game = fixture(place(OPEN, { "3,3": "a", "4,3": "b", "4,4": "a" }), {
+    carriers: ["a1"],
+  });
+  const events = play(game);
+  assertEquals(only(events, "hit"), [
+    { type: "hit", clan: 0, id: 1, damage: 1, by: [{ clan: 1, id: 1 }] },
+    { type: "hit", clan: 0, id: 2, damage: 1, by: [{ clan: 1, id: 1 }] },
+    { type: "hit", clan: 1, id: 1, damage: 1, by: [{ clan: 0, id: 2 }] },
+  ]);
+});
+
+Deno.test("a carrier ordering drop puts the giant underpants on its tile", () => {
+  const game = fixture(place(OPEN, { "3,3": "a" }), { carriers: ["a1"] });
+  const events = play(game, { a1: "drop" });
+  assertEquals(only(events, "drop"), [{ type: "drop", clan: 0, id: 1, count: 0, giant: 1 }]);
+  assertEquals(game.frame().giants, [{ id: 1, x: 3, y: 3, carrier: null }]);
+  assertEquals(gnome(game, "a1")!.carrying, false);
+  assertEquals(gnome(game, "a1")!.giant, false);
+  assertEquals(game.frame().underpants, []);
+  // Empty-handed again, it fights, and can step off and pick it up again later.
+  play(game, { a1: "east" });
+  assertEquals(game.frame().giants, [{ id: 1, x: 3, y: 3, carrier: null }]);
+  play(game, { a1: "west" });
+  assertEquals(only(play(game, { a1: "pickup" }), "pickup"), [
+    { type: "pickup", clan: 0, id: 1, giant: 1 },
+  ]);
+});
+
+Deno.test("a knocked-out carrier drops the giant underpants on its tile", () => {
+  const game = fixture(place(OPEN, { "3,3": "a", "4,3": "b" }), {
+    carriers: ["a1"],
+    hp: { a1: 1 },
+  });
+  const events = play(game);
+  assertEquals(only(events, "knockout"), [
+    {
+      type: "knockout",
+      clan: 0,
+      id: 1,
+      x: 3,
+      y: 3,
+      droppedUnderpants: true,
+      dropped: 0,
+      wakes: 1 + TEST_CONFIG.sleepTurns,
+      by: [1],
+      giant: 1,
+    },
+  ]);
+  assertEquals(game.frame().giants, [{ id: 1, x: 3, y: 3, carrier: null }]);
+  assertEquals(game.frame().underpants, []);
+  // The enemy takes it.
+  play(game, { b1: "west" });
+  assertEquals(only(play(game, { b1: "pickup" }), "pickup"), [
+    { type: "pickup", clan: 1, id: 1, giant: 1 },
+  ]);
+  assertEquals(game.frame().giants, [{ id: 1, x: 3, y: 3, carrier: { clan: 1, id: 1 } }]);
+});
+
+Deno.test("a carrier next to its own burrow delivers the giant underpants for their value", () => {
+  // a1 carries and steps next to the burrow with a2 and a3 beside it.
+  const game = fixture(place(OPEN, { "2,3": "a", "3,3": "a", "3,4": "a" }), {
+    carriers: ["a1"],
+    giants: [{ x: 5, y: 5 }],
+    config: { giant: { value: 5, helpers: 2 } },
+  });
+  const events = play(game, { a1: "north" });
+  assertEquals(at(game, "a1"), [2, 2]);
+  assertEquals(only(events, "deliver"), [
+    { type: "deliver", clan: 0, id: 1, count: 5, giant: 2 },
+  ]);
+  assertEquals(game.stashes, [5, 0]);
+  assertEquals(game.frame().giants, [{ id: 1, x: 5, y: 5, carrier: null }], "it is gone");
+  assertEquals(gnome(game, "a1")!.carrying, false);
+  assertEquals(gnome(game, "a1")!.giant, false);
+});
+
+Deno.test("giant underpants are worth 8 by default and picked up next to the burrow go home at once", () => {
+  const game = fixture(place(OPEN, { "2,2": "a" }), { giants: [{ x: 2, y: 2 }] });
+  const events = play(game, { a1: "pickup" });
+  assertEquals(events.map((e) => e.type), ["pickup", "deliver"]);
+  assertEquals(only(events, "deliver"), [{ type: "deliver", clan: 0, id: 1, count: 8, giant: 1 }]);
+  assertEquals(game.stashes, [8, 0]);
+  assertEquals(game.frame().giants, []);
+});
+
+Deno.test("a carrier next to another clan's burrow does not deliver", () => {
+  const game = fixture(place(OPEN, { "6,2": "a" }), { carriers: ["a1"] });
+  assertEquals(only(play(game), "deliver"), []);
+  assertEquals(game.stashes, [0, 0]);
+  assertEquals(game.frame().giants![0].carrier, { clan: 0, id: 1 });
+});
+
+Deno.test("every clan sees every giant underpants, in view or not", () => {
+  const game = new Game(openMap(24), VISION_CONFIG, 1, {
+    gnomes: [
+      { clan: 0, x: 3, y: 3 },
+      { clan: 1, x: 20, y: 3, giant: true },
+      { clan: 1, x: 5, y: 4, giant: true },
+    ],
+    giants: [{ x: 12, y: 20 }],
+  });
+  const giants = [
+    { id: 1, x: 12, y: 20, carrier: null },
+    { id: 2, x: 20, y: 3, carrier: { clan: 1, id: 1 } },
+    { id: 3, x: 5, y: 4, carrier: { clan: 1, id: 2 } },
+  ];
+  for (let c = 0; c < 4; c++) assertEquals(game.state(c).giants, giants);
+  // Only the carrier in view is among the enemies.
+  assertEquals(game.state(0).enemies, [
+    { x: 5, y: 4, clan: 1, id: 2, carrying: true, carried: 0, giant: true },
+  ]);
+  assertEquals(game.state(1).gnomes.map((g) => [g.id, g.carrying, g.carried, g.giant]), [
+    [1, true, 0, true],
+    [2, true, 0, true],
+  ]);
+  assertEquals(game.frame().giants, giants);
+});
+
+Deno.test("an enemy carrying giant underpants is not counted against a spawn tile", () => {
+  const rows = [
+    "#########",
+    "#.......#",
+    "#.0.....#",
+    "#.......#",
+    "#.......#",
+    "#.......#",
+    "#......1#",
+    "#.......#",
+    "#########",
+  ];
+  const game = fixture(place(rows, { "4,4": "b" }), { stashes: [9, 0], carriers: ["b1"] });
+  assertEquals(only(play(game, {}, [0]), "recruit").map((e) => [e.x, e.y]), [[3, 3]]);
+});
+
+// ---------------------------------------------------------------------------
 // Vision
 // ---------------------------------------------------------------------------
 
@@ -874,8 +1219,10 @@ function turnEvent(e: Event, size: number, q: number): Event {
 
 Deno.test("every seat plays the same game when every clan plays the same way", () => {
   const map = symmetricMap(QUARTER);
+  // Giant underpants come to one quarter at a time, so they are left out here.
   const config = {
     ...DEFAULT_CONFIG,
+    giant: undefined,
     size: map.size,
     turns: 150,
     sleepTurns: 6,
