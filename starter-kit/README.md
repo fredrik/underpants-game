@@ -28,7 +28,6 @@ export TOKEN="my-secret-token"
 ## What is here
 
 - `PROMPT.md`: the instruction file for your agent
-- `docs/register-and-upload.md`: registering and uploading by hand, without an agent
 
 The kit is still being put together. It will also hold:
 
