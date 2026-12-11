@@ -56,7 +56,7 @@ Deno.test("a hauler convoy brings giant underpants home through a narrow corrido
   const hauler = await fresh("hauler");
   const game = haulGame();
   const events = play(game, () => hauler, 60);
-  assertEquals(game.stashes[0], 8);
+  assertEquals(game.stashes[0], TEST_CONFIG.giant!.value);
   assert(events.some((e) => e.type === "deliver" && e.giant === 1));
   // The carrier never tried to move without its helpers.
   assertEquals(events.filter((e) => e.type === "blocked"), []);
@@ -66,7 +66,7 @@ Deno.test("a hauler restarted mid-haul picks the convoy up again", async () => {
   const before = await fresh("hauler"), after = await fresh("hauler");
   const game = haulGame();
   const events = play(game, (turn) => (turn < 12 ? before : after), 60);
-  assertEquals(game.stashes[0], 8);
+  assertEquals(game.stashes[0], TEST_CONFIG.giant!.value);
   assertEquals(events.filter((e) => e.type === "blocked" && e.by === "helpers"), []);
 });
 
@@ -88,5 +88,5 @@ Deno.test("the hauler picks up giant underpants again after its carrier is knock
   // the helpers next to it knock it out in turn.
   const events = play(game, () => hauler, 80);
   assert(events.some((e) => e.type === "knockout" && e.clan === 0 && e.giant === 1));
-  assertEquals(game.stashes[0], 8);
+  assertEquals(game.stashes[0], TEST_CONFIG.giant!.value);
 });
