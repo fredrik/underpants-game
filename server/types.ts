@@ -89,7 +89,7 @@ export type TeamRoundSummary = {
     gnomeTurns: number;
     idleGnomeTurns: number;
     idleRate: number;
-    failedMoves: { wall: number; burrow: number; own: number; enemy: number };
+    failedMoves: { wall: number; burrow: number; own: number; enemy: number; helpers: number };
   };
   fights: {
     hitsGiven: number;

@@ -22,7 +22,7 @@ function makeTeamRound(
       gnomeTurns: 100,
       idleGnomeTurns: 10,
       idleRate: 0.1,
-      failedMoves: { wall: 0, burrow: 0, own: 0, enemy: 0 },
+      failedMoves: { wall: 0, burrow: 0, own: 0, enemy: 0, helpers: 0 },
     },
     fights: { hitsGiven: 0, hitsTaken: 0, knockoutsGiven, knockoutsTaken: 0 },
     ignoredOrders: { unknownGnome: 0, invalidAction: 0 },

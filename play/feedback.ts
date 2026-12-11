@@ -26,8 +26,8 @@ export type ClanFeedback = {
     gnomeTurns: number;
     /** Gnome-turns spent on `stay`, or with no valid order. */
     idleGnomeTurns: number;
-    /** Moves that failed, by what was in the way. */
-    failedMoves: { wall: number; burrow: number; own: number; enemy: number };
+    /** Moves that failed, by what was in the way. `helpers`: giant underpants without enough helpers. */
+    failedMoves: { wall: number; burrow: number; own: number; enemy: number; helpers: number };
   };
   fights: {
     hitsGiven: number;
@@ -56,7 +56,7 @@ export function feedback(replay: Replay, frames: Frame[]): ClanFeedback[] {
     movement: {
       gnomeTurns: 0,
       idleGnomeTurns: 0,
-      failedMoves: { wall: 0, burrow: 0, own: 0, enemy: 0 },
+      failedMoves: { wall: 0, burrow: 0, own: 0, enemy: 0, helpers: 0 },
     },
     fights: { hitsGiven: 0, hitsTaken: 0, knockoutsGiven: 0, knockoutsTaken: 0 },
     ignoredOrders: { unknownGnome: 0, invalidAction: 0 },
