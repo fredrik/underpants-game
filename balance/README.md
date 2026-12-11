@@ -70,3 +70,33 @@ At 4 a convoy barely pays: three gnomes for 20 to 40 turns gather about as much.
 | raider / fighter / hauler / starter | 1.76 / 1.05 / 2.04 / 1.15 | 36.2 / 32.8 / 38.1 / 33.8 | 1.89 / 0.04 / 1.66 / 0.03 |
 
 Traced over 100 games of raider, hauler and two starters (same game numbers): the raider knocks out 0.30 hauler carriers and 0.19 starter carriers a game and delivers 0.22 giant underpants a game that another clan had carried. The hauler picks up 2.0 a game. Robbing a convoy works but does not pay on its own: the raider's stash is no better than the hauler's, because the hunt pulls gnomes off gathering and the two clans race for the same giant underpants on the ground. A convoy is hard to rob, since its helpers fight for it and the carrier needs three hits.
+
+## Oracles: what cracking the pattern is worth
+
+`balance/clans/oracle-*.ts` are the starter clan told secrets it should not have, to measure how much each part of the hidden pattern is worth. They read `engine/pattern/` and the seed, so they are for measuring only. They change only the state the starter is shown (see `balance/clans/_oracle.ts`):
+
+- `oracle-map` knows the whole map from turn 1: every wall is listed in `walls`, so the starter plans paths and targets on the real map.
+- `oracle-laundry` knows the seed. At turn 1 it rebuilds the map and plays the server's laundry ahead in a shadow copy, which gives every basket of the walk, the washing machine and clotheslines exactly. Where nobody looks depends on where gnomes stand, so that rule is replayed from the start before each batch, fed the gnomes the clan has seen (its own and enemies in view) and, for the turns still to come, where they stand now. That forecast is only close.
+- `oracle-rule` is the honest version: it knows the rule and its parameters from the game number, but not the seed or the map. It guesses from the baskets it sees land. Walk: one step on in the heading from the last basket seen. Washing machine: the state from a clock of the stretch length, re-synced by the size of every basket seen landing, and a gnome waiting where it sees most of that state's area. Clotheslines: the line (worked out on an open map) and the cursor a stride on from the last basket seen. Where nobody looks: the least looked-at spot near home, by the looks it knows of.
+- `oracle-rule-map` is `oracle-rule` with the map: walls shown to the starter, and the rule's geometry on the real map.
+- `oracle-both` is `oracle-map` and `oracle-laundry` together.
+
+A forecast becomes a fake pile of the basket's size at its spot, `lead` = 10 turns before it lands, so the starter's gnomes go and wait on it. Only copies at most 12 steps farther from the clan's burrow than from another are faked. The lead and that margin were tuned on games 5000 to 5399; 10 and 12 were best for both forecasters. None of them does anything with giant underpants, because the starter does not carry them. All stay under 1 ms per turn on average and 15 ms at worst when run on one worker (the max ms in the reports below is the harness' parallel workers and JIT warm-up, and plain starters show the same).
+
+2026-12-11, 400 games each (games 1000 to 1399), pattern laundry and maps, against three starters (or three `fair:starter` in the fair lines). Points; a clan playing as well as the others gets 1.50.
+
+| Clan | Points | Points, fair | Clotheslines | Machine | Nobody | Walk |
+|---|---|---|---|---|---|---|
+| starter (baseline, 4 × fair) | 1.50 | 1.50 | 1.50 | 1.50 | 1.50 | 1.50 |
+| oracle-map | 1.36 ±0.05 | 1.67 ±0.05 | 1.78 | 1.66 | 1.51 | 1.75 |
+| oracle-laundry | 2.14 ±0.05 | 2.16 ±0.05 | 1.97 | 2.69 | 1.44 | 2.55 |
+| oracle-rule | 1.60 ±0.05 | 1.53 ±0.05 | 1.66 | 1.50 | 1.23 | 1.75 |
+| oracle-rule-map | 1.62 ±0.05 | 1.57 ±0.06 | 1.59 | 1.75 | 1.02 | 1.92 |
+| oracle-both | 2.09 ±0.05 | 2.17 ±0.05 | 1.84 | 2.65 | 1.61 | 2.58 |
+
+The rule columns are from the fair runs, 100 games each, ±0.06 to ±0.11. Use the fair runs for anything per rule: seats turn every game and the rule changes every game, both in a cycle of four, so without `fair:` a clan plays every game of a rule from the same seat, and the starter's seat bias lands in the rule columns (in the plain run, `oracle-map` gets 0.77 on the walk and 1.84 on clotheslines).
+
+- **Knowing the seed is worth about two thirds of a point a game.** Exact foreknowledge of the washing machine and the walk lifts the starter from 1.50 to about 2.6, clotheslines to about 2.0. A forecast of where nobody looks, from what the clan can see, is worth nothing.
+- **Knowing only the rule is worth little to a clan that just waits where the next basket should land.** Our simple predictors gain about 0.1 points a game, most on the walk and clotheslines, and lose on where nobody looks, where a wrong guess pulls gnomes away from real underpants. The gap to the seed oracle is what better prediction could still win, so a team that cracks a rule has room to gain, but needs more than a naive forecast.
+- **The map alone is worth little.** The starter never walks into a wall even without it, since it sees walls 6 tiles ahead and sight goes through walls. The fair run gives +0.17, the plain run −0.14, so call it zero to a sixth of a point. It adds a little to the rule oracle, nothing to the seed oracle.
+- **Giant underpants** are not measured: the starter does not carry them, so their schedule is worth nothing to it.
