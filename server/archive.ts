@@ -5,7 +5,7 @@
 //
 // Lines, in order:
 //
-//   {"t":"game","g":17,"r":3,"seed":123,"size":48,"turns":300,"clans":4,
+//   {"t":"game","g":17,"r":3,"size":48,"turns":300,"clans":4,
 //    "burrows":[{"x":5,"y":5},...],"map":["####...",...]}
 //   {"t":"laundry","n":0,"x":20,"y":21,"u":2}           laundry before turn 1
 //   {"t":"pos","n":0,"c":0,"id":1,"x":6,"y":6}           gnomes before turn 1
@@ -64,7 +64,6 @@ export function archiveLines(
     t: "game",
     g: meta.game,
     r: meta.round,
-    seed: replay.seed,
     size: replay.map.size,
     turns: replay.config.turns,
     clans: replay.config.clans,

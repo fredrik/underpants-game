@@ -18,6 +18,11 @@ import { gameSeed, type MatchEntrant, type ScheduledGame, scheduleRound } from "
 import type { ServerStore } from "./store.ts";
 import type { GameFeedbackDocument, GameSummary, RoundSummary, TeamRoundSummary } from "./types.ts";
 
+/** A fresh seed for a clan's Math.random, unrelated to the game's seed. */
+function clanSeed(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0];
+}
+
 /** Makes the map for a game from its number and seed. */
 export type MapMaker = (game: number, seed: number, config: Config) => GameMap;
 
@@ -356,7 +361,9 @@ export class RoundCoordinator {
     const referenceSeats = scheduled.entrants.map((e) => e.isReference);
 
     const runners = await Promise.all(
-      scheduled.entrants.map((e) => ClanRunner.start(e.file, { seed: scheduled.seed, budget })),
+      // Clans get a random number generator of their own, not seeded from the game's seed,
+      // so a clan cannot learn the seed from Math.random.
+      scheduled.entrants.map((e) => ClanRunner.start(e.file, { seed: clanSeed(), budget })),
     );
     const turnErrors: TurnError[][] = runners.map(() => []);
     const players = runners.map((runner, seat) => recordingPlayer(runner, turnErrors[seat]));

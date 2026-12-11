@@ -84,6 +84,8 @@ We are deliberate about which mechanics we spell out to contestants and which st
 - **Burrow spawn tile:** contestants are told that waking and recruited gnomes appear on an open tile next to their burrow, avoiding enemies when possible. Internally, the server picks the free tile among the 8 around the burrow with the fewest adjacent enemy fighters, breaking ties in a fixed clockwise order rotated with the map's four-fold symmetry.
 - **Laundry:** hidden on purpose and meant to be cracked (see "The hidden pattern"). Contestants are told only that the laundry does not land just anywhere. Amounts are tuned against four starter clans: they should run short of underpants, so that a clan gains by reaching a basket first rather than by hauling alongside the others, while recruiting the first few gnomes still pays.
 - **Map generation:** contestants know the symmetry, full connectivity and minimum passage width; the layout algorithm stays a server detail.
+- **Giant underpants:** contestants can see that they exist (they are in every clan's state and on the big screen), but are not told what they are worth or that a carrier needs two helpers to move. Both show in the event archive (a delivery of 8, moves blocked by `helpers`) for teams that look.
+- **Seeds:** a game's seed never leaves the server, since it drives the laundry's noise. Clans' `Math.random` is seeded from a fresh random number, not from the game's seed.
 
 ### Winning
 
