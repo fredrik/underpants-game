@@ -798,12 +798,12 @@ Deno.test("a clan sees the 13 x 13 square around each of its gnomes", () => {
   assertEquals(s.walls, [{ x: 12, y: 4 }, { x: 17, y: 10 }, { x: 12, y: 16 }, { x: 16, y: 16 }]);
   assertEquals(s.underpants, [{ x: 4, y: 4, underpants: 2 }, { x: 18, y: 10, underpants: 5 }]);
   assertEquals(s.enemies, [
-    { x: 16, y: 4, clan: 1, id: 1, carrying: false, carried: 0 },
-    { x: 4, y: 16, clan: 2, id: 1, carrying: true, carried: 1 },
+    { x: 16, y: 4, clan: 1, id: 1, carrying: false, carried: 0, giant: false },
+    { x: 4, y: 16, clan: 2, id: 1, carrying: true, carried: 1, giant: false },
   ]);
   assertEquals(s.gnomes, [
-    { id: 1, x: 10, y: 10, hp: 3, carrying: false, carried: 0 },
-    { id: 2, x: 12, y: 10, hp: 3, carrying: false, carried: 0 },
+    { id: 1, x: 10, y: 10, hp: 3, carrying: false, carried: 0, giant: false },
+    { id: 2, x: 12, y: 10, hp: 3, carrying: false, carried: 0, giant: false },
   ]);
 });
 

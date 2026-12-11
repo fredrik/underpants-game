@@ -13,8 +13,7 @@
 // in a fixed order (clan, then id), which also fixes the order of events.
 
 import { AROUND, rotateOffset, STEP } from "./geometry.ts";
-import { drawLaundry, laundrySpots, type Spot } from "./laundry.ts";
-import { Rng } from "./rng.ts";
+import { type Laundry, plainLaundry } from "./laundry.ts";
 import type {
   Action,
   Blocker,
@@ -53,6 +52,16 @@ export type Setup = {
   stashes?: number[];
 };
 
+/** What a game is besides its map, config and seed. */
+export type GameOptions = {
+  /** Where laundry appears. Plain random laundry from the seed if left out. */
+  laundry?: Laundry;
+  /** The game's number, which the clans see. 0 if left out. */
+  game?: number;
+  /** Team names, by clan, which the clans see. Empty names if left out. */
+  teams?: string[];
+};
+
 /**
  * The order the 8 tiles around a burrow are tried in for starting gnomes,
  * wakes and recruits, as steps through `AROUND` from the start direction:
@@ -83,12 +92,19 @@ export class Game {
   /** By clan: the 8 tiles next to its burrow in spawn tie-break order. */
   #ring: number[][];
   #events: Event[] = [];
-  #rng: Rng;
-  #spots: Spot[];
+  #laundrySource: Laundry;
+  #number: number;
+  #teams: string[];
   #seen: Uint32Array;
   #seenMark = 0;
 
-  constructor(map: GameMap, config: Config, seed: number, setup?: Setup) {
+  constructor(
+    map: GameMap,
+    config: Config,
+    seed: number,
+    setup?: Setup,
+    options: GameOptions = {},
+  ) {
     const size = map.size;
     if (map.rows.length !== size || map.rows.some((r) => r.length !== size)) {
       throw new Error("map rows do not match its size");
@@ -160,9 +176,10 @@ export class Game {
       }
     }
 
-    this.#rng = new Rng(seed).fork();
-    this.#spots = laundrySpots(map, config.laundry);
-    this.#laundry(config.laundry.first);
+    this.#number = options.game ?? 0;
+    this.#teams = options.teams?.slice() ?? new Array(clans).fill("");
+    this.#laundrySource = options.laundry ?? plainLaundry(map, config, seed, this.#number);
+    this.#laundry();
   }
 
   /** Turns played so far; 0 at the start. */
@@ -215,6 +232,7 @@ export class Game {
           id: g.id,
           carrying: g.carried > 0,
           carried: g.carried,
+          giant: false,
         });
       }
     }
@@ -225,6 +243,8 @@ export class Game {
       clan,
       carryCap: this.config.carryCap ?? 1,
       burrows: this.map.burrows.map((b) => ({ x: b.x, y: b.y })),
+      game: this.#number,
+      teams: this.#teams.slice(),
       turn: this.#turn + 1,
       stashes: this.stashes.slice(),
       gnomes: own.map((g) => ({
@@ -234,6 +254,7 @@ export class Game {
         hp: g.hp,
         carrying: g.carried > 0,
         carried: g.carried,
+        giant: false,
       })),
       sleeping: this.#sleeping[clan]
         .map((s) => ({ id: s.id, wakes: s.wakes }))
@@ -241,6 +262,7 @@ export class Game {
       enemies,
       walls,
       underpants,
+      giants: [],
     };
   }
 
@@ -491,10 +513,7 @@ export class Game {
     }
 
     // 9. Laundry.
-    const every = cfg.laundry.every;
-    if (every > 0 && turn % every === 0) {
-      for (const p of this.#laundry(cfg.laundry.baskets)) events.push({ type: "laundry", ...p });
-    }
+    for (const p of this.#laundry()) events.push({ type: "laundry", ...p });
 
     return events;
   }
@@ -599,15 +618,13 @@ export class Game {
     list.sort((a, b) => a.id - b.id);
   }
 
-  /** Puts `baskets` baskets in every quarter and returns the new piles. */
-  #laundry(baskets: number): Pile[] {
-    const piles = drawLaundry(
-      this.#spots,
-      this.#size,
-      baskets,
-      this.config.laundry.underpants,
-      this.#rng,
-    );
+  /**
+   * Asks the laundry source what appears now, puts the piles down and returns
+   * them. Giant underpants in the batch are not placed yet.
+   */
+  #laundry(): Pile[] {
+    const gnomes = this.#gnomes.flat().map(({ clan, id, x, y }) => ({ clan, id, x, y }));
+    const { piles } = this.#laundrySource.next({ turn: this.#turn, gnomes });
     for (const p of piles) this.#underpants[p.y * this.#size + p.x] += p.underpants;
     return piles;
   }
