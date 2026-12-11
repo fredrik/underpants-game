@@ -2,6 +2,7 @@
 // records what the engine was given, which is all a replay needs.
 
 import { Game } from "../engine/game.ts";
+import { type LaundryMaker, plainLaundry } from "../engine/laundry.ts";
 import type {
   ClanTurn,
   Config,
@@ -24,9 +25,21 @@ export type GameSetup = {
   config: Config;
   budget: TimeBudget;
   map: GameMap;
-  /** Team names, by clan. */
+  /** Team names, by clan. The clans see them in their state. */
   teams: string[];
+  /** The game's number, which the clans see. 0 if left out, as in local games. */
+  game?: number;
+  /** Where laundry appears. Plain random laundry if left out. */
+  laundry?: LaundryChoice;
 };
+
+/**
+ * A laundry source and the kind the replay records for it. A `pattern` replay
+ * can only be played back by someone who has the same maker.
+ */
+export type LaundryChoice = { kind: "plain" | "pattern"; make: LaundryMaker };
+
+export const PLAIN_LAUNDRY: LaundryChoice = { kind: "plain", make: plainLaundry };
 
 /**
  * Plays the game to the end and returns its replay. `onFrame` gets frame 0 and
@@ -38,10 +51,16 @@ export async function playGame(
   onFrame?: (frame: Frame) => void,
 ): Promise<Replay> {
   const { seed, config, budget, map, teams } = setup;
+  const number = setup.game ?? 0;
+  const laundry = setup.laundry ?? PLAIN_LAUNDRY;
   if (players.length !== config.clans || teams.length !== config.clans) {
     throw new Error(`a game needs ${config.clans} clans`);
   }
-  const game = new Game(map, config, seed);
+  const game = new Game(map, config, seed, undefined, {
+    laundry: laundry.make(map, config, seed, number),
+    game: number,
+    teams,
+  });
   const turns: ClanTurn[][] = [];
   onFrame?.(game.frame());
   while (!game.over) {
@@ -51,7 +70,17 @@ export async function playGame(
     turns.push(asked);
     onFrame?.(game.frame());
   }
-  return { version: 1, seed, config, budget, map, teams, turns };
+  return {
+    version: 1,
+    seed,
+    config,
+    budget,
+    map,
+    teams,
+    game: number,
+    laundry: laundry.kind,
+    turns,
+  };
 }
 
 /**
