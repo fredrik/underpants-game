@@ -2,31 +2,49 @@
 
 A quick guide to getting your team on the server, uploading your clan, and reading results.
 
-Set your server address, team name, and secret token once in your terminal:
+Set your server address and the team name you want once in your terminal:
 
 ```sh
 export SERVER="http://127.0.0.1:8080"
 export TEAM="my-team"
-export TOKEN="my-secret-token"
 ```
 
 ---
 
 ## 1. Register your team
 
-> **Skip this step** if the organizer already gave you a team name and token.
+> **Skip this step** if the organizer already gave you a team name and token. Set `TOKEN` to that token instead.
 
-If you have the admin token (for example during a local test or dry run), register your team:
+Send the server your team name:
 
 ```sh
-curl -s -X POST "$SERVER/api/admin/teams" \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
+curl -s -X POST "$SERVER/api/teams" \
   -H "Content-Type: application/json" \
-  -d "{\"name\": \"$TEAM\", \"token\": \"$TOKEN\"}" | jq
+  -d "{\"name\": \"$TEAM\"}" | jq
 ```
 
-- Team names must be 1–32 characters using lowercase letters, digits, `-`, or `_`.
-- Tokens must be at least 4 characters.
+The reply holds your token:
+
+```json
+{
+  "team": "my-team",
+  "token": "0dae785034101c908906e3618a2491a4",
+  "activeVersion": 0,
+  "activeFromRound": 1
+}
+```
+
+Keep it. Every other command in this guide needs it:
+
+```sh
+export TOKEN="0dae785034101c908906e3618a2491a4"
+```
+
+- **The token is shown once.** The server cannot show it again. Save it somewhere that outlasts your terminal, and out of anything you share. If it is lost, ask the organizer for a new one.
+- Team names must be 1–32 characters using lowercase letters, digits, `-`, or `_`, starting with a letter or digit. Names starting with `house-` are reserved.
+- **`409 Conflict`:** the name is taken. Pick another.
+- **`403 Forbidden`:** the server wants a join code, is full, or does not let teams register themselves. The reply says which. If the organizer gave out a join code, send it along: `{"name": "my-team", "code": "the-join-code"}`.
+- **`423 Locked`:** registration is closed for the final.
 - Your team starts immediately with the starter clan (`v0`), so you are live on the ladder from the very next round.
 
 ---
