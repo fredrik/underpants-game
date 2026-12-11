@@ -6,69 +6,82 @@ This is the server's laundry (DESIGN.md, "The hidden pattern"): laundry that loo
 
 ## The common frame
 
-- **The drawing quarter** is clan 0's quarter, the north-west one: `x < 24` and `y < 24` on a 48 × 48 map. Every rule picks spots there, and every basket appears at that spot and its three quarter turns, so every batch is the same for every seat. Quarter `q` is clan `q`'s quarter: the spot turned `q` times clockwise.
-- **Legal spots** are those of `laundrySpots`: the tile and its three turned copies are open, not a burrow and not next to a burrow.
-- **The game number `g`** picks the rule and its parameters. The seed only adds noise inside the rule. The same map, config, seed and game number always give the same laundry (for the last rule, given the same gnome moves).
-- Below, `g % n` is the remainder and `g // 4` is `floor(g / 4)`, which counts the games of the same rule.
+- **The drawing quarter** is clan 0's quarter, the north-west one: `x < 24` and `y < 24` on a 48 × 48 map. Its burrow is near the middle of it, around (12, 12); maps are random, so it varies a little. Every rule picks spots there, and every basket appears at that spot and its three quarter turns, so every batch is the same for every seat. Quarter `q` is clan `q`'s quarter: the spot turned `q` times clockwise.
+- **The same surface for every rule.** Every rule drops baskets exactly as plain laundry does: two baskets of 2 underpants before turn 1, then one basket of 2 at the end of every 15th turn. That is 22 baskets and 44 underpants per quarter per game, whatever the rule. Counting, timing and basket sizes say nothing about the rule: only where the baskets land does.
+- **Basket numbers.** The opening's two are baskets 0 and 1; the one after turn `15m` is basket `m + 1`.
+- **Every rule is a path.** For each game the rule gives a point in the drawing quarter for every basket number, its *aim*, from the game number alone. Below, `u(θ)` is a step of one tile towards compass bearing `θ`: `(sin θ, −cos θ)`, so 0° is north (towards `y = 0`) and 90° east.
+- **Landing (the only randomness).** A basket lands at its aim rounded, moved by a random −1, 0 or +1 in each of x and y (from the seed), then on the nearest legal spot (straight-line distance, ties at random; the opening's second basket avoids the first). **Legal spots** are those of `laundrySpots`: the tile and its three turned copies are open, not a burrow and not next to a burrow. On block maps 99 to 100% of baskets landed within 2 tiles of their aim; on the random maps the share is a little lower where walls are thick.
+- **The game number `g`** picks the rule and every parameter. `g % n` is the remainder, and `k = g // 4 = floor(g / 4)` counts the games of the same rule. The same map, seed and game number always give the same laundry. No rule looks at the gnomes.
 
 ## Which rule
 
-| `g % 4` | Rule | Cadence (per quarter) | Underpants per quarter per game |
-|---|---|---|---|
-| 0 | Where nobody looks | Before turn 1 and every 30 turns: 2 baskets of 2 | 44 |
-| 1 | The walk | Before turn 1: 2 baskets of 2. Every 15 turns: 1 basket of 2 | 44 |
-| 2 | The washing machine | Irregular: baskets of 1, 2 or 3 depending on the state, none while drying | 40 to 47 |
-| 3 | Clotheslines | Before turn 1: 2 baskets of 2. Every 21 turns: 1 basket of 3 | 46 |
+| `g % 4` | Rule | Shape in one quarter |
+|---|---|---|
+| 0 | The clock | An arc round the middle of the map (the quarter's inner corner), sweeping across and starting over |
+| 1 | The walk | Loops that drift across the quarter and wrap round its edges |
+| 2 | The washing machine | Four rings round one point, one basket on each in turn, jumping round |
+| 3 | Clotheslines | Two crossing straight lines, baskets on each in turn |
 
-Plain laundry gives 44. Every round of four or more consecutive games has all four rules.
+Every round of four or more consecutive games has all four rules.
 
 ## 1. The walk (`g % 4 == 1`)
 
-A walker wanders around the drawing quarter, and each basket lands where it is.
+A walker loops round the drawing quarter, blown by the wind, and each basket is aimed where it stands.
 
-- **Parameters:** `step = 3 + g % 5` tiles (3 to 7) and `heading = (g // 4) % 8`, a compass direction in the drawing quarter's frame: 0 north, 1 north-east, 2 east, and so on clockwise. Consecutive walk games turn the heading 45° clockwise and shorten the step by one, from 3 back round to 7.
-- **Start:** a random legal spot.
-- **Each batch:** the walker moves `step` tiles at the angle `heading × 45°`, give or take a uniform random 40°. North is towards `y = 0`. It wraps round the quarter like a torus: going off one side of the 24 × 24 quarter brings it back on the other.
-- **Landing:** the walker's position rounded, moved by a random −1, 0 or +1 in each of x and y, then snapped to the nearest legal spot.
-- **Before turn 1:** a basket where the walker starts, then one step, then a second basket.
-
-In each team's own frame the walk looks the same, because the four copies are turned with the quarters: heading "north" in the drawing quarter is "away from the middle, past my burrow" for every seat.
+- **Parameters:**
+  - start `S = (2 + (7k mod 20), 2 + ((11k + 5) mod 20))`
+  - first heading `h = 45° × (k mod 8)`
+  - turn `τ = 60° + 15° × (g mod 3)` (60°, 75° or 90°), clockwise when `k` is even, anticlockwise when it is odd
+  - step `s = 4 + g mod 5` tiles (4 to 8)
+  - wind `w = 1.5 × u(h + 90°)`: 1.5 tiles a step, to the right of the first heading
+- **Path:** `P₀ = S`, and `P(i+1) = wrap(P(i) + s × u(h ± i × τ) + w)`. The aim of basket `i` is `P(i)`.
+- **Wrap:** the quarter inside its edge wall is a torus: each coordinate is kept in `[0.5, 23.5)` (`0.5 + (v − 0.5) mod 23`), so it rounds to tiles 1 to 23.
+- Without the wind the walker would go round a circle of radius `s / (2 sin(τ/2))` (3 to 8 tiles) for ever; the wind makes the circle drift 1.5 tiles a step, 30 tiles a game, so the loops cross the quarter and wrap.
 
 ## 2. The washing machine (`g % 4 == 2`)
 
-The laundry room runs through four hidden states, always in the order **wash, spin, dry, fold**, round and round.
+A drum turns, and the machine runs four programmes in a fixed order, **wash, spin, dry, fold**, one basket each, round and round. Each programme puts its basket on its own ring round the drum's centre and turns the drum at its own pace.
 
-| State | Baskets | Where |
+| Programme | Ring radius (tiles) | Drum turn after its basket |
 |---|---|---|
-| wash | 1 underpants, about every 5.6 turns | Near the borders between quarters: within 3.5 tiles of a border and at least 6 from the middle |
-| spin | 2 underpants, about every 11 turns | The outer part of the map: within 6 tiles of the map's edge (Chebyshev distance from the middle at least 17.5) |
-| dry | none | |
-| fold | 3 underpants, about every 17 turns | The middle: Chebyshev distance from the middle at most 8 |
+| wash | 4.5 | 100° + extra |
+| spin | 8.5 | 170° + extra |
+| dry | 6.5 | 60° + extra |
+| fold | 2.5 | 130° + extra |
 
-- **Parameters:** each state lasts about `length = 15 + 5 × (g % 3)` turns (15, 20 or 25), and the game starts in state `(g // 4) % 4` of the order above (0 wash, 1 spin, 2 dry, 3 fold).
-- **Noise:** each stretch of a state lasts `length` plus a uniform whole number between −20% and +20% of it. The errors add up, so the machine drifts out of step with a fixed clock as the game goes on: after 10 states the drift is typically 5 to 10 turns.
-- **Pace:** the machine earns 0.18 underpants per turn outside dry and pays them out in baskets of the current state's size whenever it has enough. It starts with 4, so the first state opens with baskets (4 of 1 in wash, 2 of 2 in spin, 1 of 3 in fold; a dry start saves them for fold). Leftover credit carries from one state to the next.
-- **Spots:** uniform among the state's legal spots.
+- **Parameters:**
+  - first programme `(k mod 4)` (0 wash, 1 spin, 2 dry, 3 fold); basket `i` is programme `(k + i) mod 4`
+  - drum centre `C = (12, 12) + 3 × u(45° × ((k + 3) mod 8))`: three tiles off the middle of the quarter (12, 12), not the burrow itself, so the rule needs only the game number
+  - first angle `φ₀ = 30° × (g mod 7)`
+  - extra `= 10° × (g mod 5)` (0° to 40°)
+  - the drum turns clockwise unless `g mod 3 == 1`
+- **Aim of basket `i`:** `C + r(programme) × u(φᵢ)`, and then the drum turns: `φ(i+1) = φᵢ ± (turn of the programme + extra)`.
+- Consecutive baskets are on different rings and 60° to 210° apart round the drum, so they jump about; every fourth basket is on the same ring.
 
 ## 3. Clotheslines (`g % 4 == 3`)
 
-Baskets land on lines between neighbouring burrows and move along them.
+Two clotheslines cross the drawing quarter. Baskets are hung on each line in turn, and on each line a peg moves along by a fixed stride every time that line gets a basket.
 
-- **Walking distance** `d_c(t)` is the number of steps (north, east, south, west) from burrow `c` to tile `t` over open tiles, never through a burrow.
-- **A clothesline** between burrow `a` and its clockwise neighbour `b = (a + 1) % 4` is every tile where `a` and `b` are the two nearest burrows by walking distance and `d_a − d_b == offset`. On an open map it is a straight line one tile wide, parallel to the border between the two quarters. Walls bend it. `d_a − d_b` is always odd on these maps, which is why the offsets are odd.
-- **Parameters:** `offset = 2 × ((g // 4) % 4) − 3`, so −3, −1, 1 or 3. Negative is nearer the anticlockwise burrow `a`, positive nearer `b`. In the drawing quarter, −3 and −1 are the columns at about x = 22 and x = 23, and 1 and 3 are the rows at about y = 23 and y = 22. `stride = 2 + g % 5`, from 2 to 6.
-- **Position along the line** is walking distance from the middle of the map (from the open tiles of the central 4 × 4 block). In the drawing quarter the line runs from the middle out to the map's edge.
-- **Each batch:** a cursor moves `stride` further out along the line and starts again from the middle after the far end (modulo the line's length). The basket lands on a line spot whose distance from the middle is nearest to the cursor's, give or take 1, ties broken at random.
-- **Start:** the cursor starts at a random place. Before turn 1: a basket at the cursor, then one stride, then another.
+- **Parameters:**
+  - crossing `X = (6 + 3 × (g mod 5), 6 + 3 × (k mod 5))`
+  - bearing of line a: `α = 15° + 30° × (k mod 6)` (15° to 165°, never along a row or column)
+  - bearing of line b: `β = α + 40° + 10° × (g mod 7)` (40° to 100° from line a)
+  - stride `σ = 3 + g mod 3` tiles (3 to 5)
+  - pegs start at `pegA = (5 + 3k) mod 11` and `pegB = (2 + 5k) mod 11` tiles
+- **A line** is the straight line through `X` at its bearing, from where it enters the square `1 ≤ x, y ≤ 23` to where it leaves, measured from its north end (its west end if it were level). Call its length `L`.
+- **Aim of basket `i`:** even `i` on line a at `(pegA + (i/2) × σ) mod L` tiles from its north end; odd `i` on line b at `(pegB + ((i−1)/2) × σ) mod L`.
+- Unlike the old clotheslines, these do not run along the open strips between quarters: they cut across the quarter, and the baskets snap to the open tiles next to the line.
 
-## 4. Where nobody looks (`g % 4 == 0`)
+## 4. The clock (`g % 4 == 0`)
 
-Baskets land where gnomes have looked least over the last turns. It is the only rule the clans can steer.
+A clock hand turns round the middle of the map, and each basket is aimed at its tip, turned into the drawing quarter. Its length swings in and out as it goes.
 
-- **Parameters:** `reach = 1 + g % 3` (1 to 3) and `window = 10 + 10 × (g % 5)` turns (10 to 50).
-- **Looks:** at each Laundry step (before turn 1 and after every turn), every awake gnome of every clan looks at every tile within `reach` of it, diagonals included: a `(2 × reach + 1)`-tile square. Each look counts for the tile's turned copy in the drawing quarter, so a spot's count is the sum over the tile and its three turned copies, from all four clans. Counts older than `window` steps drop out.
-- **Choosing:** the legal spots are ranked by their count. A basket lands on a uniformly random spot among those tied for the lowest count, or among the six lowest if fewer than six are tied. The second basket of a batch avoids the first.
-- In practice that means corners and dead ends nobody has been near, and, once clans know the rule, an area a clan has deliberately kept clear.
+- **Parameters:**
+  - first angle `θ₀ = 15° × (k mod 6)`
+  - pace `ω = 36° + 4° × (g mod 5)` (36° to 52°) per basket, clockwise when `k` is even
+  - length `R = 10 + 3 × (g mod 3)` (10, 13 or 16 tiles), swing `A = 4` tiles, beat `β = 40° + 20° × (k mod 3)`
+- **Aim of basket `i`:** `M + rᵢ × u(270° + ((θ₀ ± i × ω) mod 90°))`, where `M = (23.5, 23.5)` is the middle of the map and `rᵢ = R + A × cos(i × β)`.
+- Turned into the north-west quarter the hand only ever points between west (270°) and north (360°): every quarter turn it starts over from the west seam. Near the seams the baskets are about as close to a neighbour as to the clan, so they are contested.
 
 ## Giant underpants
 
@@ -76,7 +89,7 @@ Four per game, the same schedule for every rule.
 
 - **Turns:** the first comes at the end of turn `20 + 5 × (g % 7)` (20 to 50), and then every `35 + 5 × (g % 5)` turns (35 to 55). The last comes by turn 215 at the latest.
 - **Quarters:** the first lands in quarter `(g // 4) % 4` (clan 0, 1, 2 or 3's quarter), then on round clockwise, so each quarter gets exactly one.
-- **Spot:** chosen by the game's rule, as if a basket landed now: the walker's current position (with landing noise, without a step), the washing machine's current state's area (in dry, the area of fold, which comes next), the clothesline cursor's current place, or the least looked-at spot. Its own random draws do not disturb the baskets'.
+- **Spot:** where the basket after next is aimed: for giant underpants after turn `T`, basket `floor(T / 15) + 3`'s aim, with the usual landing noise (its own random draws, which do not disturb the baskets'), turned into the giant underpants' quarter. So it is not near the last basket: a team needs the rule's formula to be waiting for it. In the archive it shows up as giant underpants landing where a basket lands 15 to 30 turns later.
 - The schedule has no noise, so it is the quickest win once found.
 
 ## The intended cracking path
@@ -87,42 +100,34 @@ The archive gives every basket (turn, spot, size), every giant underpants, and e
 
 Teams know the four quarters are the same. Keep one copy of every basket, turned into one quarter, best their own. Without this, everything looks four times as noisy.
 
-### Step 1: the laundry is not random (5 to 10 minutes)
+### Step 1: the laundry is not random (10 to 20 minutes)
 
-**Evidence:** two or three games, plotted basket by basket in one quarter.
+**Evidence:** two or three games, all 22 baskets plotted in one quarter, in order. Every game has the same timing and basket sizes, so the only clue is the picture: points on two straight lines, points on rings round one spot, an arc round the map's middle, or a chain of loops. A plot coloured by basket number shows that consecutive baskets are far apart in every rule (2 to 15 tiles): no basket lands near the last one.
 
-- The walk draws a trail of baskets, each a few tiles from the last.
-- Clotheslines put every basket on one column or row next to a border.
-- The washing machine has baskets of three sizes, coming in bursts with gaps.
-- Where nobody looks looks random on a plot. It stands out only against gnome positions, or by its cadence.
+### Step 2: four kinds of game, by game number mod 4 (20 to 40 minutes)
 
-### Step 2: four kinds of game, by game number mod 4 (5 to 15 minutes)
-
-**Evidence:** 8 to 12 games with their numbers. The cadence and basket sizes alone tell the rules apart: every 15 turns of 2 (walk), every 21 of 3 (clotheslines), every 30 of 2, two at a time (nobody), and irregular sizes 1, 2 and 3 (washing machine). Line the games up by number and the cycle of four shows. This step is deliberately the easy one; see the knobs for making it harder.
+**Evidence:** 8 to 12 games with their numbers, plotted. Counting is no help: cadence, basket size and totals are the same in every game. The games have to be told apart by shape, for example by checking which simple model fits best (two lines, rings round a centre, polar round the map's middle, loops). Line the games up by number and the cycle of four shows.
 
 ### Step 3: fit each rule within a game
 
 Each rule can be worked on by a different team member.
 
-- **Washing machine (easiest).** The basket size labels the state (1 wash, 2 spin, 3 fold), and gaps with no baskets are dry. Segment a game into stretches, measure their lengths and read off the order. **Evidence:** one game shows the order and the zones; three or four show that the length is constant within a game and differs between games.
-- **Walk.** Take consecutive baskets in one quarter and their displacements, allowing for the wrap round the quarter (a jump of about 24 tiles is a wrap). The mean displacement gives the heading, its length gives the step. **Evidence:** one game gives both to within the noise (about 21 displacements: the heading to ±10°, the step to ±0.5).
-- **Clotheslines.** The baskets are on one line, so its position (x = 22 or 23, or y = 22 or 23 in the north-west quarter) is the offset. The line is defined by walking distance, which only shows where walls bend it; a straight-line approximation gets most games right. The order along the line gives the stride: the distance from the middle grows by `stride` per basket and wraps. **Evidence:** two or three games, plus a BFS to confirm the bends.
-- **Where nobody looks (hardest).** Needs the gnome positions. For each basket, count gnome looks near it over the recent turns and compare with random legal spots: baskets land where the count is zero or near it. Then scan `reach` and `window` for the values that make every basket a minimum. **Evidence:** several games with full gnome tracks, and a parameter search.
+- **Clotheslines (easiest).** Split the baskets into even and odd: each half is on a straight line (fit a line to each). Project the baskets on their line: the position moves by the stride and starts over at the end of the line. **Evidence:** one game.
+- **Clock.** Take every basket's angle and distance from the middle of the map (23.5, 23.5). The angle steps by the same amount every basket and starts over every 90°; the distance swings in a cosine. **Evidence:** one game for the pace, two or three for the swing.
+- **Washing machine.** Every fourth basket is on the same ring. Find the centre that makes the distances of baskets 0, 4, 8, … equal (and the same for 1, 5, 9, …): four rings, radii 2.5, 4.5, 6.5 and 8.5. The ring order gives the first programme; the angles round the centre give each programme's turn, and from two games the shared extra. **Evidence:** one or two games and a small search for the centre.
+- **Walk (hardest).** Take the displacements between consecutive baskets, allowing for the wrap (a jump of about 23 tiles is a wrap). They lie on a circle round the wind vector: their mean is the wind, their distance from it the step, and the angle between consecutive ones the turn. **Evidence:** one game, but only once someone thinks of plotting the displacements rather than the spots.
 
 ### Step 4: parameters from the game number
 
 **Evidence:** the fitted parameters of five or more games of the same rule, against their game numbers.
 
-- Parameters that use `(g // 4)` step by one per game of the same rule: the walk's heading (turns 45° clockwise each walk game), the machine's first state, the clothesline offset, the giant underpants' first quarter.
-- Parameters that use `g % 5`, `g % 3` or `g % 7` cycle through their values in a scrambled-looking order, because consecutive games of a rule are 4 apart: the walk's step goes 4, 3, 7, 6, 5, 4, …; the machine's length cycles through 25, 15, 20; the clothesline stride and the giant underpants' gap cycle in steps of −1 modulo 5; the giant underpants' first turn in steps of +4 modulo 7. Plotting the parameter against `g` modulo 3, 5 and 7 finds them.
+- Parameters that use `k = g // 4` step by one per game of the same rule: the walk's first heading (45° clockwise each walk game) and turn direction, the walk's start (7 and 11 tiles a game, wrapping at 20), the machine's first programme and drum centre, the clotheslines' first bearing, crossing row and pegs, the clock's first angle, direction and beat, the giant underpants' first quarter.
+- Parameters that use `g % 3`, `g % 5` or `g % 7` cycle through their values in a scrambled-looking order, because consecutive games of a rule are 4 apart: the walk's step goes 5, 4, 8, 7, 6, 5, … (steps of −1 modulo 5); the machine's extra, the clothesline crossing's x, the clock's pace and the giant underpants' gap the same way; the walk's turn, the machine's direction, the clock's length and the clothesline stride in steps of +1 modulo 3; the machine's first angle, the angle between the clotheslines and the giant underpants' first turn in steps of +4 modulo 7. Plotting the parameter against `g` modulo 3, 5 and 7 finds them.
+- A team that has the motion but not the starting point (the walk's start, the machine's first angle, the pegs, the clock's first angle) can still forecast from the second basket it sees in a game.
 
 ### Step 5: use it in the clan
 
-- **Walk:** after seeing one basket, the next lands about `step` tiles further in the heading direction.
-- **Washing machine:** the size of the latest basket seen tells the state; the length and order tell what comes next. The drift means a clan should re-sync from what it sees.
-- **Clotheslines:** the whole line is known from turn 1, and so is roughly where the next basket lands. Contested by construction: it lies between two clans.
-- **Where nobody looks:** keep gnomes out of an area and be next to it when the batch comes (every 30 turns).
-- **Giant underpants:** the turn and quarter of every one from turn 1, and roughly where, by the rule.
+Every basket's aim is known from turn 1, to within a tile, so a clan can send a gnome to wait at the next basket in its own quarter (and the giant underpants' spot, after next). Gnomes see 6 tiles, so being near is enough.
 
 ## How hard each rule is
 
@@ -130,13 +135,37 @@ Honest guesses, for a good data scientist with an agent, a few dozen games of da
 
 | Rule | Spot that it is structured | Fit one game | Parameters from the game number |
 |---|---|---|---|
-| Washing machine | minutes | 10 to 15 minutes | 20 to 30 minutes in all |
-| Walk | minutes | 15 to 20 minutes | 30 to 40 minutes in all |
-| Clotheslines | minutes | 20 to 30 minutes | 40 to 60 minutes in all |
-| Where nobody looks | 15+ minutes | 30+ minutes | probably not in an hour |
+| Clotheslines | minutes | 15 to 20 minutes | 40 to 60 minutes in all |
+| Clock | 10 minutes, once someone thinks of polar coordinates round the middle | 20 to 30 minutes | 45 to 60 minutes in all |
+| Washing machine | 10 to 20 minutes | 30 to 45 minutes | an hour or more |
+| Walk | 10 to 20 minutes | 30 to 60 minutes | an hour or more |
 | Giant underpants schedule | minutes | exact | 15 to 25 minutes, once ten or so games are collected |
 
-A single naive prompt to an agent will likely find step 1 and maybe step 2, and describe the walk or the clotheslines in words, but will not have the per-rule parameter formulas, because those need games of the same rule collected over time (5 or more per rule, so 20 or more games), and the moduli 3, 5 and 7 need someone to look for them.
+A single prompt to an agent will likely find that the laundry is not random and see lines and rings, but not the grouping by game number (the counts are identical), and not the formulas: naive extrapolation within a game gets almost nothing (below), each rule has five or six parameters, and those need games of the same rule collected over time (5 or more per rule, so 20 or more games) and someone to look for the moduli 3, 5 and 7.
+
+### Measured: guessing without the formula
+
+`deno task baselines --games 200` (`balance/baselines.ts`) plays games of four starters and measures, per rule, how often a naive online guess puts the next basket within 2 tiles (Chebyshev): "same spot as the last basket", and "last basket plus the last displacement" (also on the quarter as a torus). "Cracked" is the formula's aim. "Giant near last" is giant underpants within 2 tiles of the last basket before them.
+
+Before this retune (96 games), the rules gave themselves away by their counts, and the walk and clotheslines could be extrapolated:
+
+| Rule | Underpants per quarter | Basket sizes | Gaps | Same spot | Naive | Naive torus | Giant near last |
+|---|---|---|---|---|---|---|---|
+| Clotheslines | 46 | 2, 3 | 21 | 21% | 39% | 57% | 98% |
+| Machine | 43.6 | 1, 2, 3 | 1 to 47 | 7% | 2% | 6% | 9% |
+| Nobody | 44 | 2 (two a batch) | 30 | 12% | 3% | 6% | 11% |
+| Walk | 44 | 2 | 15 | 10% | 18% | 34% | 96% |
+
+After (200 games): every rule has 44 underpants per quarter, baskets of 2, 1.05 baskets a batch and gaps of 15 turns.
+
+| Rule | Same spot | Naive | Naive torus | Giant near last | Cracked |
+|---|---|---|---|---|---|
+| Clock | 0% | 2% | 2% | 15% | 100% |
+| Clotheslines | 7% | 2% | 5% | 15% | 100% |
+| Machine | 0% | 1% | 6% | 5% | 100% |
+| Walk | 4% | 2% | 4% | 0% | 100% |
+
+What cracking is worth is in [balance/README.md](../balance/README.md): a starter that knows the formula gains about a point a game on every rule.
 
 ## Knobs for the dry run
 
@@ -144,21 +173,14 @@ All of them are constants or formulas at the top of each rule in `engine/pattern
 
 ### Easier
 
-- **Same parameter per rule cycle:** use `g // 4` instead of `g % 5` and `g % 3`, so every parameter steps by one per game of the rule.
-- **Fewer parameter values:** for example `step = 3 + g % 3`.
-- **Less noise:** `WALK_SPREAD` (40°), `MACHINE_JITTER` (20%), the clothesline's ±1, `NOBODY_POOL` (6).
+- **Same parameter per rule cycle:** use `k` instead of `g % 3`, `g % 5` and `g % 7`, so every parameter steps by one per game of the rule.
+- **Fewer parameters:** no wind (`WIND = 0`) makes the walk a plain circle; one radius for every programme makes the machine a plain drum; no swing (`CLOCK_SWING = 0`) makes the clock a circle.
+- **Smaller jumps:** a smaller turn for the walk or pace for the clock makes "last basket plus last displacement" work again.
+- **Tell the rules apart by counts again:** give one rule another cadence or basket size. This makes step 2 a matter of counting.
 - **A stronger hint** on the rules slide, such as "the game number matters".
-- **Longer archive retention** or a bigger backlog.
 
 ### Harder
 
-- **Same cadence and basket size for every rule** (every 15 turns, 1 basket of 2): grouping the games then needs spatial analysis rather than counting. This is the strongest single knob, and it makes step 2 real work. The washing machine would then need its states told apart by place and pace alone.
 - **A less obvious rule cycle:** for example the order of the four rules permuted within each block of four games by `g // 4`. Every aligned block of four still has all four rules, but a round of five or six games may miss one.
-- **More noise,** or the walk's heading noise up to ±60°.
+- **More noise:** `NOISE` (1 tile). Noise barely changes what a cracked rule is worth (with `NOISE = 2` the rule oracle still gains about a point), since gnomes see 6 tiles, but it makes fitting slower.
 - **More parameter values,** or moduli 7 and 11.
-
-## Open points
-
-- The engine does not place giant underpants yet; this laundry returns their spots in `LaundryBatch.giants`.
-- The server does not use this laundry yet. Wiring it in means passing `patternLaundry(map, config, seed, game)` as the `laundry` option of `Game`, on the server only.
-- The amounts are tuned for the default config (300 turns, 48 × 48). Other turn counts change the totals.

@@ -171,7 +171,7 @@ export function machineParams(game: number, size = 48): {
   };
 }
 
-/** The middle tile of the drawing quarter, where clan 0's burrow is on the server's maps. */
+/** The middle tile of the drawing quarter, near where clan 0's burrow is. */
 function quarterMiddle(size: number): Pos {
   const { wide, tall } = quarterSize(size);
   return { x: Math.floor(wide / 2), y: Math.floor(tall / 2) };
