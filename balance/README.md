@@ -148,3 +148,17 @@ Four `fair:starter`, seats still: 1.51, 1.54, 1.49, 1.46 points by seat (±0.04)
 | raider / hauler / starter / starter | 1.26 / 1.58 / 1.64 / 1.52 | 38.1 / 39.2 / 39.9 / 39.3 | 1.88 / 1.58 / 0.05 / 0.03 | 16.6 / 12.7 / 7.4 / 6.5 |
 
 Alone, the hauler gains about +0.6 a game. With a raider in the game, the two spend their gnomes fighting each other over giant underpants and the starters come out level with them: hauling pays when nobody contests it, and contesting it costs both sides.
+
+## Red teams (2026-12-11)
+
+Fresh agents get only archive files (no code, no docs) and try to crack the pattern. "One prompt": a single instruction and about 25 tool calls (15 minutes). "Guided": steered like a strong team, about 90 tool calls (an hour). Hits are baskets predicted within 2 tiles at the right turn.
+
+**Before the retune** (48 games, the first laundry rules):
+- One prompt, 20 calls: grouped the games by rule from cadence and basket size, cracked the walk (51–65% hits) and the clotheslines (they lay on the maps' open central cross), and the giant underpants schedule.
+- Guided, 55 calls: exact formulas for the walk (call 8) and the clotheslines (call 14, 95% hits), the giant underpants schedule and quarters, most of the machine. Map blocks found, but not how the game number picks them.
+- Verdict: far too easy, and with too much noise to be worth cracking (honest oracle +0.03 to +0.1).
+
+**After the retune** (68 games, 6 teams, the current rules):
+- One prompt, 17 calls: timing (the same in every game) and symmetry, the giant underpants schedule, and that the laundry wave 20–30 turns after giant underpants lands where they appeared. It did not notice that games follow different rules. 24% hits overall (98% on waves after giant underpants, 8% on the rest, against 7% for the best fixed spot).
+- Guided, 45 calls: grouped the games by rule from spatial spread (call 7). Clock and machine: the orbits and their speeds from the game number (calls 16–22), but not the starting angle, so it learns that from the first baskets: 55–64% hits. Walk and clotheslines: only the kind of movement, 21–31% hits. Giant underpants: schedule and quarters exact, spot not found. Maps: the exact rule for which block goes where (call 40, 544/544 blocks), but not their turns, so 89% of tiles right against 83% for a per-tile majority.
+- Verdict: about where we want it. Within an hour a strong team cracks parts of two rules and the start of the maps; nobody cracks everything. A fully cracked rule is worth about +1 point a game (oracle-rule), so the partial cracks above should be worth roughly half that.
