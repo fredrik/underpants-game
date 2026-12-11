@@ -163,6 +163,10 @@ const PAGE_FILES: Record<string, { file: URL; type: string }> = {
     file: new URL("./browser/sprites/underpants.png", import.meta.url),
     type: "image/png",
   },
+  "/sprites/giant.png": {
+    file: new URL("./browser/sprites/giant.png", import.meta.url),
+    type: "image/png",
+  },
   "/sprites/burrows.png": {
     file: new URL("./browser/sprites/burrows.png", import.meta.url),
     type: "image/png",
