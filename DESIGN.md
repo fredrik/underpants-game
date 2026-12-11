@@ -39,7 +39,7 @@ The clan is a central brain: it gets one call per turn and returns orders for al
 5. **Carry:** three things happen, in this order.
    - **Pick up:** an empty-handed gnome that ordered `pickup` on a tile with giant underpants picks up one of them. Otherwise, on a tile with underpants, it picks up one underpants. A gnome carrying giant underpants carries nothing else, and a gnome carrying underpants cannot pick up giant underpants.
    - **Drop:** a carrying gnome that ordered `drop` drops its underpants (or giant underpants) on its tile.
-   - **Deliver:** a carrying gnome next to its own burrow adds its underpants to the stash, becoming empty-handed. Giant underpants add 8. That includes underpants picked up this turn.
+   - **Deliver:** a carrying gnome next to its own burrow adds its underpants to the stash, becoming empty-handed. Giant underpants add 5. That includes underpants picked up this turn.
 6. **Heal:** every surviving gnome next to its own burrow regains 1 HP, up to 3.
 7. **Wake:** a gnome that has slept its 20 turns appears at full HP (3) on a free tile next to its burrow, if one is open. One gnome wakes per turn: the one that has slept longest, then the one with the lowest id. The others wait.
 8. **Recruit:** if ordered, and a tile next to the burrow is free, and the stash holds at least 3 underpants, the clan pays 3 underpants and a new gnome appears there at full HP (3). Otherwise nothing happens and nothing is paid. A clan cannot recruit while all 8 tiles next to its burrow are occupied, and a gnome that woke this turn may have taken the last one. At most one gnome is recruited per turn.
@@ -49,7 +49,7 @@ Every clan's stash is public throughout the game.
 
 ### Giant underpants
 
-Rare, worth 8 underpants, and hard to bring home. One gnome carries them, but it can only move with two of its clan's gnomes next to it. The carrier does not fight; its helpers do, so the convoy is its own escort. Knocking out the carrier drops the giant underpants on the spot for anyone to take. Every clan always sees where every giant underpants is, in view or not.
+Rare, worth 5 underpants, and hard to bring home. One gnome carries them, but it can only move with two of its clan's gnomes next to it. The carrier does not fight; its helpers do, so the convoy is its own escort. Knocking out the carrier drops the giant underpants on the spot for anyone to take. Every clan always sees where every giant underpants is, in view or not.
 
 ### What a clan knows
 
@@ -84,7 +84,7 @@ We are deliberate about which mechanics we spell out to contestants and which st
 - **Burrow spawn tile:** contestants are told that waking and recruited gnomes appear on an open tile next to their burrow, avoiding enemies when possible. Internally, the server picks the free tile among the 8 around the burrow with the fewest adjacent enemy fighters, breaking ties in a fixed clockwise order rotated with the map's four-fold symmetry.
 - **Laundry and maps:** hidden on purpose and meant to be cracked (see "The hidden pattern"). Contestants are told only that the laundry does not land just anywhere. Amounts are tuned against four starter clans: they should run short of underpants, so that a clan gains by reaching a basket first rather than by hauling alongside the others, while recruiting the first few gnomes still pays.
 - **Map rules:** contestants know the symmetry, full connectivity and minimum passage width.
-- **Giant underpants:** contestants can see that they exist (they are in every clan's state and on the big screen), but the rules slide and the instruction file do not say what they are worth or that a carrier needs two helpers to move. Teams find out by looking: in the event archive (a delivery of 8, moves blocked by `helpers`) or in the local engine's code.
+- **Giant underpants:** contestants can see that they exist (they are in every clan's state and on the big screen), but the rules slide and the instruction file do not say what they are worth or that a carrier needs two helpers to move. Teams find out by looking: in the event archive (a delivery of 5, moves blocked by `helpers`) or in the local engine's code.
 - **Seeds:** a game's seed never leaves the server, since it drives the laundry's noise. Clans' `Math.random` is seeded from a fresh random number, not from the game's seed.
 
 ### Winning
@@ -101,7 +101,7 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 | Starting gnomes | 3 |
 | Starting stash | 6 underpants |
 | Recruit cost | 3 underpants |
-| Giant underpants | 4 per game, worth 8, carrier needs 2 helpers |
+| Giant underpants | 4 per game, worth 5, carrier needs 2 helpers |
 | Max HP | 3 |
 | Burrow healing | 1 HP / turn |
 | Sleep after a knockout | 20 turns |
