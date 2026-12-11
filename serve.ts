@@ -3,7 +3,8 @@
 //   deno task serve [options]
 //
 // Run with no flags for an instant local sandbox with 4 demo teams, or pass
-// --teams <file.json> / --team name:token for a real event.
+// --teams <file.json> / --team name:token for a real event. The Containerfile
+// starts it with --no-demo-teams, since the demo tokens are in this file.
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
@@ -25,6 +26,8 @@ const DEMO_TEAMS: TeamConfig[] = [
   { name: "stash-goblins", token: "dev-stash-goblins" },
 ];
 
+const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
+
 const USAGE = `usage: deno task serve [options]
 
   --port N             port to listen on (default: 8080)
@@ -38,10 +41,16 @@ const USAGE = `usage: deno task serve [options]
   --carry-cap N        how many underpants one gnome can carry (default: ${DEFAULT_CONFIG.carryCap})
   --seed N             base seed for maps and matchmaking (default: random)
   --admin-token TOK    enable POST /api/admin/{round,freeze,teams}
+  --no-demo-teams      start with no teams when none are given, and add them through the admin API
   --run-first          play round 1 immediately on startup
   -h, --help           show this help
 
-If neither --teams nor --team is passed, 4 demo teams are created automatically.`;
+If neither --teams nor --team is passed, 4 demo teams are created automatically,
+unless --no-demo-teams is set. Their tokens are public, so never serve them on a
+public address.
+
+The admin token can also come from the environment, as ${ADMIN_TOKEN_ENV}, which
+keeps it out of the process list. --admin-token wins when both are set.`;
 
 function fail(message: string): never {
   console.error(message + "\n\n" + USAGE);
@@ -85,6 +94,7 @@ let windowRounds = 5;
 let carryCap = DEFAULT_CONFIG.carryCap;
 let seedBase = Math.floor(Math.random() * 1_000_000) + 1;
 let adminToken: string | undefined;
+let demoTeams = true;
 let runFirst = false;
 const teamFiles: string[] = [];
 const cliTeams: TeamConfig[] = [];
@@ -129,6 +139,8 @@ while (args.length) {
     seedBase = Math.floor(num("--seed"));
   } else if (arg === "--admin-token") {
     adminToken = next();
+  } else if (arg === "--no-demo-teams") {
+    demoTeams = false;
   } else if (arg === "--run-first") {
     runFirst = true;
   } else {
@@ -141,10 +153,15 @@ for (const file of teamFiles) {
   teams.push(...await loadTeamsFile(file));
 }
 teams.push(...cliTeams);
-const usingDemoTeams = teams.length === 0;
+const usingDemoTeams = teams.length === 0 && demoTeams;
 if (usingDemoTeams) {
   teams = DEMO_TEAMS;
 }
+
+// An empty variable counts as unset. The variable is then removed, so that the
+// clan processes do not inherit it.
+adminToken ??= Deno.env.get(ADMIN_TOKEN_ENV) || undefined;
+Deno.env.delete(ADMIN_TOKEN_ENV);
 
 const config = { ...DEFAULT_CONFIG, carryCap };
 const budget = DEFAULT_BUDGET;
@@ -202,8 +219,14 @@ const server = Deno.serve(
       if (usingDemoTeams) {
         console.log("  demo teams:");
         for (const t of teams) console.log(`    - ${t.name}  (token: ${t.token})`);
-      } else {
+      } else if (store.teamNames().length > 0) {
         console.log(`  teams:    ${store.teamNames().join(", ")}`);
+      } else {
+        console.log(
+          adminToken
+            ? "  teams:    none yet (add them with POST /api/admin/teams)"
+            : "  teams:    none, and no admin token to add any with",
+        );
       }
       if (adminToken) console.log("  admin:    enabled (POST /api/admin/round|freeze|teams)");
       console.log("Press Ctrl-C to stop.");
