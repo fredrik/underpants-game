@@ -15,7 +15,6 @@ type ScoreRow = {
   avgPointsPerGame: number;
   avgStash: number;
   gamesPlayed: number;
-  knockoutsGiven: number;
   roundPoints: (number | null)[];
   activeVersion: number;
   lastUploadAt: string;
@@ -43,7 +42,6 @@ function scoreWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): ScoreRow[
     let points = 0;
     let gamesPlayed = 0;
     let stashSum = 0;
-    let knockoutsGiven = 0;
     const roundPoints: (number | null)[] = [];
 
     for (const round of rounds) {
@@ -55,7 +53,6 @@ function scoreWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): ScoreRow[
       points += entry.points;
       gamesPlayed += entry.gamesPlayed;
       stashSum += entry.avgStash * entry.gamesPlayed;
-      knockoutsGiven += entry.fights.knockoutsGiven;
       roundPoints.push(round2(entry.points));
     }
 
@@ -65,7 +62,6 @@ function scoreWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): ScoreRow[
       avgPointsPerGame: gamesPlayed > 0 ? round2(points / gamesPlayed) : 0,
       avgStash: gamesPlayed > 0 ? round2(stashSum / gamesPlayed) : 0,
       gamesPlayed,
-      knockoutsGiven,
       roundPoints,
       activeVersion: info.activeVersion,
       lastUploadAt: info.lastUploadAt,
@@ -75,7 +71,6 @@ function scoreWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): ScoreRow[
   rows.sort((a, b) =>
     b.points - a.points ||
     b.avgStash - a.avgStash ||
-    b.knockoutsGiven - a.knockoutsGiven ||
     a.team.localeCompare(b.team)
   );
   return rows;

@@ -9,8 +9,9 @@
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
-import { RoundCoordinator } from "./server/rounds.ts";
-import { ServerStore } from "./server/store.ts";
+import { PLAIN_LAUNDRY } from "./play/play_game.ts";
+import { plainMap, RoundCoordinator } from "./server/rounds.ts";
+import { DEFAULT_RETAIN_ROUNDS, ServerStore } from "./server/store.ts";
 import type { TeamConfig } from "./server/types.ts";
 
 const STARTER = new URL("./clans/starter.ts", import.meta.url).pathname;
@@ -19,6 +20,20 @@ const REFERENCES = [
   { name: "house-fighter", file: new URL("./clans/fighter.ts", import.meta.url).pathname },
   { name: "house-insular", file: new URL("./clans/insular.ts", import.meta.url).pathname },
 ];
+
+/** House clans with clearly different styles for the backlog: one fights, one collects, one shuns contact, one stays home. */
+const BACKLOG_CLANS = [
+  { name: "house-fighter", file: new URL("./clans/fighter.ts", import.meta.url).pathname },
+  { name: "house-starter", file: STARTER },
+  { name: "house-insular", file: new URL("./clans/insular.ts", import.meta.url).pathname },
+  { name: "house-idle", file: new URL("./clans/idle.ts", import.meta.url).pathname },
+];
+
+// Where laundry appears and how maps are made. Swap in the server's own
+// generators here, e.g. `{ kind: "pattern", make: patternLaundry }` and
+// `(game, _seed, config) => patternMap(game, config)`.
+const LAUNDRY = PLAIN_LAUNDRY;
+const MAP = plainMap;
 
 const DEMO_TEAMS: TeamConfig[] = [
   { name: "gnomads", token: "dev-gnomads" },
@@ -42,6 +57,8 @@ const USAGE = `usage: deno task serve [options]
   --interval SEC       seconds between rounds; 0 disables auto rounds (default: 60)
   --parallel N         games played side by side per round (default: 2)
   --window N           rounds counted on the rolling ladder (default: 5)
+  --retain N           rounds whose archive, replays and feedback are kept (default: ${DEFAULT_RETAIN_ROUNDS})
+  --backlog N          games played by house clans on first start (default: 8, 0 for none)
   --carry-cap N        how many underpants one gnome can carry (default: ${DEFAULT_CONFIG.carryCap})
   --seed N             base seed for maps and matchmaking (default: random)
   --admin-token TOK    enable POST /api/admin/{round,freeze,teams}
@@ -99,6 +116,8 @@ let dataDir = "server-data";
 let intervalSec = 60;
 let parallel = 2;
 let windowRounds = 5;
+let retainRounds = DEFAULT_RETAIN_ROUNDS;
+let backlogGames = 8;
 let carryCap = DEFAULT_CONFIG.carryCap;
 let seedBase = Math.floor(Math.random() * 1_000_000) + 1;
 let adminToken: string | undefined;
@@ -143,6 +162,10 @@ while (args.length) {
     parallel = Math.max(1, Math.floor(num("--parallel")));
   } else if (arg === "--window") {
     windowRounds = Math.max(1, Math.floor(num("--window")));
+  } else if (arg === "--retain") {
+    retainRounds = Math.max(1, Math.floor(num("--retain")));
+  } else if (arg === "--backlog") {
+    backlogGames = Math.floor(num("--backlog"));
   } else if (arg === "--carry-cap") {
     carryCap = Math.floor(num("--carry-cap"));
     if (carryCap < 1) fail("--carry-cap must be at least 1");
@@ -185,7 +208,7 @@ Deno.env.delete(JOIN_CODE_ENV);
 
 const config = { ...DEFAULT_CONFIG, carryCap };
 const budget = DEFAULT_BUDGET;
-const store = await ServerStore.open(dataDir, teams, STARTER);
+const store = await ServerStore.open(dataDir, teams, STARTER, { retainRounds });
 
 const coordinator = new RoundCoordinator({
   store,
@@ -195,6 +218,9 @@ const coordinator = new RoundCoordinator({
   parallel,
   intervalMs: Math.round(intervalSec * 1000),
   seedBase,
+  laundry: LAUNDRY,
+  map: MAP,
+  backlog: { games: backlogGames, clans: BACKLOG_CLANS },
   onRoundComplete(round) {
     const leader = round.teams.find((t) => !t.isReference) ?? round.teams[0];
     const leadText = leader ? `${leader.team} (${leader.points} pts)` : "none";
@@ -235,7 +261,7 @@ const server = Deno.serve(
       console.log(
         `  rounds:   ${
           intervalSec > 0 ? `every ${intervalSec}s` : "manual only"
-        } (parallel=${parallel}, window=${windowRounds}, carryCap=${config.carryCap})`,
+        } (parallel=${parallel}, window=${windowRounds}, retain=${retainRounds}, carryCap=${config.carryCap})`,
       );
       if (usingDemoTeams) {
         console.log("  demo teams:");
@@ -278,6 +304,10 @@ const shutdown = async () => {
 Deno.addSignalListener("SIGINT", shutdown);
 Deno.addSignalListener("SIGTERM", shutdown);
 
+if (!store.hasBacklog && backlogGames > 0) {
+  console.log(`Playing the backlog: ${backlogGames} games between house clans...`);
+}
+await coordinator.ensureBacklog();
 if (runFirst) {
   await coordinator.runRoundNow();
 }
