@@ -885,7 +885,7 @@ Deno.test("a gnome carrying giant underpants moves only with two of its clan nex
   let game = fixture(rows, { carriers: ["a1"], config });
   let events = play(game, { a1: "east" });
   assertEquals(at(game, "a1"), [4, 4]);
-  assertEquals(only(events, "blocked"), [{ type: "blocked", clan: 0, id: 1, by: "helpers" }]);
+  assertEquals(only(events, "blocked"), [{ type: "blocked", clan: 0, id: 1, by: "heavy" }]);
 
   // Two of its own, diagonals included, are enough. It takes the giant underpants along.
   game = fixture(place(rows, { "5,5": "a" }), { carriers: ["a1"], config });
@@ -917,7 +917,7 @@ Deno.test("helpers are counted where they stand at the start of the turn", () =>
   // a1 and a3 walk up to it as it moves: too late for this turn.
   game = fixture(place(OPEN, { "2,3": "a", "4,4": "a", "2,5": "a" }), { carriers: ["a2"] });
   events = play(game, { a1: "east", a2: "east", a3: "east" });
-  assertEquals(only(events, "blocked"), [{ type: "blocked", clan: 0, id: 2, by: "helpers" }]);
+  assertEquals(only(events, "blocked"), [{ type: "blocked", clan: 0, id: 2, by: "heavy" }]);
   assertEquals(at(game, "a1"), [3, 3]);
   assertEquals(at(game, "a2"), [4, 4]);
   events = play(game, { a2: "east" });
@@ -936,7 +936,7 @@ Deno.test("a carrier without helpers fails every gnome lined up behind it", () =
   assertEquals(at(game, "b1"), [2, 4]);
   assertEquals(only(events, "blocked"), [
     { type: "blocked", clan: 0, id: 1, by: "own" },
-    { type: "blocked", clan: 0, id: 2, by: "helpers" },
+    { type: "blocked", clan: 0, id: 2, by: "heavy" },
     { type: "blocked", clan: 1, id: 1, by: "enemy" },
   ]);
 });

@@ -247,7 +247,7 @@ Deno.test("frames with and without giant underpants reach the viewer as they are
     }],
     events: [
       { type: "giant", id: 2, x: 2, y: 2 },
-      { type: "blocked", clan: 0, id: 0, by: "helpers" },
+      { type: "blocked", clan: 0, id: 0, by: "heavy" },
     ],
   };
   feed.push(old);
