@@ -211,7 +211,7 @@ Example (shortened):
 
 **Retention:** the server keeps only the last `--retain` rounds (default 10). After each round it deletes the archive files, replays and per-game feedback of the round that just fell out, from disk and from memory. The backlog is exempt and stays all event. Round summaries and the ladder stay too. Every endpoint for an expired game (`/api/games/:id/replay`, `/feedback`, the viewer, the archive file and roster, and `/api/rounds/:round/teams/:team`) answers **`410 Gone`** with a hint that the archive only keeps recent rounds; `GET /api/games/:id` still answers, with `expired: true` and no links.
 
-**Why:** the proposal in `docs/proposals/participant-depth.md` (section 4): the data has to be collected over time, stored and shaped by the teams. A team that does not collect continuously loses games for good.
+**Why:** the data has to be collected over time, stored and shaped by the teams. A team that does not collect continuously loses games for good.
 
 ---
 

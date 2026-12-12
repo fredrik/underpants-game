@@ -2,7 +2,7 @@
 
 Behind the scenes only. Never show this file, or anything in `engine/pattern/`, to the teams.
 
-This is the server's laundry from [proposals/participant-depth.md](proposals/participant-depth.md), sections 1 and 2: laundry that looks random but follows four hidden rules, chosen and tuned by the game number. The code is `engine/pattern/laundry.ts` (`patternLaundry`), and its tests are next to it.
+This is the server's laundry (DESIGN.md, "The hidden pattern"): laundry that looks random but follows four hidden rules, chosen and tuned by the game number. The code is `engine/pattern/laundry.ts` (`patternLaundry`), and its tests are next to it.
 
 ## The common frame
 
