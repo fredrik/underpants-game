@@ -1,5 +1,5 @@
 // A reference clan that gathers like the starter but keeps away from other
-// clans' gnomes. Behind the scenes only: it shows whether shunning contact pays.
+// clans' gnomes. It shows whether shunning contact pays.
 //
 // On top of the starter's gathering it:
 // - keeps its gnomes off every tile an enemy gnome could hit next turn,

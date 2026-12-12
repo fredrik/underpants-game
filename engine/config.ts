@@ -1,4 +1,4 @@
-// The starting values from DESIGN.md.
+// The starting values of the rules.
 
 import type { Config, TimeBudget } from "./types.ts";
 

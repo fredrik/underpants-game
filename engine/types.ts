@@ -1,5 +1,5 @@
 // The shapes shared by the engine, the clan runner, the replay and the viewers.
-// DESIGN.md holds the rules; this file holds what the rules look like as data.
+// The rules say what happens; this file holds what the rules look like as data.
 
 /** A tile. x grows east and y grows south, from (0, 0) in the north-west corner. */
 export type Pos = { x: number; y: number };
@@ -109,7 +109,7 @@ export type Orders = {
 // The game's settings
 // ---------------------------------------------------------------------------
 
-/** The rule numbers from the starting values table in DESIGN.md. */
+/** The rule numbers: the game's starting values. */
 export type Config = {
   /** The map is `size` × `size` tiles. */
   size: number;

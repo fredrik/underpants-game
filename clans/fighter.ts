@@ -1,4 +1,4 @@
-// A reference clan that gathers and fights. Behind the scenes only: it shows
+// A reference clan that gathers and fights. It shows
 // whether fighting pays under the rules.
 //
 // On top of the starter's gathering it:

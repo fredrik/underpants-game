@@ -1,4 +1,4 @@
-// Maps: the generator, the validator that holds every map to the rules in DESIGN.md ("World"),
+// Maps: the generator, the validator that holds every map to the rules for the world,
 // and a text rendering for terminals and test failures.
 //
 // The generator draws clan 0's quarter and turns it to make the other three, so the map has
