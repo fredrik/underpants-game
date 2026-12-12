@@ -40,7 +40,7 @@ The clan that counts is the one active at the freeze, playing on maps it has nev
    curl -s "http://localhost:8080/api/clan?source=1" -H "Authorization: Bearer $TOKEN" -o clan.ts
    ```
 
-   On a new team this is the starter clan. Its header says what it leaves out, and that is where the first gains are. It imports its types from a file you do not have. Replace that import with the types under [State and orders](#state-and-orders), so that the file stands on its own.
+   On a new team this is the starter clan. Its header says what it leaves out, and that is where the first gains are. It imports its types from `../engine/types.ts`, as it lives in `clans/`. In `clan.ts` next to this file, change that import to `./engine/types.ts`. An `import type` is gone before the file runs, so the server still sees a single file.
 4. **How it is doing:** read the latest round's feedback (below) before you change anything, so you have figures to compare with.
 
 ### Registering the team
@@ -78,7 +78,7 @@ What registering answers:
 ## The loop
 
 1. **Change** `clan.ts`. Prefer one idea per upload, so you know what a result is due to.
-2. **Check** it. If Deno is installed, `deno check clan.ts` catches type errors in a second. Then run the server's dry run, which loads the file in the real sandbox and plays turn 1 with it.
+2. **Check** it. If Deno is installed, `deno check clan.ts` catches type errors in a second, and `deno task play clan.ts` plays a whole game in a second or two. Then run the server's dry run, which loads the file in the real sandbox and plays turn 1 with it.
 3. **Upload** it. The answer gives the version number and `activeFromRound`, the first round it plays in. Keep a copy of every uploaded file under its version number (`versions/v7.ts`), with a line on what changed. The server only hands back the active version, so your copies are the way back.
 4. **Wait** for that round. `nextRoundAt` in the ladder says when it starts, and a round is done a few seconds after that. It is done when `curl -s http://localhost:8080/api/rounds/latest | jq .round` reaches `activeFromRound`.
 5. **Read** the feedback, and check that `summary.version` is the version you mean to judge. Then decide: keep the change, fix it, or go back.
@@ -136,7 +136,27 @@ Replays are public, your own and everyone else's. Other teams' source is not. Wa
 - **For you to analyze:** `curl -s http://localhost:8080/games/<id>/events` gives the whole game as a text stream of `event:` and `data:` lines. First a `start` with the map (rows of `#` for wall and `.` for open), then one `frame` per turn, frame 0 being the start. A frame holds every clan's gnomes with position, HP and underpants carried, the sleeping gnomes, the underpants on the ground, the stashes and the turn's events: blocked moves, hits, knockouts, pickups, drops, deliveries, heals, wakes, recruits and laundry. It is about half a megabyte, so save it to a file and query it with a script instead of reading it.
 - **Orders and timing per turn:** the archive's `orders` lines, or `curl -s http://localhost:8080/api/games/<id>/replay`, which holds what each clan answered on each turn, with its status and time. `turns[t][seat]` is turn `t + 1`. Use them to find the turn that timed out or crashed.
 
-The kit has no engine, so you cannot play whole games on your own machine. If Deno is installed you can still run your function on a state you build from a frame, which is a quick way to reproduce a crash or measure a slow turn.
+### Playing games on your own machine
+
+The kit holds the engine with the real rules, so with Deno installed you can play whole games locally, in the same sandbox and under the same time limits as on the server. A local game takes a second or two, against a round's minute, so try ideas here first and upload what holds up.
+
+```sh
+# Your clan against three starter clans, on a random map
+deno task play clan.ts
+
+# Against the kit's other clans: a fighter, one that keeps away from other clans, and one that stands still
+deno task play clan.ts clans/fighter.ts clans/insular.ts clans/idle.ts
+
+# A fixed seed gives the same map and laundry every time; --watch plays it back in the terminal
+deno task play clan.ts --seed 42 --watch
+
+# Watch a game in the browser as it is played
+deno task play clan.ts --serve
+```
+
+Each game prints every clan's stash, points and a few figures, and writes a replay to `replays/<seed>.json`. `deno task view replays/42.json` plays one back, and `--feedback` prints its figures as JSON.
+
+Two things differ from the server. The local engine makes its maps and laundry at random from the seed; the server's games have their own laundry, and a local game cannot tell you where it lands. And four clans of your own choosing are not the field you meet in a round. So use local games to catch mistakes and compare versions of your own clan, and the rounds to see how it does against the other teams.
 
 ## The rules
 

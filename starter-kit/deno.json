@@ -1,0 +1,11 @@
+{
+  "exclude": ["replays/"],
+  "tasks": {
+    "play": "deno run --allow-read --allow-run --allow-write --allow-env=COLORTERM,NO_COLOR,TERM --allow-net=127.0.0.1 play.ts",
+    "view": "deno run --allow-read --allow-env=COLORTERM,NO_COLOR,TERM --allow-net=127.0.0.1 view.ts"
+  },
+  "fmt": {
+    "lineWidth": 100,
+    "exclude": ["**/*.md"]
+  }
+}

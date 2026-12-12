@@ -1,2 +1,4 @@
 # Your team's name and token. The token is a secret.
 team.env
+# Games you played locally.
+replays/
