@@ -95,9 +95,9 @@ curl -s -X POST http://localhost:8080/api/clan/check -H "Authorization: Bearer $
 # 3. Upload & activate your clan (runs a sandboxed turn-1 preflight first)
 curl -s -X PUT http://localhost:8080/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq
 
-# 4. Read the rolling ladder & your latest round feedback
+# 4. Read the rolling ladder & your latest round feedback (your token shows your error messages)
 curl -s http://localhost:8080/api/ladder | jq
-curl -s http://localhost:8080/api/rounds/latest/teams/$TEAM | jq
+curl -s http://localhost:8080/api/rounds/latest/teams/$TEAM -H "Authorization: Bearer $TOKEN" | jq
 ```
 
 What the upload and the dry run answer:
@@ -111,22 +111,20 @@ Every error is JSON with an `error` and usually a `hint`.
 
 ### Judging a change
 
-The dry run plays turn 1 only. A mistake on a later turn shows up in the round instead, so after every upload look first at `turns` (anything but `ok` is a turn your gnomes stood still), `ignoredOrders` and `timing`.
+The dry run plays turn 1 only. A mistake on a later turn shows up in the round instead, so after every upload look first at `turns` (anything but `ok` is a turn your gnomes stood still), `errors` and `ignoredOrders`.
 
 Points are what the ladder counts, but four games are a small sample, and the other teams are changing their clans while you change yours. One round can mislead. Look at the figures behind the points, and give a change two or three rounds before you call it a failure, unless the feedback shows something plainly broken.
 
-What the round feedback holds, summed over the four games in `summary` and per game in `games[].feedback`:
+The round feedback is short on purpose. It says how the clan did, not why. Summed over the four games in `summary` and per game in `games[].feedback`:
 
 | Field | What it tells you |
 |---|---|
-| `points`, `avgStash` | The result. The stash at the end is the score. |
-| `stashOverTime` (per game) | The stash after every turn. Shows when the clan earns and when it stalls. |
-| `economy` | Underpants `pickedUp`, `delivered`, `dropped` on purpose and `droppedOnKnockout`, and `recruits`. Picked up but not delivered is work lost on the way home. |
-| `movement` | `gnomeTurns` awake on the map, `idleGnomeTurns` spent staying, and `failedMoves` by what was in the way: `wall`, `burrow`, `own` gnome or `enemy` gnome. |
-| `fights` | `hitsGiven`, `hitsTaken`, `knockoutsGiven`, `knockoutsTaken`. Every knockout taken is a gnome asleep for 20 turns. |
-| `ignoredOrders` | Orders for an `unknownGnome` or with an `invalidAction`. Should be zero. |
-| `timing` | `p50`, `p95` and `max` ms per turn on the server's clock. See [Time](#time). |
+| `points`, `rank`, `stash` | The result. The stash at the end is the score. |
 | `turns` | Turns by how they went: `ok`, `invalid`, `timeout`, `crash`, `outOfTime`. |
+| `errors` | Your clan's own problems, with the turn and the message: timeouts, crashes, invalid answers. The messages are shown only with your token. |
+| `ignoredOrders` | Orders for an `unknownGnome` or with an `invalidAction`. Should be zero. |
+
+Everything else, such as how many underpants your gnomes carried home, where they walked, who they fought and how long each turn took, is in the event archive below. Working it out is up to you.
 
 ### Looking closer at a game
 
@@ -134,8 +132,9 @@ Replays are public, your own and everyone else's. Other teams' source is not. Wa
 
 - **Every game of a round:** `curl -s http://localhost:8080/api/rounds/latest | jq .games` lists them with teams by seat, final stashes and points. Game ids look like `r12-g3`.
 - **For the team to watch:** `http://localhost:8080/games/<id>/` plays a game back in the browser. Add `?view=1` to `?view=4` to see what the clan in seat 0 to 3 could see, and `&turn=120` to start at a turn. The feedback's `viewerUrl` already points at your own view. `http://localhost:8080/` shows the ladder.
+- **The event archive:** every finished game is published as raw events, one line of JSON per fact, for the whole map with nothing hidden: every clan's orders and turn times, every gnome's position after each turn, hits, knockouts, pickups, deliveries, recruits, and every basket of laundry as it appears. `curl -s "http://localhost:8080/api/archive?limit=50" | jq` lists games oldest first, one page at a time; pass the answer's `next` back as `after=` for the next page. Each game has `events` (`/api/archive/games/<id>.ndjson`) and a `roster` saying which team played which clan. `GET /api` describes the line format. **The server keeps only the last 10 rounds**: older games are gone for good, so if you want them, collect them as they come and store them yourself. A few practice games between house clans are there from the start.
 - **For you to analyze:** `curl -s http://localhost:8080/games/<id>/events` gives the whole game as a text stream of `event:` and `data:` lines. First a `start` with the map (rows of `#` for wall and `.` for open), then one `frame` per turn, frame 0 being the start. A frame holds every clan's gnomes with position, HP and underpants carried, the sleeping gnomes, the underpants on the ground, the stashes and the turn's events: blocked moves, hits, knockouts, pickups, drops, deliveries, heals, wakes, recruits and laundry. It is about half a megabyte, so save it to a file and query it with a script instead of reading it.
-- **Orders and timing per turn:** `curl -s http://localhost:8080/api/games/<id>/replay` holds what each clan answered on each turn, with its status and time. `turns[t][seat]` is turn `t + 1`. Use it to find the turn that timed out or crashed.
+- **Orders and timing per turn:** the archive's `orders` lines, or `curl -s http://localhost:8080/api/games/<id>/replay`, which holds what each clan answered on each turn, with its status and time. `turns[t][seat]` is turn `t + 1`. Use them to find the turn that timed out or crashed.
 
 The kit has no engine, so you cannot play whole games on your own machine. If Deno is installed you can still run your function on a state you build from a frame, which is a quick way to reproduce a crash or measure a slow turn.
 
@@ -150,6 +149,7 @@ The kit has no engine, so you cannot play whole games on your own machine. If De
 - **Tiles:** at most one gnome per tile. A tile can hold any number of underpants.
 - **Next to:** always means the 8 surrounding tiles. Gnomes move in the 4 directions only.
 - **Fresh maps:** every game is played on a new map.
+- **Game number:** every game has a number, counting up through the event, and your clan sees it in `state.game`. It also sees which team plays each clan, in `state.teams`.
 
 ### A turn
 
@@ -172,7 +172,9 @@ Your function is called once per turn and answers for all your gnomes. Then the 
 6. **Heal:** every gnome next to its own burrow regains 1 HP, up to 3.
 7. **Wake:** a gnome that has slept its 20 turns appears at full HP on a free tile next to its burrow. One gnome wakes per turn, and the others wait. If all 8 tiles are taken, it waits.
 8. **Recruit:** if you asked for it, the stash holds at least 3 underpants and a tile next to your burrow is free, you pay 3 underpants and a new gnome appears there at full HP. Otherwise nothing happens and nothing is paid. At most one gnome is recruited per turn.
-9. **Laundry:** new underpants appear in baskets of several underpants, in all four quarters at once, at spots that match under the map's rotation. Laundry is scarce, and it favors the middle of the map and the borders between quarters, so clans have to contest it.
+9. **Laundry:** new underpants appear in baskets, in all four quarters at once, at spots that match under the map's rotation, so every seat gets the same. Laundry is scarce, so clans have to contest it. Laundry doesn't land just anywhere. Keep your eyes peeled and your mittens ready.
+
+Now and then giant underpants appear. Every clan always sees where they are, in view or not. What they are worth, and what it takes to bring them home, is for you to find out.
 
 Waking and recruited gnomes appear on a tile away from enemies when there is one.
 
@@ -216,6 +218,8 @@ type OwnGnome = Pos & {
   carrying: boolean;
   /** How many underpants it carries, up to `carryCap`. */
   carried: number;
+  /** True while it carries giant underpants. */
+  giant: boolean;
 };
 
 /** One of your gnomes asleep in the burrow after a knockout. */
@@ -226,10 +230,20 @@ type Sleeper = {
 };
 
 /** Another clan's gnome in view. Its HP is hidden. */
-type EnemyGnome = Pos & { clan: number; id: number; carrying: boolean; carried: number };
+type EnemyGnome = Pos & {
+  clan: number;
+  id: number;
+  carrying: boolean;
+  carried: number;
+  /** True while it carries giant underpants. */
+  giant: boolean;
+};
 
 /** Underpants lying on a tile. */
 type Pile = Pos & { underpants: number };
+
+/** Giant underpants, on the ground (`carrier` null) or carried by a gnome. */
+type Giant = Pos & { id: number; carrier: { clan: number; id: number } | null };
 
 type State = {
   // The same every turn.
@@ -243,6 +257,10 @@ type State = {
   carryCap: number;
   /** Every clan's burrow, by clan. Yours is `burrows[clan]`. */
   burrows: Pos[];
+  /** The game's number. Games are numbered in the order the server plays them. */
+  game: number;
+  /** Team names, by clan. Yours is `teams[clan]`. */
+  teams: string[];
 
   // This turn.
   /** The turn about to be played, counted from 1. */
@@ -258,6 +276,8 @@ type State = {
   walls: Pos[];
   /** A tile in view that is not listed here has no underpants. */
   underpants: Pile[];
+  /** Every giant underpants in the game, in view or not. */
+  giants: Giant[];
 };
 
 type Orders = {
@@ -287,7 +307,7 @@ export default function (state: State): Orders {
 - **One file:** the clan cannot import other files or anything from the network. `import type` is the exception, since it is gone before the file runs.
 - **Locked in:** no files, no network, no environment, no subprocesses and no web workers. Memory is capped at 128 MB.
 - **Silent:** `console.log` goes nowhere. You cannot debug a server game by printing. Use the feedback and the replay.
-- **Repeatable:** `Math.random` is seeded by the game, so the same game plays the same way twice.
+- **`Math.random`:** works as usual, but tells you nothing about the game.
 - **Paused between turns:** the process is stopped whenever it is not your turn, so nothing can be worked out in the background.
 
 ### Time
@@ -301,4 +321,4 @@ The clock is the server's. It runs from sending the state to getting your answer
 - **A throw:** your gnomes stand still that turn. The process and its memory are kept.
 - **An answer that is not orders:** your gnomes stand still that turn.
 
-None of this disqualifies a clan, but a turn standing still is a turn lost. Keep `timing.p95` well under 10 ms, and remember that the server is busier than your machine.
+None of this disqualifies a clan, but a turn standing still is a turn lost. Your turn times are in the event archive (`ms` on your `orders` lines). Keep them well under 10 ms, and remember that the server is busier than your machine.
