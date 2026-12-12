@@ -382,7 +382,7 @@ export class Game {
     // counted for every carrier before anyone moves. Its move fails like a
     // move into a wall.
     //
-    // Who was in the way: a carrier without its helpers is `helpers`, a
+    // Who was in the way: a carrier without its helpers is `heavy`, a
     // move into a wall or a burrow is `wall` or `burrow`. Otherwise the move failed in some round against the gnomes
     // that claimed the same tile in that round, plus the swap partner; it is
     // `enemy` if any of them is another clan's, else `own`.
@@ -397,7 +397,7 @@ export class Game {
       if (a !== "north" && a !== "east" && a !== "south" && a !== "west") continue;
       const x = g.x + STEP[a].x, y = g.y + STEP[a].y;
       const k = y * size + x;
-      if (g.giant && this.#ownNextTo(g) < helpers) blocked[i] = "helpers";
+      if (g.giant && this.#ownNextTo(g) < helpers) blocked[i] = "heavy";
       else if (x < 0 || y < 0 || x >= size || y >= size || this.#wall[k]) blocked[i] = "wall";
       else if (this.#burrow[k]) blocked[i] = "burrow";
       else to[i] = k;

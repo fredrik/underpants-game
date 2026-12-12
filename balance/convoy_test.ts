@@ -67,7 +67,7 @@ Deno.test("a hauler restarted mid-haul picks the convoy up again", async () => {
   const game = haulGame();
   const events = play(game, (turn) => (turn < 12 ? before : after), 60);
   assertEquals(game.stashes[0], TEST_CONFIG.giant!.value);
-  assertEquals(events.filter((e) => e.type === "blocked" && e.by === "helpers"), []);
+  assertEquals(events.filter((e) => e.type === "blocked" && e.by === "heavy"), []);
 });
 
 Deno.test("the hauler picks up giant underpants again after its carrier is knocked out", async () => {

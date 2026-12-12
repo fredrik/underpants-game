@@ -412,7 +412,7 @@ function addEffects(i, now, animate, delay) {
       }
       case "blocked": {
         const g = at.get(key(e));
-        if (g && e.by === "helpers") add({ kind: "strain", at: g, clan: e.clan }, 600);
+        if (g && e.by === "heavy") add({ kind: "strain", at: g, clan: e.clan }, 600);
         break;
       }
       case "drop": {

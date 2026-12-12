@@ -188,9 +188,10 @@ export type GameMap = {
 
 /**
  * Why a move failed. `own` and `enemy` name whose gnome was in the way.
- * `helpers` is a gnome carrying giant underpants without enough of its clan next to it.
+ * `heavy` is a gnome carrying giant underpants without enough of its clan next to it: the
+ * name hints at the rule without saying it.
  */
-export type Blocker = "wall" | "burrow" | "own" | "enemy" | "helpers";
+export type Blocker = "wall" | "burrow" | "own" | "enemy" | "heavy";
 
 /** Why part of a clan's orders was ignored. */
 export type IgnoredReason = "unknown-gnome" | "invalid-action";
