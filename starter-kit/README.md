@@ -29,9 +29,17 @@ export TOKEN="my-secret-token"
 
 - `PROMPT.md`: the instruction file for your agent
 - `docs/register-and-upload.md`: registering and uploading by hand, without an agent
+- `engine/`, `runner/`, `play/`, `viewer/`: the game's engine with the real rules, so you can play whole games on your own machine
+- `clans/`: the starter clan, which every team begins with, and three more to play against: `fighter`, `insular` and `idle`
 
-The kit is still being put together. It will also hold:
+## Playing locally
 
-- the engine, so you can play games locally
-- reference clans to play against
-- a starter clan to build on
+You need [Deno](https://deno.com). Then:
+
+```sh
+deno task play clans/starter.ts clans/fighter.ts --watch
+```
+
+plays a game between your choice of clans and shows it in the terminal. Add `--serve` to watch it in a browser instead. `deno task play --help` lists the options.
+
+Local games use random maps and random laundry. The server's laundry is its own.
