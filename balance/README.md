@@ -168,3 +168,29 @@ Fresh agents get only archive files (no code, no docs) and try to crack the patt
 The predictable block maps are dropped. Knowing the map from turn 1 was worth about nothing (oracle-map: 1.52 against 1.50), the effort to crack it paid nothing, and the random maps look more natural. The server plays the hidden laundry on random maps from each game's seed. The laundry's aims depend only on the game number, so the rules are unchanged; only where a basket snaps to the nearest open tile depends on the map. The map oracles are removed; the tables above that mention them are kept as history.
 
 On random maps (400 fair games each): `oracle-rule` 2.11 ±0.05 (+0.61; clock 1.92, clotheslines 1.99, machine 2.29, walk 2.23), `oracle-laundry` 2.42 ±0.04 (+0.92). Seats 1.48, 1.54, 1.49, 1.50. A cracked rule's aim is within 2 tiles of the basket 97–99% of the time; naive guessing stays at 1–6%, and all four rules still share one surface (44 underpants, size 2, every 15 turns). Cracking is worth a little less than on block maps, whose open lanes made waiting at a spot easy, and now about the same as hauling giant underpants (+0.6).
+
+## Giant underpants at the rule's turning points (2026-12-12)
+
+Giant underpants no longer have a schedule of their own (an arithmetic sequence in the game number, which red teams found within a few tool calls). They come with the basket after one of the rule's turning points, aimed at it: four a game, one per quarter in turn, after turns 15 to 210 (see [docs/pattern-laundry.md](../docs/pattern-laundry.md#giant-underpants)). The clotheslines' stride went from 3–5 to 4–6 tiles so their pegs turn over often enough.
+
+`fair:hauler` against three `fair:starter`, 400 games (1000 to 1399), value 5, random maps, the same code but for the schedule:
+
+| Giant underpants | Hauler points | Hauler stash | Giant underpants delivered | Starter points (mean) |
+|---|---|---|---|---|
+| old schedule | 2.11 ±0.06 | 40.8 | 2.36 | 1.30 |
+| turning points | 2.07 ±0.06 | 40.6 | 2.39 | 1.31 |
+
+Hauling is still worth about +0.6 a game: the giant underpants come a little earlier on average (on the clock all four by turn 90 to 150), but each quarter still gets one, with at least 90 turns left. By rule the hauler gets 2.25 on the clock, 1.86 on clotheslines, 2.10 on the machine and 2.04 on the walk (±0.12).
+
+`oracle-rule` against three `fair:starter` with the new stride: 2.11 ±0.05 (clock 2.13, clotheslines 2.23, machine 2.10, walk 1.97), the same as before. The oracles still ignore giant underpants: the starter does not carry them.
+
+`deno task baselines --games 200`, giant underpants columns:
+
+| Rule | Giant turns (mean 1st, 2nd, 3rd, 4th) | Distinct schedules | Old formula: turn / turn and quarter | Giant near last basket | Cracked (within 2 tiles) |
+|---|---|---|---|---|---|
+| Clock | 15–150 (24, 55, 86, 116) | 16/50 | 13% / 3% | 35% | 94% |
+| Clotheslines | 15–210 (53, 86, 133, 174) | 47/50 | 11% / 2% | 24% | 100% |
+| Machine | 15–210 (23, 69, 128, 188) | 9/50 | 8% / 2% | 9% | 100% |
+| Walk | 15–210 (37, 75, 109, 146) | 44/50 | 13% / 2% | 53% | 97% |
+
+The old formula names the turn only by chance (its turns are multiples of 5, the new ones of 15), and turn and quarter together 2–3% of the time. The machine has few schedules (its turning points depend only on the first programme and the drum's turn), so a team could learn them by table; the clock's are bunched early. "Giant near last" is now high on the walk and the clock because the giant underpants land on the edge or seam next to the basket that comes with them: a clue that they belong to the laundry, not a forecast, since both appear at once.

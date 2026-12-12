@@ -8,15 +8,17 @@ import type { Config, GameMap, Orders, Pos, State } from "../types.ts";
 import {
   basketTargets,
   clockParams,
+  clothesline,
   clotheslineParams,
-  giantIndex,
-  giantSchedule,
+  GIANT_BASKETS,
+  giantEvents,
   MACHINE_STATES,
   machineParams,
   machineProgrammes,
   patternLaundry,
   RULE_CYCLE,
   ruleOf,
+  turningPoints,
   walkParams,
 } from "./laundry.ts";
 
@@ -160,7 +162,7 @@ Deno.test("parameters follow from the game number alone", () => {
     const c = clotheslineParams(game), k = clockParams(game);
     assert(w.step >= 4 && w.step <= 8 && [60, 75, 90].includes(Math.abs(w.turn)));
     assert(m.first >= 0 && m.first < 4 && m.extra >= 0 && m.extra <= 40);
-    assert(c.stride >= 3 && c.stride <= 5 && c.b - c.a >= 40 && c.b - c.a <= 100);
+    assert(c.stride >= 4 && c.stride <= 6 && c.b - c.a >= 40 && c.b - c.a <= 100);
     assert(k.length >= 10 && k.length <= 16 && Math.abs(k.pace) >= 36 && Math.abs(k.pace) <= 52);
   }
   // Consecutive games of a rule step through the parameters.
@@ -203,21 +205,94 @@ Deno.test("clotheslines hang baskets on two lines in turn", () => {
   }
 });
 
-Deno.test("four giant underpants per game, one in each quarter, none after turn 220", () => {
-  for (const map of MAPS) {
-    for (let game = 0; game < 40; game++) {
-      const { turns, quarters } = giantSchedule(game);
-      assertEquals(new Set(quarters).size, 4);
-      assert(turns.every((t, i) => t > 0 && t <= 220 && (i === 0 || t > turns[i - 1])));
-      const seen: number[] = [];
-      playLaundry(map, game + 3, game).forEach((batch, turn) => {
-        for (const g of batch.giants) {
-          assert(turns.includes(turn));
-          seen.push(quarterOf(g, map.size));
+Deno.test("four giant underpants per game, one per quarter in turn, by turn 210", () => {
+  // 9240 games cover every combination of the clotheslines' parameters, and of the other rules'.
+  for (let game = 0; game < 9240; game++) {
+    const giants = giantEvents(game, 48);
+    assertEquals(giants.length, 4, `game ${game} (${ruleOf(game)})`);
+    const quarters = giants.map((g) => g.quarter);
+    assertEquals(new Set(quarters).size, 4, `game ${game}`);
+    // Round clockwise, or (on a clock turning back) anticlockwise.
+    const step = ruleOf(game) === "clock" && clockParams(game).pace < 0 ? 3 : 1;
+    quarters.forEach((q, j) => j > 0 && assertEquals(q, (quarters[j - 1] + step) % 4));
+    giants.forEach((g, j) => {
+      assert(g.basket >= GIANT_BASKETS.first && g.basket <= GIANT_BASKETS.last);
+      assertEquals(g.turn, (g.basket - 1) * 15);
+      assert(g.turn >= 15 && g.turn <= 210);
+      assert(j === 0 || g.turn > giants[j - 1].turn, `game ${game}: two on one turn`);
+    });
+  }
+});
+
+Deno.test("giant underpants follow from the game number alone", () => {
+  for (let game = 0; game < 200; game++) {
+    assertEquals(giantEvents(game, 48), giantEvents(game, 48));
+  }
+  // The same game number gives the same giant underpants on every map and seed.
+  for (let game = 0; game < 8; game++) {
+    const turns = MAPS.map((map, i) =>
+      playLaundry(map, 100 + i, game).flatMap((b, turn) => b.giants.map(() => turn))
+    );
+    assertEquals(turns[1], turns[0]);
+    assertEquals(turns[2], turns[0]);
+  }
+});
+
+Deno.test("giant underpants come at the rule's turning points", () => {
+  const near = (p: Pos, q: Pos) => Math.hypot(p.x - q.x, p.y - q.y) < 1e-6;
+  const kinds = new Map<string, number>();
+  for (let game = 0; game < 4000; game++) {
+    const rule = ruleOf(game);
+    const aims = basketTargets(game, 48, 17);
+    const primary = turningPoints(game, 48, 16)[0].filter((t) =>
+      t.basket >= GIANT_BASKETS.first && t.basket <= GIANT_BASKETS.last
+    );
+    for (const g of giantEvents(game, 48)) {
+      const i = g.basket;
+      const key = `${rule} ${g.kind}`;
+      kinds.set(key, (kinds.get(key) ?? 0) + 1);
+      // A fallback only when the rule's first kind of turning point has fewer than four.
+      if (g.kind !== primary[0]?.kind) assert(primary.length < 4, `game ${game}: ${key}`);
+      if (rule === "walk" && g.kind === "wrap") {
+        // The walker jumps across the quarter, and the giant underpants are on its edge.
+        const { step, wind } = walkParams(game);
+        const jump = Math.hypot(aims[i].x - aims[i - 1].x, aims[i].y - aims[i - 1].y);
+        assert(jump > step + Math.hypot(wind.x, wind.y) + 1e-6, `game ${game}, basket ${i}`);
+        assert([g.aim.x, g.aim.y].some((v) => v === 1 || v === 23), `game ${game}`);
+      } else if (rule === "walk" && g.kind === "middle") {
+        assert([g.aim.x, g.aim.y].some((v) => Math.abs(v - 12) < 1e-6), `game ${game}`);
+      } else if (rule === "walk") {
+        assertEquals(g.kind, "north");
+        assert(near(g.aim, aims[i - 1]));
+      } else if (rule === "machine") {
+        assert(near(g.aim, machineParams(game).centre));
+        if (g.kind === "over") {
+          assertEquals(machineProgrammes(game, i + 1).slice(i - 1), ["fold", "wash"]);
+        } else assertEquals(g.kind, "north");
+      } else if (rule === "clotheslines") {
+        const { cross, a, b } = clotheslineParams(game);
+        assert(near(g.aim, cross));
+        // How far along its line from the north end the peg is, before and now.
+        const line = clothesline(cross, i % 2 === 0 ? a : b, 48);
+        const along = (p: Pos) =>
+          (p.x - line.from.x) * line.dir.x + (p.y - line.from.y) * line.dir.y;
+        const [before, now, mark] = [along(aims[i - 2]), along(aims[i]), along(cross)];
+        if (g.kind === "wrap") assert(now < before, `game ${game}, basket ${i}`);
+        else {
+          assertEquals(g.kind, "cross");
+          assert(now < before || (before < mark && now >= mark), `game ${game}, basket ${i}`);
         }
-      });
-      assertEquals(seen, quarters);
+      } else {
+        // The clock hand crosses into the giant underpants' quarter.
+        const { angle, pace } = clockParams(game);
+        const q = (j: number) => Math.floor((angle + j * pace) / 90);
+        assertNotEquals(q(i - 1), q(i));
+        assertEquals(g.quarter, ((q(i) % 4) + 4) % 4);
+      }
     }
+  }
+  for (const k of ["walk wrap", "machine over", "clotheslines wrap", "clock seam"]) {
+    assert((kinds.get(k) ?? 0) > 0, k);
   }
 });
 
@@ -229,23 +304,26 @@ Deno.test("no giant underpants when the config has none", () => {
   }
 });
 
-Deno.test("giant underpants land where the basket after next is aimed", () => {
-  const map = MAPS[0];
-  for (let game = 0; game < 12; game++) {
-    const aims = basketTargets(game, map.size);
-    const { turns, quarters } = giantSchedule(game);
-    playLaundry(map, game, game).forEach((batch, turn) => {
-      for (const g of batch.giants) {
-        const i = turns.indexOf(turn);
-        const back = rotate(g, map.size, 4 - quarters[i]);
-        const aim = aims[giantIndex(turn)];
+Deno.test("giant underpants land at their turning point, in their quarter", () => {
+  for (const map of MAPS) {
+    for (let game = 0; game < 40; game++) {
+      const giants = giantEvents(game, map.size);
+      const seen: { turn: number; quarter: number; at: Pos }[] = [];
+      playLaundry(map, game + 3, game).forEach((batch, turn) => {
+        for (const g of batch.giants) seen.push({ turn, quarter: quarterOf(g, map.size), at: g });
+      });
+      assertEquals(seen.map((s) => s.turn), giants.map((g) => g.turn), `game ${game}`);
+      assertEquals(seen.map((s) => s.quarter), giants.map((g) => g.quarter), `game ${game}`);
+      seen.forEach((s, j) => {
+        const back = rotate(s.at, map.size, 4 - s.quarter);
+        const aim = giants[j].aim;
         const d = Math.max(
           Math.abs(back.x - Math.round(aim.x)),
           Math.abs(back.y - Math.round(aim.y)),
         );
-        assert(d <= 4, `game ${game}, turn ${turn}: ${d} tiles off`);
-      }
-    });
+        assert(d <= 5, `game ${game} (${ruleOf(game)}), giant ${j}: ${d} tiles off`);
+      });
+    }
   }
 });
 

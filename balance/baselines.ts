@@ -14,8 +14,12 @@
 //   torus, as the walk wraps). A hit is a basket within 2 tiles (Chebyshev) of
 //   the guess. "Next time = last time + last gap" is counted the same way.
 // - Giant underpants within 2 tiles of the last basket before them.
+// - Giant underpants timing: the spread of their turns, how many games share
+//   a schedule, and how often the old standalone schedule (before giant
+//   underpants followed the rule's turning points) would have named their turn
+//   and quarter.
 // - The cracked forecast: the rule's formula from the game number alone
-//   (`basketTargets`), for comparison.
+//   (`basketTargets`, `giantEvents`), for comparison.
 
 import { generateMap } from "../engine/map.ts";
 import { DEFAULT_CONFIG } from "../engine/config.ts";
@@ -33,15 +37,36 @@ const size = config.size;
 const half = size / 2;
 
 type Basket = Pos & { turn: number; underpants: number };
-type Record = { game: number; rule: string; baskets: Basket[]; giants: (Pos & { turn: number })[] };
+type Giant = Pos & { turn: number; quarter: number };
+type Record = { game: number; rule: string; baskets: Basket[]; giants: Giant[] };
+
+/**
+ * The old standalone schedule of giant underpants, an arithmetic sequence from
+ * the game number: turns 20 + 5 (g mod 7) + i (35 + 5 (g mod 5)), quarters
+ * (g // 4 + i) mod 4. Kept here to measure that it no longer predicts them.
+ */
+function oldGiantSchedule(game: number): { turns: number[]; quarters: number[] } {
+  const mod = (a: number, m: number) => ((a % m) + m) % m;
+  const first = 20 + 5 * mod(game, 7), gap = 35 + 5 * mod(game, 5);
+  const q = mod(Math.floor(game / 4), 4);
+  return {
+    turns: [0, 1, 2, 3].map((i) => first + i * gap),
+    quarters: [0, 1, 2, 3].map((i) => (q + i) % 4),
+  };
+}
 
 /** The copy of `p` in the drawing quarter. */
 function toQuarter(p: Pos): Pos {
+  return rotateBack(p, quarterOf(p));
+}
+
+/** The quarter `p` is in: the number of quarter turns that bring it back to the drawing quarter. */
+function quarterOf(p: Pos): number {
   for (let q = 0; q < 4; q++) {
     const r = rotateBack(p, q);
-    if (r.x < half && r.y < half) return r;
+    if (r.x < half && r.y < half) return q;
   }
-  return p;
+  return 0;
 }
 
 function rotateBack(p: Pos, q: number): Pos {
@@ -69,7 +94,9 @@ async function play(game: number): Promise<Record> {
         const p = batch.piles[i];
         rec.baskets.push({ ...toQuarter(p), turn: view.turn, underpants: p.underpants });
       }
-      for (const g of batch.giants) rec.giants.push({ ...toQuarter(g), turn: view.turn });
+      for (const g of batch.giants) {
+        rec.giants.push({ ...toQuarter(g), turn: view.turn, quarter: quarterOf(g) });
+      }
       return batch;
     },
   };
@@ -103,11 +130,21 @@ const pct = (hits: number, n: number) => n === 0 ? "-" : `${Math.round((100 * hi
 const rules = [...new Set(records.map((r) => r.rule))].sort();
 const targets = (pattern as { basketTargets?: (g: number, size: number) => Pos[] }).basketTargets;
 
+/** Turns as "min–max (mean)", with the mean of each of the four in order. */
+const spread = (turns: number[]) => {
+  if (turns.length === 0) return "-";
+  const mean = (xs: number[]) => Math.round(xs.reduce((a, b) => a + b, 0) / xs.length);
+  const nth = [0, 1, 2, 3].map((j) => mean(turns.filter((_, i) => i % 4 === j)));
+  return `${Math.min(...turns)}–${Math.max(...turns)} (${nth.join(", ")})`;
+};
+
 const rows: string[][] = [];
 for (const rule of rules) {
   const mine = records.filter((r) => r.rule === rule);
   let n = 0, last = 0, naive = 0, torus = 0, time = 0, timeN = 0, cracked = 0, crackedN = 0;
-  let giantNear = 0, giantN = 0;
+  let giantNear = 0, giantN = 0, oldTurn = 0, oldBoth = 0, giantCracked = 0;
+  const giantTurns: number[] = [];
+  const schedules = new Set<string>();
   const sizes = new Map<number, number>();
   const gaps = new Map<number, number>();
   let perBatch = 0, batches = 0, total = 0;
@@ -141,7 +178,16 @@ for (const rule of rules) {
         if (cheb({ x: Math.round(plan[i].x), y: Math.round(plan[i].y) }, x) <= 2) cracked++;
       });
     }
+    const old = oldGiantSchedule(r.game);
+    const events = pattern.giantEvents(r.game, size);
+    schedules.add(r.giants.map((gi) => gi.turn).join(","));
     for (const gi of r.giants) {
+      giantTurns.push(gi.turn);
+      const i = old.turns.indexOf(gi.turn);
+      if (i >= 0) oldTurn++;
+      if (i >= 0 && old.quarters[i] === gi.quarter) oldBoth++;
+      const e = events.find((e) => e.turn === gi.turn && e.quarter === gi.quarter);
+      if (e && cheb({ x: Math.round(e.aim.x), y: Math.round(e.aim.y) }, gi) <= 2) giantCracked++;
       const before = b.filter((x) => x.turn <= gi.turn).at(-1);
       if (!before) continue;
       giantN++;
@@ -163,6 +209,10 @@ for (const rule of rules) {
     pct(time, timeN),
     pct(giantNear, giantN),
     targets ? pct(cracked, crackedN) : "-",
+    spread(giantTurns),
+    `${schedules.size}/${mine.length}`,
+    `${pct(oldTurn, giantTurns.length)} / ${pct(oldBoth, giantTurns.length)}`,
+    pct(giantCracked, giantTurns.length),
   ]);
 }
 
@@ -179,6 +229,10 @@ const header = [
   "naive time",
   "giant near last",
   "cracked",
+  "giant turns (mean 1st–4th)",
+  "giant schedules",
+  "old formula: turn / and quarter",
+  "giant cracked",
 ];
 console.log(
   `${records.length} games from ${start}, four starters. Location hits: within 2 tiles.\n`,
