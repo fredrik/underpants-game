@@ -1,4 +1,4 @@
-// The rules engine. DESIGN.md, section "A turn", is the spec; the steps below
+// The rules engine. The rules for a turn are the spec; the steps below
 // follow it in order.
 //
 // The engine is pure: the same map, config, seed and orders always give the
