@@ -16,9 +16,7 @@ Up to 4 clans; empty seats are filled with the starter clan.
   --games N        games to play (default: 100)
   --start G        the first game number (default: 1000)
   --seed N         base for the games' seeds (default: 1)
-  --plain          plain random laundry and maps instead of the hidden pattern
-  --plain-laundry  plain laundry only
-  --plain-maps     plain maps only
+  --plain          plain random laundry instead of the hidden pattern
   --no-rotate      keep every clan in its seat (default: turn the seats each game,
                    so every clan plays every seat equally often)
   --giant-value V  what giant underpants are worth (default: 8)
@@ -35,7 +33,7 @@ function fail(message: string): never {
 const clanArgs: string[] = [];
 const flags = new Map<string, string>();
 const args = [...Deno.args];
-const SWITCHES = ["--plain", "--plain-laundry", "--plain-maps", "--no-rotate", "--no-giants"];
+const SWITCHES = ["--plain", "--no-rotate", "--no-giants"];
 const VALUED = [
   "--games",
   "--start",
@@ -98,8 +96,7 @@ const games = number("--games", 100);
 const start = number("--start", 1000);
 const seedBase = number("--seed", 1);
 const rotate = !flags.has("--no-rotate");
-const plainLaundry = flags.has("--plain") || flags.has("--plain-laundry");
-const plainMaps = flags.has("--plain") || flags.has("--plain-maps");
+const plainLaundry = flags.has("--plain");
 const config = configWith({
   giantValue: flags.has("--giant-value") ? number("--giant-value", 8) : undefined,
   helpers: flags.has("--helpers") ? number("--helpers", 2) : undefined,
@@ -116,7 +113,6 @@ const jobs: Job[] = Array.from({ length: games }, (_, i) => {
     clans: byseat(urls),
     names: byseat(names),
     laundry: plainLaundry ? "plain" : "pattern",
-    map: plainMaps ? "plain" : "pattern",
     config,
   };
 });

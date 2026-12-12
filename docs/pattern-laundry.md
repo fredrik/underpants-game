@@ -6,11 +6,11 @@ This is the server's laundry from [proposals/participant-depth.md](proposals/par
 
 ## The common frame
 
-- **The drawing quarter** is clan 0's quarter, the north-west one: `x < 24` and `y < 24` on a 48 × 48 map. Its burrow is at (12, 12) on the server's maps. Every rule picks spots there, and every basket appears at that spot and its three quarter turns, so every batch is the same for every seat. Quarter `q` is clan `q`'s quarter: the spot turned `q` times clockwise.
+- **The drawing quarter** is clan 0's quarter, the north-west one: `x < 24` and `y < 24` on a 48 × 48 map. Its burrow is near the middle of it, around (12, 12); maps are random, so it varies a little. Every rule picks spots there, and every basket appears at that spot and its three quarter turns, so every batch is the same for every seat. Quarter `q` is clan `q`'s quarter: the spot turned `q` times clockwise.
 - **The same surface for every rule.** Every rule drops baskets exactly as plain laundry does: two baskets of 2 underpants before turn 1, then one basket of 2 at the end of every 15th turn. That is 22 baskets and 44 underpants per quarter per game, whatever the rule. Counting, timing and basket sizes say nothing about the rule: only where the baskets land does.
 - **Basket numbers.** The opening's two are baskets 0 and 1; the one after turn `15m` is basket `m + 1`.
 - **Every rule is a path.** For each game the rule gives a point in the drawing quarter for every basket number, its *aim*, from the game number alone. Below, `u(θ)` is a step of one tile towards compass bearing `θ`: `(sin θ, −cos θ)`, so 0° is north (towards `y = 0`) and 90° east.
-- **Landing (the only randomness).** A basket lands at its aim rounded, moved by a random −1, 0 or +1 in each of x and y (from the seed), then on the nearest legal spot (straight-line distance, ties at random; the opening's second basket avoids the first). **Legal spots** are those of `laundrySpots`: the tile and its three turned copies are open, not a burrow and not next to a burrow. On the server's maps 99 to 100% of baskets land within 2 tiles of their aim.
+- **Landing (the only randomness).** A basket lands at its aim rounded, moved by a random −1, 0 or +1 in each of x and y (from the seed), then on the nearest legal spot (straight-line distance, ties at random; the opening's second basket avoids the first). **Legal spots** are those of `laundrySpots`: the tile and its three turned copies are open, not a burrow and not next to a burrow. On block maps 99 to 100% of baskets landed within 2 tiles of their aim; on the random maps the share is a little lower where walls are thick.
 - **The game number `g`** picks the rule and every parameter. `g % n` is the remainder, and `k = g // 4 = floor(g / 4)` counts the games of the same rule. The same map, seed and game number always give the same laundry. No rule looks at the gnomes.
 
 ## Which rule
@@ -51,7 +51,7 @@ A drum turns, and the machine runs four programmes in a fixed order, **wash, spi
 
 - **Parameters:**
   - first programme `(k mod 4)` (0 wash, 1 spin, 2 dry, 3 fold); basket `i` is programme `(k + i) mod 4`
-  - drum centre `C = (12, 12) + 3 × u(45° × ((k + 3) mod 8))`: three tiles off the burrow
+  - drum centre `C = (12, 12) + 3 × u(45° × ((k + 3) mod 8))`: three tiles off the middle of the quarter (12, 12), not the burrow itself, so the rule needs only the game number
   - first angle `φ₀ = 30° × (g mod 7)`
   - extra `= 10° × (g mod 5)` (0° to 40°)
   - the drum turns clockwise unless `g mod 3 == 1`
@@ -70,7 +70,7 @@ Two clotheslines cross the drawing quarter. Baskets are hung on each line in tur
   - pegs start at `pegA = (5 + 3k) mod 11` and `pegB = (2 + 5k) mod 11` tiles
 - **A line** is the straight line through `X` at its bearing, from where it enters the square `1 ≤ x, y ≤ 23` to where it leaves, measured from its north end (its west end if it were level). Call its length `L`.
 - **Aim of basket `i`:** even `i` on line a at `(pegA + (i/2) × σ) mod L` tiles from its north end; odd `i` on line b at `(pegB + ((i−1)/2) × σ) mod L`.
-- Unlike the old clotheslines, these do not run along the open strips between quarters: they cut through the blocks, and the baskets snap to the open tiles next to the line.
+- Unlike the old clotheslines, these do not run along the open strips between quarters: they cut across the quarter, and the baskets snap to the open tiles next to the line.
 
 ## 4. The clock (`g % 4 == 0`)
 

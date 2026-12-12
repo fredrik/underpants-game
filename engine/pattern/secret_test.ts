@@ -27,7 +27,7 @@ Deno.test("only the server imports the hidden pattern", async () => {
   for await (const path of files(ROOT)) {
     const text = await Deno.readTextFile(new URL(path, ROOT));
     if (
-      /pattern\/(laundry|maps)\.ts/.test(text) && !ALLOWED.has(path) && !path.startsWith("balance/")
+      /pattern\/laundry\.ts/.test(text) && !ALLOWED.has(path) && !path.startsWith("balance/")
     ) importers.push(path);
   }
   assertEquals(importers, []);

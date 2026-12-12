@@ -18,7 +18,7 @@ This is a working design. Numbers are starting values to be tuned once the engin
 - Every open tile is reachable from every other open tile, with multiple routes between areas, and every passage is at least two tiles wide: every open tile is part of an open 2 × 2 block.
 - At most one gnome per tile. A tile can hold any number of underpants.
 - "Next to" always means the 8 surrounding tiles.
-- Every game has its own map, built from the game number (see "The hidden pattern").
+- Fresh maps are generated for each game from its seed, so every game is played on a different map.
 
 ### A turn
 
@@ -70,20 +70,20 @@ Rare, worth 5 underpants, and hard to bring home. One gnome carries them, but it
 
 ### The hidden pattern
 
-The laundry and the maps look random but follow rules set by the game number. Cracking them is meant to be real work for the teams' data people, done step by step during the hack, with each step paying off on its own. The teams are told only: "Laundry doesn't land just anywhere. Keep your eyes peeled and your mittens ready."
+The laundry looks random but follows rules set by the game number. Cracking them is meant to be real work for the teams' data people, done step by step during the hack, with each step paying off on its own. The teams are told only: "Laundry doesn't land just anywhere. Keep your eyes peeled and your mittens ready."
 
 - **Game number:** games are numbered in the order the server plays them, and the clan sees the number in its state.
 - **Laundry:** the game number picks one of four rules (the walk, the washing machine, clotheslines, the clock) and sets its parameters. Each rule is a path through the quarter, one point per basket, worked out from the game number alone; the seed only moves each basket a tile or so. A cracked rule tells a clan where every basket of the game lands, to within a tile, from turn 1. Every rule drops the same baskets on the same turns as plain laundry, so the rules can be told apart only by where the baskets land, and guessing the next basket from the last ones, without the formula, does not work. The schedule of the giant underpants, when they appear and in which quarter, also follows the game number, and they land where the rule aims the basket after next.
-- **Maps:** each quarter is a grid of cells around the burrow's cell, and the game number picks a block from a fixed catalogue, and its turn, for every cell. A team that cracks it knows the next map, including the final's, before the game starts.
-- **Secret:** the rules and their formulas are in [docs/pattern-laundry.md](docs/pattern-laundry.md) and [docs/pattern-maps.md](docs/pattern-maps.md), together with the intended cracking path and knobs for the dry run. Their code lives in `engine/pattern/` and never goes in the starter kit.
+- **Maps** stay random. Predictable maps were tried and dropped: knowing the map from turn 1 was worth nothing, since gnomes see 6 tiles through walls, and the random maps look more natural.
+- **Secret:** the rules and their formulas are in [docs/pattern-laundry.md](docs/pattern-laundry.md), together with the intended cracking path and knobs for the dry run. Their code lives in `engine/pattern/` and never goes in the starter kit.
 
 ### Contestant rules vs. server details
 
 We are deliberate about which mechanics we spell out to contestants and which stay server implementation details. Contestants get the core rules needed to play well, without over-specifying internal tie-breakers or tuning formulas that invite overfitting to the engine.
 
 - **Burrow spawn tile:** contestants are told that waking and recruited gnomes appear on an open tile next to their burrow, avoiding enemies when possible. Internally, the server picks the free tile among the 8 around the burrow with the fewest adjacent enemy fighters, breaking ties in a fixed clockwise order rotated with the map's four-fold symmetry.
-- **Laundry and maps:** hidden on purpose and meant to be cracked (see "The hidden pattern"). Contestants are told only that the laundry does not land just anywhere. Amounts are tuned against four starter clans: they should run short of underpants, so that a clan gains by reaching a basket first rather than by hauling alongside the others, while recruiting the first few gnomes still pays.
-- **Map rules:** contestants know the symmetry, full connectivity and minimum passage width.
+- **Laundry:** hidden on purpose and meant to be cracked (see "The hidden pattern"). Contestants are told only that the laundry does not land just anywhere. Amounts are tuned against four starter clans: they should run short of underpants, so that a clan gains by reaching a basket first rather than by hauling alongside the others, while recruiting the first few gnomes still pays.
+- **Map generation:** contestants know the symmetry, full connectivity and minimum passage width; the layout algorithm stays a server detail.
 - **Giant underpants:** contestants can see that they exist (they are in every clan's state and on the big screen), but the rules slide and the instruction file do not say what they are worth or that a carrier needs two helpers to move. Teams find out by looking: in the event archive (a delivery of 5, moves blocked by `helpers`) or in the local engine's code.
 - **Seeds:** a game's seed never leaves the server, since it drives the laundry's noise. Clans' `Math.random` is seeded from a fresh random number, not from the game's seed.
 

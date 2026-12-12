@@ -9,7 +9,6 @@ import { Game } from "../engine/game.ts";
 import { generateMap } from "../engine/map.ts";
 import { plainLaundry } from "../engine/laundry.ts";
 import { patternLaundry, ruleOf } from "../engine/pattern/laundry.ts";
-import { patternMap } from "../engine/pattern/maps.ts";
 import type { Config, Orders, Pos, State } from "../engine/types.ts";
 
 /** Everything that decides one game. Plain data, so it can be sent to a worker. */
@@ -22,7 +21,6 @@ export type Job = {
   /** Clan names, by seat, as the clans see them and the report shows them. */
   names: string[];
   laundry: "plain" | "pattern";
-  map: "plain" | "pattern";
   config: Config;
 };
 
@@ -65,7 +63,7 @@ export async function playJob(job: Job): Promise<GameResult> {
     return (await import(fresh.href)).default;
   }));
   const config = job.config;
-  const map = job.map === "pattern" ? patternMap(job.game, config) : generateMap(job.seed, config);
+  const map = generateMap(job.seed, config);
   const laundry = job.laundry === "pattern"
     ? patternLaundry(map, config, job.seed, job.game)
     : plainLaundry(map, config, job.seed, job.game);
