@@ -58,12 +58,9 @@ export function basketIndex(turn: number): number[] {
   return turn % EVERY === 0 ? [turn / EVERY + 1] : [];
 }
 
-/**
- * Giant underpants dropped after `turn` land where the basket after next is
- * aimed: the second basket still to come after that Laundry step.
- */
-export function giantIndex(turn: number): number {
-  return Math.floor(turn / EVERY) + 3;
+/** The turn after whose Laundry step basket `i` lands: the opening's two at turn 0, then every 15 turns. */
+export function basketTurn(i: number): number {
+  return Math.max(0, (i - 1) * EVERY);
 }
 
 /** A unit step towards a compass bearing in degrees: 0 north (towards y = 0), 90 east. */
@@ -223,7 +220,7 @@ export function clotheslineParams(game: number): {
     cross: { x: 6 + 3 * mod(game, 5), y: 6 + 3 * mod(k, 5) },
     a,
     b: a + 40 + 10 * mod(game, 7),
-    stride: 3 + mod(game, 3),
+    stride: 4 + mod(game, 3),
     pegA: mod(5 + 3 * k, 11),
     pegB: mod(2 + 5 * k, 11),
   };
@@ -311,21 +308,218 @@ function clockPath(game: number, size: number, n: number): Pos[] {
 }
 
 // ---------------------------------------------------------------------------
-// Giant underpants
+// Giant underpants: the rule's turning points
 // ---------------------------------------------------------------------------
 
+/** Giant underpants per game: one in each quarter. */
+export const GIANTS = 4;
+/** Giant underpants come with baskets 2 to 15: after turns 15 to 210. */
+export const GIANT_BASKETS = { first: 2, last: 15 } as const;
+
 /**
- * Giant underpants: four per game, on the turns given, the first in the
- * quarter of clan `quarters[0]`, then on round clockwise. The same for every rule.
+ * A turning point of a rule: something its motion does on the way from basket
+ * `basket - 1` to basket `basket`, and the point in the drawing quarter where
+ * it happens. `quarter` is set only where the rule itself says which quarter
+ * (the clock).
  */
-export function giantSchedule(game: number): { turns: number[]; quarters: number[] } {
-  const first = 20 + 5 * mod(game, 7);
-  const gap = 35 + 5 * mod(game, 5);
-  const q = mod(round4(game), 4);
-  return {
-    turns: [0, 1, 2, 3].map((i) => first + i * gap),
-    quarters: [0, 1, 2, 3].map((i) => (q + i) % 4),
-  };
+export type TurningPoint = { basket: number; kind: string; aim: Pos; quarter?: number };
+
+/** One giant underpants: the Laundry step after `turn`, aimed at `aim`, turned into `quarter`. */
+export type GiantEvent = TurningPoint & { turn: number; quarter: number };
+
+/**
+ * Every turning point of the game's rule, by kind, in order of preference.
+ * The giant underpants take the first kind's; if it has fewer than four with
+ * baskets 2 to 15, the next kind's fill in, and so on.
+ */
+export function turningPoints(game: number, size: number, n = 22): TurningPoint[][] {
+  const rule = ruleOf(game);
+  return rule === "walk"
+    ? walkTurns(game, size, n)
+    : rule === "machine"
+    ? machineTurns(game, size, n)
+    : rule === "clotheslines"
+    ? clotheslineTurns(game, size, n)
+    : [clockTurns(game, size, n)];
+}
+
+/**
+ * The game's four giant underpants, from the game number alone, in order. Each
+ * comes with the basket that follows a turning point of the rule (`turningPoints`),
+ * at the Laundry step that drops that basket, and is aimed at the turning point.
+ * The first goes to the quarter its basket number gives (mod 4), the rest on
+ * round clockwise; on the clock, to the quarter the hand turns into.
+ */
+export function giantEvents(game: number, size: number): GiantEvent[] {
+  const { first, last } = GIANT_BASKETS;
+  const chosen: TurningPoint[] = [];
+  for (const kind of turningPoints(game, size, last + 1)) {
+    for (const t of kind) {
+      if (chosen.length >= GIANTS) break;
+      if (t.basket < first || t.basket > last) continue;
+      if (chosen.some((c) => c.basket === t.basket)) continue;
+      chosen.push(t);
+    }
+    if (chosen.length >= GIANTS) break;
+  }
+  chosen.sort((a, b) => a.basket - b.basket);
+  const q0 = mod(chosen[0]?.basket ?? 0, 4);
+  return chosen.map((t, j) => ({
+    ...t,
+    turn: basketTurn(t.basket),
+    quarter: t.quarter ?? (q0 + j) % 4,
+  }));
+}
+
+/**
+ * Where a move from `a` to `b` first crosses one of the lines `v = at[v] + m · period[v]`
+ * (m whole) in x or in y, if it does: how far through the move, which axis and which way.
+ */
+function crossing(
+  a: Pos,
+  b: Pos,
+  at: Pos,
+  period: Pos,
+): { t: number; axis: "x" | "y"; up: boolean } | null {
+  let best: { t: number; axis: "x" | "y"; up: boolean } | null = null;
+  for (const axis of ["x", "y"] as const) {
+    const k0 = Math.floor((a[axis] - at[axis]) / period[axis]);
+    const k1 = Math.floor((b[axis] - at[axis]) / period[axis]);
+    if (k0 === k1) continue;
+    const t = (at[axis] + period[axis] * Math.max(k0, k1) - a[axis]) / (b[axis] - a[axis]);
+    if (!best || t < best.t) best = { t, axis, up: b[axis] > a[axis] };
+  }
+  return best;
+}
+
+/**
+ * The walk's turning points: where its path wraps round the edge of the
+ * quarter (aimed where it comes back in, on the tile inside the edge wall),
+ * then where it crosses the quarter's middle lines (x or y = 12 on a 48 map),
+ * then where it turns past north (aimed where it stands as it turns).
+ */
+function walkTurns(game: number, size: number, n: number): TurningPoint[][] {
+  const { start, heading: h, turn, step, wind } = walkParams(game);
+  const { wide, tall } = quarterSize(size);
+  const period = { x: wide - 1, y: tall - 1 };
+  const wraps: TurningPoint[] = [], middles: TurningPoint[] = [], norths: TurningPoint[] = [];
+  let p = start;
+  for (let i = 1; i < n; i++) {
+    const d0 = heading(h + (i - 1) * turn);
+    // Worked out exactly as in walkPath, so the wraps agree to the last bit.
+    const q = { x: p.x + step * d0.x + wind.x, y: p.y + step * d0.y + wind.y };
+    const d = { x: q.x - p.x, y: q.y - p.y };
+    const next = { x: torus(q.x, wide), y: torus(q.y, tall) };
+    // It wraps where the torus moves it by a whole side; it crosses the first such edge first.
+    let edge: { t: number; axis: "x" | "y"; up: boolean } | null = null;
+    for (const axis of ["x", "y"] as const) {
+      if (Math.abs(next[axis] - q[axis]) < 1) continue;
+      const up = d[axis] > 0;
+      const t = ((up ? 0.5 + period[axis] : 0.5) - p[axis]) / d[axis];
+      if (!edge || t < edge.t) edge = { t, axis, up };
+    }
+    if (edge) {
+      const at = { x: p.x + edge.t * d.x, y: p.y + edge.t * d.y };
+      const side = edge.axis === "x" ? wide : tall;
+      const aim = { x: torus(at.x, wide), y: torus(at.y, tall) };
+      aim[edge.axis] = edge.up ? 1 : side - 1;
+      wraps.push({ basket: i, kind: "wrap", aim });
+    }
+    const middle = crossing(p, q, { x: 0.5 + period.x / 2, y: 0.5 + period.y / 2 }, period);
+    if (middle) {
+      const at = { x: p.x + middle.t * d.x, y: p.y + middle.t * d.y };
+      middles.push({
+        basket: i,
+        kind: "middle",
+        aim: { x: torus(at.x, wide), y: torus(at.y, tall) },
+      });
+    }
+    if (i >= 2) {
+      const before = h + (i - 2) * turn, now = h + (i - 1) * turn;
+      if (Math.floor(Math.min(before, now) / 360) !== Math.floor(Math.max(before, now) / 360)) {
+        norths.push({ basket: i, kind: "north", aim: p });
+      }
+    }
+    p = next;
+  }
+  return [wraps, middles, norths];
+}
+
+/**
+ * The washing machine's turning points, all aimed at the middle of the drum:
+ * where the programme starts over (the wash after a fold), then where the drum
+ * turns past north.
+ */
+function machineTurns(game: number, size: number, n: number): TurningPoint[][] {
+  const { centre, angle, extra, clockwise } = machineParams(game, size);
+  const programmes = machineProgrammes(game, n);
+  const over: TurningPoint[] = [], norths: TurningPoint[] = [];
+  let a = angle;
+  for (let i = 1; i < n; i++) {
+    const b = a + (MACHINE_PACE[programmes[i - 1]] + extra) * (clockwise ? 1 : -1);
+    if (programmes[i] === "wash") over.push({ basket: i, kind: "over", aim: centre });
+    if (Math.floor(Math.min(a, b) / 360) !== Math.floor(Math.max(a, b) / 360)) {
+      norths.push({ basket: i, kind: "north", aim: centre });
+    }
+    a = b;
+  }
+  return [over, norths];
+}
+
+/**
+ * The clotheslines' turning points, all aimed where the two lines cross: where
+ * a peg wraps back to the start of its line, then where a peg passes the crossing.
+ */
+function clotheslineTurns(game: number, size: number, n: number): TurningPoint[][] {
+  const { cross, a, b, stride, pegA, pegB } = clotheslineParams(game);
+  const lines = [clothesline(cross, a, size), clothesline(cross, b, size)];
+  const pegs = [pegA, pegB];
+  const wraps: TurningPoint[] = [], passes: TurningPoint[] = [];
+  for (let i = 2; i < n; i++) {
+    const line = lines[i % 2];
+    const before = pegs[i % 2] + (Math.floor(i / 2) - 1) * stride;
+    const now = before + stride;
+    const atCross = Math.hypot(cross.x - line.from.x, cross.y - line.from.y);
+    if (Math.floor(now / line.length) !== Math.floor(before / line.length)) {
+      wraps.push({ basket: i, kind: "wrap", aim: cross });
+    }
+    if (
+      Math.floor((now - atCross) / line.length) !== Math.floor((before - atCross) / line.length)
+    ) {
+      passes.push({ basket: i, kind: "cross", aim: cross });
+    }
+  }
+  return [wraps, passes];
+}
+
+/**
+ * The clock's turning points: where the hand passes from one quarter of the
+ * map into the next (in the drawing quarter, where it passes north and starts
+ * over from the west), aimed at the tip of the hand as it passes, in the
+ * quarter it turns into.
+ */
+function clockTurns(game: number, size: number, n: number): TurningPoint[] {
+  const { angle, pace, length, swing, beat } = clockParams(game);
+  const mid = (size - 1) / 2;
+  const out: TurningPoint[] = [];
+  for (let i = 1; i < n; i++) {
+    const before = angle + (i - 1) * pace, now = angle + i * pace;
+    const q0 = Math.floor(before / 90), q1 = Math.floor(now / 90);
+    if (q0 === q1) continue;
+    // The seam it passes, and how far through the move it is there.
+    const seam = 90 * Math.max(q0, q1);
+    const f = (seam - before) / pace;
+    const r = length + swing * Math.cos((i - 1 + f) * beat * Math.PI / 180);
+    // Turned into the drawing quarter, it enters from the west going clockwise, from the north going back.
+    const d = heading(pace > 0 ? 270 : 360);
+    out.push({
+      basket: i,
+      kind: "seam",
+      aim: { x: mid + r * d.x, y: mid + r * d.y },
+      quarter: mod(q1, 4),
+    });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -398,7 +592,7 @@ export const patternLaundry: LaundryMaker = (map, config, seed, game): Laundry =
   const giantRng = root.fork();
   const n = 2 + Math.floor(config.turns / EVERY) + 2;
   const targets = basketTargets(game, map.size, n);
-  const giants = giantSchedule(game);
+  const giants = giantEvents(game, map.size);
 
   return {
     next({ turn }) {
@@ -413,10 +607,9 @@ export const patternLaundry: LaundryMaker = (map, config, seed, game): Laundry =
         }
       }
       const out: Pos[] = [];
-      const g = giants.turns.indexOf(turn);
-      if (config.giant && g >= 0) {
-        const target = targets[Math.min(giantIndex(turn), targets.length - 1)];
-        out.push(rotate(land(quarter, target, [], giantRng), map.size, giants.quarters[g]));
+      for (const g of giants) {
+        if (!config.giant || g.turn !== turn) continue;
+        out.push(rotate(land(quarter, g.aim, [], giantRng), map.size, g.quarter));
       }
       return { piles, giants: out };
     },
