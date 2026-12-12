@@ -194,3 +194,11 @@ Hauling is still worth about +0.6 a game: the giant underpants come a little ear
 | Walk | 15–210 (37, 75, 109, 146) | 44/50 | 13% / 2% | 53% | 97% |
 
 The old formula names the turn only by chance (its turns are multiples of 5, the new ones of 15), and turn and quarter together 2–3% of the time. The machine has few schedules (its turning points depend only on the first programme and the drum's turn), so a team could learn them by table; the clock's are bunched early. "Giant near last" is now high on the walk and the clock because the giant underpants land on the edge or seam next to the basket that comes with them: a clue that they belong to the laundry, not a forecast, since both appear at once.
+
+## Red teams on random maps (2026-12-12)
+
+68 games from a 6-team server on random maps, with the retuned laundry (before giant underpants were tied to the rules' turning points).
+
+- One prompt, 21 calls: timing, symmetry and the giant underpants schedule (since changed). Did not notice the four rules and did not find the giant-to-laundry shortcut. 11% hits (naive 4–8%).
+- Guided, 53 calls: grouping by game number at call ~10, giant underpants schedule, value and quarters, then online fits per rule from baskets already seen: walk 80–89%, clotheslines ~50%, machine 31–35%, clock 34–38% (overall ~50%, naive 3%). It did not get starts, radii or phases from the game number, so from turn 1 it predicts barely better than guessing (13% against 8%).
+- Verdict: a strong team gains a clear edge within an hour, and the full formula (predictions from turn 1) is left for teams that keep digging. The giant underpants schedule was the easy way in; it now follows each rule's turning points.
