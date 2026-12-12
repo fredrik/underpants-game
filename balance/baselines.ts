@@ -17,11 +17,11 @@
 // - The cracked forecast: the rule's formula from the game number alone
 //   (`basketTargets`), for comparison.
 
+import { generateMap } from "../engine/map.ts";
 import { DEFAULT_CONFIG } from "../engine/config.ts";
 import { Game } from "../engine/game.ts";
 import type { Laundry } from "../engine/laundry.ts";
 import * as pattern from "../engine/pattern/laundry.ts";
-import { patternMap } from "../engine/pattern/maps.ts";
 import type { Orders, Pos, State } from "../engine/types.ts";
 
 const args = new Map<string, string>();
@@ -57,8 +57,8 @@ async function starter(): Promise<(s: State) => Orders> {
 }
 
 async function play(game: number): Promise<Record> {
-  const map = patternMap(game, config);
   const seed = (Math.imul(game + 1, 0x85ebca77) ^ 0x9e3779b1) >>> 0;
+  const map = generateMap(seed, config);
   const inner = pattern.patternLaundry(map, config, seed, game);
   const rec: Record = { game, rule: pattern.ruleOf(game), baskets: [], giants: [] };
   const laundry: Laundry = {

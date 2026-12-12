@@ -16,7 +16,6 @@ Deno.test("a fair clan plays the same game from every seat", async () => {
     clans: [fair.href, fair.href, fair.href, fair.href],
     names: ["a", "b", "c", "d"],
     laundry: "plain",
-    map: "plain",
     config: configWith({ noGiants: true }),
   });
   const stashes = result.seats.map((s) => s.stash);

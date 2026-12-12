@@ -7,10 +7,9 @@
 // Every oracle wraps a fresh copy of the starter clan and changes only the
 // state it is shown:
 //
-// - Map: every wall of the map is listed in `walls` from turn 1, so the
-//   starter plans its paths and its choice of target on the real map. That is
-//   all walls can do for it: it explores by sight, sight goes through walls,
-//   and it already sees a wall 6 tiles before it could walk into one.
+// - Map (option only; maps are random from the seed): every wall is listed in
+//   `walls` from turn 1. Measured worth about nothing: the starter explores by
+//   sight, sight goes through walls, and it sees a wall 6 tiles ahead.
 // - Laundry: a few turns (`lead`) before a basket lands, its spot is listed in
 //   `underpants` as if it were already there, so the starter sends gnomes to
 //   wait on it (`pickup` on an empty tile does nothing). Only copies near the
@@ -33,7 +32,7 @@ import {
   patternLaundry,
   UNDERPANTS,
 } from "../../engine/pattern/laundry.ts";
-import { patternMap } from "../../engine/pattern/maps.ts";
+import { generateMap } from "../../engine/map.ts";
 import type { Config, GameMap, Orders, Pile, Pos, State } from "../../engine/types.ts";
 
 type Clan = (state: State) => Orders | Promise<Orders>;
@@ -99,7 +98,7 @@ export async function oracle(selfUrl: string, options: OracleOptions): Promise<C
     const size = state.size;
     if (state.turn === 1 || (!walls && options.map) || (!forecaster && options.laundry)) {
       const config = configFor(state);
-      const map = options.map ? patternMap(state.game, config) : undefined;
+      const map = options.map ? generateMap(seed, config) : undefined;
       if (map) walls = wallsOf(map);
       if (options.laundry) {
         forecaster = options.laundry({
@@ -214,7 +213,7 @@ export function toQuarter(p: Pos, size: number): Pos {
  * exactly.
  */
 export function seedForecaster(ctx: Context): Forecaster {
-  const map = patternMap(ctx.game, ctx.config);
+  const map = generateMap(ctx.seed, ctx.config);
   const laundry = patternLaundry(map, ctx.config, ctx.seed, ctx.game);
   const all: Forecast[] = [];
   for (let t = 0; t <= ctx.config.turns; t++) {
