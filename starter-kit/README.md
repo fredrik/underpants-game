@@ -12,8 +12,6 @@ Everything a team needs to build a clan of gnomes and send it out to haul underp
 
    > Read PROMPT.md and take charge of our clan. Our team is called my-team.
 
-   If the organizer gave out a join code, tell the agent that too.
-
 Then tell it what kind of clan you want, and watch the ladder.
 
 The agent registers your team with the server and gets a token back. The token is the key to your team, and the server shows it only once. The agent keeps it in `team.env`, which stays out of git. Keep that file, and keep it to yourselves.
