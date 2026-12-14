@@ -8,13 +8,14 @@ import { publicFeedback } from "./feedback.ts";
 import { computeLadder } from "./ladder.ts";
 import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
-import { loggedInEmail, parseLogoutUrl, renderWelcome } from "./welcome.ts";
+import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
 import { isValidTeamName, type ServerStore, sha256Hex } from "./store.ts";
 import type { LadderSnapshot, TeamProfile, TeamRoundDetail } from "./types.ts";
 
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
+const YOUR_CLAN_HTML = new URL("./web/your-clan.html", import.meta.url);
 // The rounds a team's profile lists. The day has about 60 rounds.
 const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
@@ -52,11 +53,6 @@ export type HttpServerOptions = {
   selfRegistration?: { maxTeams: number; joinCode?: string };
   maxUploadBytes?: number;
   signal?: AbortSignal;
-  /**
-   * Where the welcome page's "Log out" link goes. Only an http(s) URL is
-   * linked to; without one, or with anything else, the page has no such link.
-   */
-  logoutUrl?: string;
   /**
    * Shows the join code on the welcome page to a request that carries a login
    * email (`X-Auth-Request-Email`). The server cannot tell that header from a
@@ -169,7 +165,6 @@ export function createServerHandler(
     maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
     signal,
   } = options;
-  const logoutUrl = parseLogoutUrl(options.logoutUrl);
   // The plain join code is kept only for the welcome page, and only when it is
   // to be shown there. Registration checks it by its hash, joinCodeHashPromise.
   const welcomeJoinCode = options.showJoinCode ? selfRegistration?.joinCode ?? null : null;
@@ -357,8 +352,9 @@ export function createServerHandler(
       rules: publicRules(config),
       budget,
       endpoints: {
-        lobby: "GET /",
+        lobby: "GET /live  (the ladder; GET / serves it too)",
         clanPage: "GET /teams/:team",
+        yourClanPage: "GET /clan  (leads to the clan page this browser has picked as its own)",
         aboutPage: "GET /about  (the game, the setup and the rules in short, for people)",
         health: "GET /api/health",
         ladder: "GET /api/ladder",
@@ -584,13 +580,17 @@ export function createServerHandler(
       });
     }
 
-    // Lobby / Big-Screen UI (or API index if caller explicitly asks for JSON).
-    if (pathname === "/") {
+    // Lobby / Big-Screen UI, at `/live` and at `/`. The pages link to it as
+    // `/live`, since a proxy in front of the server may keep `/` for a page of
+    // its own. `/` gives the API index to a caller that explicitly asks for JSON.
+    if (pathname === "/" || pathname === "/live" || pathname === "/live/") {
       if (method !== "GET" && method !== "HEAD") {
         return apiError(405, "method not allowed");
       }
       const accept = req.headers.get("accept") ?? "";
-      if (accept.includes("application/json") && !accept.includes("text/html")) {
+      if (
+        pathname === "/" && accept.includes("application/json") && !accept.includes("text/html")
+      ) {
         return publicJson(buildApiIndex());
       }
       const html = await Deno.readFile(LOBBY_HTML);
@@ -619,6 +619,20 @@ export function createServerHandler(
       });
     }
 
+    // The "Your Clan" page. Which clan is a person's own is kept in their
+    // browser, so the page is the same for everyone: it sends the browser on
+    // to its clan page, or says how to pick one.
+    if (pathname === "/clan" || pathname === "/clan/") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const html = await Deno.readFile(YOUR_CLAN_HTML);
+      return new Response(html, {
+        headers: gnomeHeaders({
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+
     // Reused sprites for the lobby and clan pages.
     if (pathname.startsWith("/sprites/") && (method === "GET" || method === "HEAD")) {
       const asset = await serveViewerAsset(pathname);
@@ -632,7 +646,6 @@ export function createServerHandler(
       const email = loggedInEmail(req);
       const html = await renderWelcome({
         email,
-        logoutUrl,
         selfRegistration: selfRegistration !== undefined,
         joinCodeRequired: joinCodeHashPromise !== null,
         joinCode: email !== null ? welcomeJoinCode : null,

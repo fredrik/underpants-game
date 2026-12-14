@@ -37,6 +37,10 @@
       display: flex;
       align-items: center;
       gap: 0.75rem;
+      color: inherit;
+    }
+    a.brand:hover {
+      text-decoration: none;
     }
     .gnome-badge {
       width: 44px;
@@ -80,6 +84,10 @@
     }
     a.pill:hover {
       text-decoration: none;
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+    a.pill[aria-current="page"] {
       border-color: #56b4e9;
       color: #e8eaf0;
     }
@@ -240,17 +248,20 @@
   </head>
   <body>
     <header>
-      <div class="brand">
+      <a class="brand" href="/">
         <span class="gnome-badge" aria-hidden="true"></span>
         <div>
           <h1>Underpants Game</h1>
-          <p
-            class="tagline">Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit</p>
+          <p class="tagline">
+            Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit
+          </p>
         </div>
-      </div>
+      </a>
       <nav class="header-links">
-        <a class="pill" href="/">Ladder</a>
         <a class="pill" href="/about">About</a>
+        <a class="pill" href="/welcome" aria-current="page">Welcome</a>
+        <a class="pill" href="/clan">Your Clan</a>
+        <a class="pill" href="/live">Live</a>
         <a class="pill" href="/api">API</a>
       </nav>
     </header>
@@ -301,7 +312,7 @@
             <h3>Watch the ladder</h3>
             <p>
               Tell your agent what kind of clan you want, then watch your gnomes climb the
-              <a href="/">ladder</a>. Every game has a replay, and people often spot in a replay
+              <a href="/live">ladder</a>. Every game has a replay, and people often spot in a replay
               what the figures hide, such as gnomes walking right past underpants.
             </p>
           </li>
@@ -309,13 +320,17 @@
       </section>
 
       <section class="onward" aria-label="Where to go next">
-        <a href="/">
-          <strong>Lobby &amp; ladder &rarr;</strong>
-          <span>The live ladder, the featured game and every game of the latest rounds.</span>
-        </a>
         <a href="/about">
           <strong>About the game &rarr;</strong>
           <span>The game, the setup and the rules in short.</span>
+        </a>
+        <a href="/clan">
+          <strong>Your clan &rarr;</strong>
+          <span>How your own clan is doing, round by round.</span>
+        </a>
+        <a href="/live">
+          <strong>Live ladder &rarr;</strong>
+          <span>The live ladder, the featured game and every game of the latest rounds.</span>
         </a>
         <a href="/api">
           <strong>API index &rarr;</strong>
@@ -325,7 +340,6 @@
 
       <footer>
         {{ who }}
-        {{ logout }}
       </footer>
     </main>
   </body>

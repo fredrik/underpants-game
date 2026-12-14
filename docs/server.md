@@ -128,7 +128,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 **Decision:** The existing pixel-art viewer (`viewer/browser/`) already uses relative paths (`EventSource("events")`, `viewer.js`, `sprites/*.png`). Rather than building a second viewer, we exported two tiny helpers (`serveViewerAsset`, `sseResponse`) from `viewer/stream.ts` and mounted the exact same viewer at `/games/:id/`.
 
 - `GET /games/:id` redirects (`302`) to `/games/:id/` (preserving `?turn=N&view=M` query parameters!) so relative URLs always resolve cleanly.
-- `GET /` serves the Big-Screen Lobby (`server/web/index.html`): dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and links to watch it and to its events and replay while the round is still kept. A team's name on the ladder links to its clan page (decision 14).
+- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`), and so does `GET /`. The pages link to it as `/live`, since a proxy in front of the server may keep `/` for a page of its own. It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and links to watch it and to its events and replay while the round is still kept. A team's name on the ladder links to its clan page (decision 14).
 
 ---
 
@@ -250,6 +250,8 @@ const MAP = plainMap;
 - **Scores outlive the game files:** points, stashes and places come from the round summaries, which are kept all event. The turn figures and the links to a round's games go when the round expires (decision 11), and the page says so.
 - **Public, with one thing behind the token:** the page shows what the public API serves to anyone, so it asks for no token, and a team can look at a rival's page just as it can watch a rival's replay. The clan's own error messages are the exception, as they are in the API (decision 12). A team that enters its token on its page sees them under each game: the turn, what went wrong, and the message with its stack. The page checks the token against `GET /api/me`, refuses another team's, and keeps it in that browser's local storage under the team's name until the team forgets it. It is sent only to this server, as the `Authorization` header the agent already sends.
 - **The name is in the URL:** the agent knows the team's name and hands its people the link, and the link can be passed around the team.
+- **"Your Clan" is a bookmark in the browser:** `GET /clan` (`server/web/your-clan.html`) is the same page for everyone. Which clan is a person's own is kept in their browser's `localStorage`, as the team's name under `underpants-clan`. With one, the page sends the browser on to `/teams/<name>`. Without one, it lists the teams on the ladder to pick from and says how to join a clan that is already playing: get the team's name from a teammate, pick it, and enter the team's token on its page to read the error messages too. A clan page sets the same key from "Make this my clan", and when a token is entered there. On the clan a browser has picked, the page says "Your clan" and offers "Not yours?", which opens the list again (`/clan?pick`).
+- **Picking a clan opens nothing:** every clan page is public already, so the choice needs no proof and the server keeps no record of who is in which team. The login email is still used for the welcome page's greeting and nothing else. The price is that the choice stays in one browser: a second device has to pick again.
 - **One request for the history:** `GET /api/teams/:team` gives the team's ladder row and its latest 60 rounds, about what the day holds, each with the version that played and the team's four games. How the turns went in a round comes from `GET /api/rounds/:round/teams/:team`.
 - **Self-contained, like the lobby:** one HTML file with its styles and script inline, no build step and nothing from the network.
 
@@ -261,8 +263,10 @@ const MAP = plainMap;
 
 | Method & Path | Description |
 |---|---|
-| `GET /` | Big-screen Web Lobby & Ladder (returns API index JSON if `Accept: application/json`). |
+| `GET /live` | Big-screen Web Lobby & Ladder. This is the address the pages link to. |
+| `GET /` | The same lobby (returns API index JSON if `Accept: application/json`). A proxy in front of the server may serve a page of its own here. |
 | `GET /teams/:team` | A team's clan page: its standing, each round it played with its four games, and its versions side by side. |
+| `GET /clan` | The "Your Clan" page: sends a browser on to the clan page it has picked as its own, or lists the teams to pick from and says how to join a clan that is already playing. |
 | `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, archive line format and retention, and live server status (including `nextGame`). |
 | `GET /api/health` | Health check (`ok`, `phase`, `round`, `carryCap`, `roundInProgress`, `frozen`, `uptimeMs`). |
 | `GET /api/ladder` | Rolling ladder standings, active `carryCap`, round-by-round points, rank trends, featured game, next round timestamp. |
@@ -437,12 +441,13 @@ The public server sits behind a reverse proxy, not part of this repo, that asks 
 
 `GET /about` (`server/web/about.html`, filled in by `server/about.ts`) is the page to read before any of that: what the game is, how the hack is set up (teams, clans, rounds, the ladder, feedback, the sandbox, the final) and the rules in short. The lobby's "New here?" line and the welcome page link to it.
 
+**One menu, one order.** The about page, the welcome page and the Your Clan page carry the same menu in the same order: About, Welcome, Your Clan, Live, API, with the page itself marked. The cards at the foot of a page follow that order too. On every page the gnome in the top left links to `/`, the root: the lobby on a bare server, and the proxy's own root page on the public one. No page has a log-out link.
+
 - **The numbers are the server's:** the page's rule numbers, time caps and ladder window are filled in from the server's settings, the same public rules `GET /api` gives out, so a tuned number shows up on the page without an edit.
 - **No more than the teams are told:** it says what `AGENTS.md` in the starter kit says, shorter. Giant underpants and the laundry get the same hints as there and nothing else.
 - **The same for everyone:** it uses no login header and runs no script.
 
 - **The greeting is display only:** the proxy puts the person's address in `X-Auth-Request-Email`, and removes any value a client sent. Without that proxy, anyone can send the header, so the page uses it to greet and for nothing else. The name is the part of the address before the `@`, up to the first `.`, `_` or `+`, capitalised (`anna.svensson@...` is "Anna"), and only if that is letters (with `-` or `'` between them). Otherwise, and without the header, the greeting has no name. The full address is shown, escaped, as "Logged in as".
-- **A log-out link, if asked for:** `--logout-url <url>`, or `UNDERPANTS_LOGOUT_URL`, read like the join code. The page then shows "Log out", linking there. The game hard-codes no login provider or host name. The server refuses to start with a URL that is not absolute `http(s)`.
 - **The join code, if asked for:** `--show-join-code`, or `UNDERPANTS_SHOW_JOIN_CODE` set to `1` or `true` (`0`, `false`, empty or unset leave it off, and any other value stops the server). Off by default. When it is on, the server has a join code and the request carries a non-empty `X-Auth-Request-Email`, the register step shows the code, escaped. In every other case the page holds no trace of it. The code is in no API response, log line or startup banner, and registration still checks it by its hash.
 - **Only behind a login:** the game server cannot tell a real login's `X-Auth-Request-Email` from one a client made up. Showing the code is safe only behind a proxy that requires a login for `/welcome`, sets the header itself and removes any value the client sent. On a server without such a proxy, `--show-join-code` hands the code to anyone who sends the header.
 - **Never cached, nothing run:** the page is `Cache-Control: no-store`, since it greets one person, and its `Content-Security-Policy` allows inline styles and images from the server only: no scripts at all.

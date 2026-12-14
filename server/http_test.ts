@@ -4,7 +4,7 @@ import { generateMap } from "../engine/map.ts";
 import type { Replay } from "../engine/types.ts";
 import { replayFrames } from "../play/replay.ts";
 import { createServerHandler } from "./http.ts";
-import { greetingName, parseLogoutUrl } from "./welcome.ts";
+import { greetingName } from "./welcome.ts";
 import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
 import type { GameSummary } from "./types.ts";
@@ -59,7 +59,6 @@ async function startTestServer(
   extra: {
     retainRounds?: number;
     backlogGames?: number;
-    logoutUrl?: string;
     showJoinCode?: boolean;
   } = {},
 ): Promise<TestHarness> {
@@ -91,7 +90,6 @@ async function startTestServer(
     adminToken: "admin-secret",
     selfRegistration,
     signal: stop.signal,
-    logoutUrl: extra.logoutUrl,
     showJoinCode: extra.showJoinCode,
   });
   const server = Deno.serve(
@@ -1356,11 +1354,11 @@ Deno.test("the welcome page escapes a hostile email header", async () => {
 
     // A $ pattern in the value is not read by String.replace.
     const dollars = await (await fetch(`${srv.base}/welcome`, {
-      headers: { "x-auth-request-email": "$&$'{{logout}}@example.com" },
+      headers: { "x-auth-request-email": "$&$'{{register}}@example.com" },
     })).text();
     assertStringIncludes(
       dollars,
-      "Logged in as <strong>$&amp;$&#39;{{logout}}@example.com</strong>",
+      "Logged in as <strong>$&amp;$&#39;{{register}}@example.com</strong>",
     );
   } finally {
     await srv.close();
@@ -1376,47 +1374,6 @@ Deno.test("a name to greet by comes from the email's first part, or not at all",
   assertEquals(greetingName("no-at-sign"), null);
   assertEquals(greetingName("@example.com"), null);
   assertEquals(greetingName("<b>@example.com"), null);
-});
-
-Deno.test("the welcome page links to log out only when an http(s) URL is configured", async () => {
-  const none = await startTestServer();
-  try {
-    const html = await (await fetch(`${none.base}/welcome`)).text();
-    assertEquals(html.includes("Log out"), false);
-  } finally {
-    await none.close();
-  }
-
-  const url = `https://login.example.com/oauth2/sign_out?rd=https%3A%2F%2Fexample.com%2F&x="y"`;
-  const configured = await startTestServer(undefined, undefined, undefined, undefined, {
-    logoutUrl: url,
-  });
-  try {
-    const html = await (await fetch(`${configured.base}/welcome`)).text();
-    assertStringIncludes(
-      html,
-      '<a class="logout" href="https://login.example.com/oauth2/sign_out?rd=https%3A%2F%2Fexample.com%2F&amp;x=%22y%22">Log out</a>',
-    );
-  } finally {
-    await configured.close();
-  }
-
-  const unsafe = await startTestServer(undefined, undefined, undefined, undefined, {
-    logoutUrl: "javascript:alert(1)",
-  });
-  try {
-    const html = await (await fetch(`${unsafe.base}/welcome`)).text();
-    assertEquals(html.includes("Log out"), false);
-    assertEquals(html.includes("javascript:"), false);
-  } finally {
-    await unsafe.close();
-  }
-
-  assertEquals(parseLogoutUrl("http://example.com/logout"), "http://example.com/logout");
-  assertEquals(parseLogoutUrl("/oauth2/sign_out"), null);
-  assertEquals(parseLogoutUrl("data:text/html,hi"), null);
-  assertEquals(parseLogoutUrl(""), null);
-  assertEquals(parseLogoutUrl(undefined), null);
 });
 
 Deno.test("the welcome page says how a team registers on this server, never with the code", async () => {
@@ -1449,12 +1406,118 @@ Deno.test("the welcome page says how a team registers on this server, never with
   }
 });
 
-Deno.test("the lobby points newcomers at the welcome page and the about page", async () => {
+Deno.test("the lobby points newcomers at the about page, the welcome page and their clan", async () => {
   const srv = await startTestServer();
   try {
     const html = await (await fetch(`${srv.base}/`)).text();
     assertStringIncludes(html, 'href="/welcome"');
     assertStringIncludes(html, 'href="/about"');
+    assertStringIncludes(html, 'href="/clan"');
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the lobby is served at /live as well as at /", async () => {
+  const srv = await startTestServer();
+  try {
+    const root = await (await fetch(`${srv.base}/`)).text();
+    for (const path of ["/live", "/live/"]) {
+      const res = await fetch(`${srv.base}${path}`);
+      assertEquals(res.status, 200);
+      assertStringIncludes(res.headers.get("content-type")!, "text/html");
+      assertEquals(await res.text(), root);
+    }
+    // Only / doubles as the API index for a caller that asks for JSON.
+    const json = await fetch(`${srv.base}/live`, { headers: { accept: "application/json" } });
+    assertStringIncludes(json.headers.get("content-type")!, "text/html");
+    await json.body?.cancel();
+    const api = await (await fetch(`${srv.base}/api`)).json();
+    assertStringIncludes(api.endpoints.lobby, "GET /live");
+
+    const post = await fetch(`${srv.base}/live`, { method: "POST" });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("every page's gnome links to the root, and the menus keep one order", async () => {
+  const srv = await startTestServer();
+  try {
+    const page = async (path: string) => await (await fetch(`${srv.base}${path}`)).text();
+    const pages = {
+      lobby: await page("/live"),
+      about: await page("/about"),
+      welcome: await page("/welcome"),
+      yourClan: await page("/clan"),
+      clan: await page("/teams/gnomads"),
+    };
+    for (const [name, html] of Object.entries(pages)) {
+      // The gnome in the top left is the way back to the root.
+      assert(
+        /<a class="brand" href="\/">\s*<span class="gnome-badge"/.test(html),
+        `${name}: the gnome links to /`,
+      );
+      // No page has a log-out link.
+      assertEquals(/log out/i.test(html), false, `${name}: no log-out link`);
+      // The ladder is linked to as /live, never as /.
+      assertEquals(/href="\/"[^>]*>[^<]*ladder/i.test(html), false, `${name}: ladder at /live`);
+    }
+
+    // The menu: About, Welcome, Your Clan, Live, API, with the page itself marked.
+    const menu = (html: string) =>
+      [...html.matchAll(/<a class="pill" href="([^"]+)"( aria-current="page")?>([^<]+)<\/a>/g)]
+        .map((m) => `${m[3]} ${m[1]}${m[2] ? " *" : ""}`);
+    const order = ["About /about", "Welcome /welcome", "Your Clan /clan", "Live /live", "API /api"];
+    const marked = (current: number) => order.map((item, i) => i === current ? `${item} *` : item);
+    assertEquals(menu(pages.about), marked(0));
+    assertEquals(menu(pages.welcome), marked(1));
+    assertEquals(menu(pages.yourClan), marked(2));
+
+    // The cards at the foot of a page come in the same order.
+    const cards = (html: string) => {
+      const onward = html.slice(html.indexOf('<section class="onward"'));
+      return [...onward.matchAll(/<a href="([^"]+)">/g)].map((m) => m[1]);
+    };
+    assertEquals(cards(pages.about), ["/welcome", "/clan", "/live", "/api"]);
+    assertEquals(cards(pages.welcome), ["/about", "/clan", "/live", "/api"]);
+
+    // The clan page's way back to the ladder.
+    assertStringIncludes(pages.clan, '<a class="back" href="/live">');
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the Your Clan page leads to a picked clan, or says how to pick one", async () => {
+  const srv = await startTestServer();
+  try {
+    for (const path of ["/clan", "/clan/"]) {
+      const res = await fetch(`${srv.base}${path}`);
+      assertEquals(res.status, 200);
+      assertStringIncludes(res.headers.get("content-type")!, "text/html");
+      await res.body?.cancel();
+    }
+    const html = (await (await fetch(`${srv.base}/clan`)).text()).replace(/\s+/g, " ");
+    assertStringIncludes(html, "Pick your clan");
+    assertStringIncludes(html, "How to join a clan that is already playing");
+    assertStringIncludes(html, "team.env");
+    assertStringIncludes(html, 'href="/welcome"');
+    // It is the same page for everyone: the clan is kept in the browser, under
+    // the key the clan page uses too.
+    assertStringIncludes(html, '"underpants-clan"');
+    const clan = await (await fetch(`${srv.base}/teams/gnomads`)).text();
+    assertStringIncludes(clan, '"underpants-clan"');
+    assertStringIncludes(clan, "/clan?pick");
+
+    const api = await (await fetch(`${srv.base}/api`)).json();
+    assertStringIncludes(api.endpoints.yourClanPage, "GET /clan");
+
+    const post = await fetch(`${srv.base}/clan`, { method: "POST" });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
   } finally {
     await srv.close();
   }
