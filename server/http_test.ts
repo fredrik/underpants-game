@@ -52,7 +52,12 @@ async function startTestServer(
   existingDir?: string,
   config = FAST_CONFIG,
   selfRegistration?: { maxTeams: number; joinCode?: string },
-  extra: { retainRounds?: number; backlogGames?: number; logoutUrl?: string } = {},
+  extra: {
+    retainRounds?: number;
+    backlogGames?: number;
+    logoutUrl?: string;
+    showJoinCode?: boolean;
+  } = {},
 ): Promise<TestHarness> {
   const dataDir = existingDir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
   const store = await ServerStore.open(dataDir, teams, STARTER, {
@@ -83,6 +88,7 @@ async function startTestServer(
     selfRegistration,
     signal: stop.signal,
     logoutUrl: extra.logoutUrl,
+    showJoinCode: extra.showJoinCode,
   });
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", signal: stop.signal, onListen() {} },
@@ -1259,6 +1265,98 @@ Deno.test("the lobby points newcomers at the welcome page", async () => {
   try {
     const html = await (await fetch(`${srv.base}/`)).text();
     assertStringIncludes(html, 'href="/welcome"');
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the welcome page shows the join code only when told to, with a join code, to a login", async () => {
+  const CODE = "plain-join-code-42";
+  const LOGIN = { "x-auth-request-email": "anna.svensson@example.com" };
+  const welcome = async (srv: TestHarness, headers: Record<string, string> = {}) =>
+    await (await fetch(`${srv.base}/welcome`, { headers })).text();
+
+  const on = await startTestServer([], undefined, undefined, { maxTeams: 10, joinCode: CODE }, {
+    showJoinCode: true,
+  });
+  try {
+    const shown = await welcome(on, LOGIN);
+    assertStringIncludes(shown, `Here it is: <code class="join-code">${CODE}</code>`);
+    assertEquals(shown.includes("the organizer has it"), false);
+
+    // Without the header, or with an empty one, there is no trace of it.
+    for (const headers of [{}, { "x-auth-request-email": "   " }] as Record<string, string>[]) {
+      const hidden = await welcome(on, headers);
+      assertEquals(hidden.includes(CODE), false);
+      assertStringIncludes(hidden, "Registering needs a join code, and the organizer has it");
+    }
+
+    // Nor in any other response, with or without the header.
+    const paths = ["/", "/api", "/api/health", "/api/ladder", "/api/rounds", "/api/archive"];
+    for (const path of paths) {
+      for (const headers of [{}, LOGIN] as Record<string, string>[]) {
+        const res = await fetch(`${on.base}${path}`, { headers });
+        assertEquals((await res.text()).includes(CODE), false, path);
+        for (const [, value] of res.headers) assertEquals(value.includes(CODE), false, path);
+      }
+    }
+    const jsonRoot = await fetch(`${on.base}/`, { headers: { accept: "application/json" } });
+    assertEquals((await jsonRoot.text()).includes(CODE), false);
+    // A failed registration does not give it away either.
+    const wrong = await fetch(`${on.base}/api/teams`, {
+      method: "POST",
+      body: JSON.stringify({ name: "sneaky", code: "nope" }),
+    });
+    assertEquals(wrong.status, 403);
+    assertEquals((await wrong.text()).includes(CODE), false);
+    // And registration still checks it as before.
+    const right = await fetch(`${on.base}/api/teams`, {
+      method: "POST",
+      body: JSON.stringify({ name: "honest", code: CODE }),
+    });
+    assertEquals(right.status, 201);
+    await right.body?.cancel();
+  } finally {
+    await on.close();
+  }
+
+  // Off by default.
+  const off = await startTestServer([], undefined, undefined, { maxTeams: 10, joinCode: CODE });
+  try {
+    const html = await welcome(off, LOGIN);
+    assertEquals(html.includes(CODE), false);
+    assertStringIncludes(html, "Registering needs a join code, and the organizer has it");
+  } finally {
+    await off.close();
+  }
+
+  // On, but the server has no join code.
+  const noCode = await startTestServer([], undefined, undefined, { maxTeams: 10 }, {
+    showJoinCode: true,
+  });
+  try {
+    const html = await welcome(noCode, LOGIN);
+    assertStringIncludes(html, "This server needs no join code.");
+    assertEquals(html.includes(`class="join-code"`), false);
+  } finally {
+    await noCode.close();
+  }
+});
+
+Deno.test("a join code shown on the welcome page is escaped", async () => {
+  const CODE = `<b>"x"&'y'</b>`;
+  const srv = await startTestServer([], undefined, undefined, { maxTeams: 10, joinCode: CODE }, {
+    showJoinCode: true,
+  });
+  try {
+    const html = await (await fetch(`${srv.base}/welcome`, {
+      headers: { "x-auth-request-email": "anna@example.com" },
+    })).text();
+    assertEquals(html.includes(CODE), false);
+    assertStringIncludes(
+      html,
+      '<code class="join-code">&lt;b&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/b&gt;</code>',
+    );
   } finally {
     await srv.close();
   }

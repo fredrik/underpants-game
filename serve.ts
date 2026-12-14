@@ -46,6 +46,7 @@ const DEMO_TEAMS: TeamConfig[] = [
 const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
 const JOIN_CODE_ENV = "UNDERPANTS_JOIN_CODE";
 const LOGOUT_URL_ENV = "UNDERPANTS_LOGOUT_URL";
+const SHOW_JOIN_CODE_ENV = "UNDERPANTS_SHOW_JOIN_CODE";
 // The day is planned for 5 to 10 teams, and every team adds a game to each round.
 const DEFAULT_MAX_TEAMS = 10;
 
@@ -69,6 +70,8 @@ const USAGE = `usage: deno task serve [options]
   --no-self-registration  teams cannot register themselves through POST /api/teams
   --no-demo-teams      start with no teams when none are given, and let them register
   --logout-url URL     an http(s) URL the welcome page (/welcome) links to as "Log out" (default: no link)
+  --show-join-code     show the join code on the welcome page to logged-in people (default: off);
+                       only behind a login proxy, see below
   --run-first          play round 1 immediately on startup
   -h, --help           show this help
 
@@ -79,7 +82,15 @@ public address.
 The admin token can also come from the environment, as ${ADMIN_TOKEN_ENV}, which
 keeps it out of the process list. --admin-token wins when both are set.
 The join code can come from ${JOIN_CODE_ENV} in the same way, and the log-out URL
-from ${LOGOUT_URL_ENV}.`;
+from ${LOGOUT_URL_ENV}.
+
+--show-join-code shows the join code on /welcome to any request that carries an
+X-Auth-Request-Email header. The server cannot tell a real login's header from one
+a client made up, so turn it on only behind a proxy that requires a login for
+/welcome, sets that header itself and removes any value the client sent. Without
+such a proxy it hands the code to anyone. ${SHOW_JOIN_CODE_ENV}=1 or =true also
+turns it on; 0, false, empty or unset leave it off, and any other value stops
+the server.`;
 
 function fail(message: string): never {
   console.error(message + "\n\n" + USAGE);
@@ -129,6 +140,7 @@ let selfRegistration = true;
 let maxTeams = DEFAULT_MAX_TEAMS;
 let joinCode: string | undefined;
 let logoutUrl: string | undefined;
+let showJoinCode: boolean | undefined;
 let demoTeams = true;
 let runFirst = false;
 const teamFiles: string[] = [];
@@ -185,6 +197,8 @@ while (args.length) {
     joinCode = next();
   } else if (arg === "--logout-url") {
     logoutUrl = next();
+  } else if (arg === "--show-join-code") {
+    showJoinCode = true;
   } else if (arg === "--no-self-registration") {
     selfRegistration = false;
   } else if (arg === "--no-demo-teams") {
@@ -217,6 +231,13 @@ Deno.env.delete(LOGOUT_URL_ENV);
 if (logoutUrl !== undefined && parseLogoutUrl(logoutUrl) === null) {
   fail(`the log-out URL must be an absolute http:// or https:// URL, got "${logoutUrl}"`);
 }
+if (showJoinCode === undefined) {
+  const raw = Deno.env.get(SHOW_JOIN_CODE_ENV) ?? "";
+  if (raw === "1" || raw === "true") showJoinCode = true;
+  else if (raw === "" || raw === "0" || raw === "false") showJoinCode = false;
+  else fail(`${SHOW_JOIN_CODE_ENV} must be 1, true, 0 or false, got "${raw}"`);
+}
+Deno.env.delete(SHOW_JOIN_CODE_ENV);
 
 const config = { ...DEFAULT_CONFIG, carryCap };
 const budget = DEFAULT_BUDGET;
@@ -258,6 +279,7 @@ const handler = createServerHandler({
   selfRegistration: selfRegistration ? { maxTeams, joinCode } : undefined,
   signal: stop.signal,
   logoutUrl,
+  showJoinCode,
 });
 
 const server = Deno.serve(
@@ -269,7 +291,13 @@ const server = Deno.serve(
       const base = `http://${addr.hostname}:${addr.port}`;
       console.log(`Underpants Game server listening at ${base}`);
       console.log(`  lobby:    ${base}/`);
-      console.log(`  welcome:  ${base}/welcome${logoutUrl ? " (with a log-out link)" : ""}`);
+      const welcomeNotes = [
+        ...(logoutUrl ? ["with a log-out link"] : []),
+        ...(showJoinCode && joinCode ? ["shows the join code to logged-in people"] : []),
+      ];
+      console.log(
+        `  welcome:  ${base}/welcome${welcomeNotes.length ? ` (${welcomeNotes.join(", ")})` : ""}`,
+      );
       console.log(`  api:      ${base}/api`);
       console.log(`  data dir: ${dataDir}`);
       console.log(
