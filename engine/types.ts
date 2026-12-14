@@ -253,7 +253,11 @@ export type ClanTurn = {
  */
 export type Replay = {
   version: 1;
-  /** Fixes the laundry. It also made the map, which is kept here in full anyway. */
+  /**
+   * Fixes the laundry. In local games it also made the map; the server makes
+   * its maps from another seed and keeps this one to itself. The map is kept
+   * here in full either way.
+   */
   seed: number;
   config: Config;
   budget: TimeBudget;

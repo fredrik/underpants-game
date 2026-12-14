@@ -58,6 +58,10 @@ export type GameSummary = {
   game?: number;
   /** Which laundry the game had. Missing in games from before it: plain. */
   laundry?: "plain" | "pattern";
+  /**
+   * The seed that made the map. The laundry has a seed of its own, kept only
+   * in the replay. Neither is ever served.
+   */
   seed: number;
   /** How many underpants one gnome could carry in this game. */
   carryCap: number;

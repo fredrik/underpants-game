@@ -191,8 +191,8 @@ export function createServerHandler(
       "cache-control": "no-store",
       ...extra,
     });
-    // A game's seed never leaves the server: it drives the laundry's noise, part of the
-    // hidden pattern the teams are meant to work out from what they see.
+    // Seeds never leave the server. A replay's seed drives the laundry's noise, part of
+    // the hidden pattern the teams are meant to work out from what they see.
     const text = JSON.stringify(body, (key, value) => (key === "seed" ? undefined : value), 2);
     return new Response(text + "\n", { status, headers });
   }
@@ -423,7 +423,7 @@ export function createServerHandler(
       );
     }
 
-    const activeFromRound = store.currentRound + (coordinator.roundInProgress ? 2 : 1);
+    const activeFromRound = store.nextRoundNumber;
     return json(
       {
         team: name,
@@ -504,7 +504,7 @@ export function createServerHandler(
       }
 
       const submission = await store.saveSubmission(team, source, preflight);
-      const activeFromRound = store.currentRound + (coordinator.roundInProgress ? 2 : 1);
+      const activeFromRound = store.nextRoundNumber;
       return json({
         team,
         activeFromRound,

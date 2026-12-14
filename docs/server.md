@@ -167,6 +167,7 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 - Numbers are handed out in the order games are scheduled. A round reserves one block, so its games have consecutive numbers in schedule order (`r5-g1` is n, `r5-g2` is n + 1, ...), even though they finish in any order.
 - On first start, before any round, the server plays the **backlog**: `--backlog` games (default 8) between house clans with clearly different styles (`house-fighter`, `house-starter`, `house-insular`, `house-idle`), turned one seat per game. They take the first numbers, are round 0 with ids `r0-g1 ...`, use the same laundry and map makers as every other game, and are archived like any game. They never touch the ladder. `backlog.json` records that the backlog is done; a backlog cut short by a restart is thrown away and played again.
 - Every game's state also carries **team names** by clan (`state.teams`), in rounds, in the backlog and in the upload preflight (where the uploading team sits in seat 0).
+- Round numbers come from a counter in `counters.json` too, reserved when a round starts. A round cut short by a restart is thrown away on the next start: its archive entries, archive files, replays and feedback are deleted, and it never gets a summary. Its number is not used again, so the next round skips it. Its games may already have been fetched, and are served as immutable, so a game id must never come back with another game behind it.
 
 ---
 
@@ -178,7 +179,7 @@ Lines, in file order:
 
 | `t` | When | Keys |
 |---|---|---|
-| `game` | first line | `g` game number, `r` round, `seed`, `size`, `turns`, `clans`, `burrows` (`{x, y}` by clan), `map` (rows, `#` is a wall). No team names. |
+| `game` | first line | `g` game number, `r` round, `size`, `turns`, `clans`, `burrows` (`{x, y}` by clan), `map` (rows, `#` is a wall). No team names. |
 | `laundry`, `giant` | `n` 0 | what lies on the map before turn 1: `x`, `y`, `u` (underpants), or giant underpants `id`, `x`, `y` |
 | `pos` | `n` 0 | every gnome before turn 1: `c`, `id`, `x`, `y` |
 | `orders` | each turn `n` | one per clan: `c`, `s` (turn status: `ok`, `invalid`, `timeout`, `crash`, `out-of-time`), `ms` (server clock), `o` (the orders as given; null unless `ok`) |
@@ -188,7 +189,7 @@ Lines, in file order:
 Example (shortened):
 
 ```text
-{"t":"game","g":17,"r":3,"seed":918273,"size":48,"turns":300,"clans":4,"burrows":[{"x":7,"y":7},{"x":40,"y":7},{"x":40,"y":40},{"x":7,"y":40}],"map":["################################################","#..............................................#", ...]}
+{"t":"game","g":17,"r":3,"size":48,"turns":300,"clans":4,"burrows":[{"x":7,"y":7},{"x":40,"y":7},{"x":40,"y":40},{"x":7,"y":40}],"map":["################################################","#..............................................#", ...]}
 {"t":"laundry","n":0,"x":20,"y":22,"u":2}
 {"t":"pos","n":0,"c":0,"id":1,"x":8,"y":8}
 {"t":"orders","n":1,"c":0,"s":"ok","ms":3.12,"o":{"actions":{"1":"east","2":"south"},"recruit":false}}
@@ -217,7 +218,7 @@ Example (shortened):
 
 ### 12. Thinner feedback
 
-**Decision:** per team and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong.
+**Decision:** per team and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong, cut to its first 40 characters. Only the listed errors are built; the rest are counted from what the engine already counted, so a clan that sends thousands of bad keys a turn costs the server nothing more at the end of the game.
 
 Stash over time, the economy breakdown, movement efficiency, knockouts, recruits, turn timing and the rich per-team round summaries are gone from every endpoint. All of it can be derived from the archive, and doing that is the teams' work. The ladder stays as it was.
 
@@ -226,6 +227,8 @@ Stash over time, the economy breakdown, movement efficiency, knockouts, recruits
 ### 13. Pluggable laundry and maps
 
 **Decision:** `RoundCoordinator` takes `laundry: { kind: "plain" | "pattern", make: LaundryMaker }` and `map: (game, seed, config) => GameMap`, defaulting to plain random laundry and `generateMap(seed)`. Both are used for the backlog and every round. Each replay records `game` and `laundry`; a `pattern` replay can only be played back with the same maker, which the server passes to its viewer and archive (`coordinator.frames(replay)`). Local tools (`deno task view`) refuse such a replay with a clear error instead of playing it back with the wrong laundry. Replays from before these fields play back as game 0 with plain laundry.
+
+The map comes from the game's seed and the laundry from a second seed, drawn at random for each game. The archive publishes the whole map, and anyone with the map generator could find the seed behind it, so a shared seed would give away the noise on every basket. The replay records the laundry seed as its `seed`, which is all the server needs to play the game back; the game's summary and feedback keep the map's seed. Every JSON response drops `seed` keys, and neither seed is in the archive or the viewer's events.
 
 `serve.ts` plays with the server's own laundry and random maps:
 

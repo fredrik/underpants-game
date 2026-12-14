@@ -84,7 +84,19 @@ export type StoreOptions = {
   retainRounds?: number;
 };
 
-type ArchiveIndex = { nextSeq: number; entries: ArchiveEntry[] };
+type ArchiveIndex = {
+  nextSeq: number;
+  entries: ArchiveEntry[];
+  /**
+   * Cursors of games taken back because their round or backlog never finished.
+   * They were not expired, so a reader who never saw them missed nothing.
+   * Missing in indexes from before it.
+   */
+  withdrawn?: number[];
+};
+
+/** A game file's name: its round, then the rest of its id. */
+const GAME_FILE_RE = /^r([0-9]+)-[a-zA-Z0-9_-]+\.(?:replay|feedback)\.json$/;
 
 export type ActiveClanSnapshot = {
   team: string;
@@ -105,8 +117,10 @@ export class ServerStore {
   #games = new Map<string, GameSummary>();
   #backlog: GameSummary[] | null = null;
   #nextGame = 1;
+  #nextRound = 1;
   #archive: ArchiveEntry[] = [];
   #nextSeq = 1;
+  #withdrawn: number[] = [];
   /** Writes of the small shared index files, one after another so none is lost. */
   #writes: Promise<void> = Promise.resolve();
   readonly retainRounds: number;
@@ -150,6 +164,7 @@ export class ServerStore {
     await store.#loadBacklog();
     await store.#loadCounters();
     await store.#loadArchive();
+    await store.#discardUnfinishedRounds();
     await store.#prune(0);
     for (const team of teams) {
       await store.registerTeam(team);
@@ -259,17 +274,27 @@ export class ServerStore {
 
   async #loadCounters(): Promise<void> {
     let next = 1;
+    let nextRound = 1;
     try {
       const raw = JSON.parse(await Deno.readTextFile(`${this.dataDir}/counters.json`));
       if (Number.isInteger(raw?.nextGame) && raw.nextGame > 0) next = raw.nextGame;
+      if (Number.isInteger(raw?.nextRound) && raw.nextRound > 0) nextRound = raw.nextRound;
     } catch {
-      // A fresh data directory: games count from 1.
+      // A fresh data directory: games and rounds count from 1.
     }
-    // Never hand out a number a known game already has.
+    // Never hand out a number a known game or round already has.
     for (const game of this.#games.values()) {
       if (game.game !== undefined && game.game >= next) next = game.game + 1;
     }
     this.#nextGame = next;
+    this.#nextRound = Math.max(nextRound, this.currentRound + 1);
+  }
+
+  #saveCounters(): Promise<void> {
+    const counters = { nextGame: this.#nextGame, nextRound: this.#nextRound };
+    return this.#serialized(() =>
+      atomicWrite(`${this.dataDir}/counters.json`, JSON.stringify(counters))
+    );
   }
 
   async #loadArchive(): Promise<void> {
@@ -279,13 +304,45 @@ export class ServerStore {
       ) as ArchiveIndex;
       this.#archive = raw.entries;
       this.#nextSeq = raw.nextSeq;
+      this.#withdrawn = raw.withdrawn ?? [];
     } catch {
       this.#archive = [];
       this.#nextSeq = 1;
+      this.#withdrawn = [];
     }
     for (const entry of this.#archive) {
       if (entry.seq >= this.#nextSeq) this.#nextSeq = entry.seq + 1;
+      // A round with games in the archive was started, finished or not.
+      if (entry.round >= this.#nextRound) this.#nextRound = entry.round + 1;
     }
+  }
+
+  /**
+   * Takes back whatever a round that was cut short left behind: its games in
+   * the archive and their replays and feedback. The round never finished, so it
+   * has no summary and its games count for nothing. Its number is not used
+   * again: a reader may already hold one of its games, served as immutable, and
+   * the next round's games must not come under the same ids.
+   */
+  async #discardUnfinishedRounds(): Promise<void> {
+    const current = this.currentRound;
+    const ids = new Set<string>();
+    for (const entry of this.#archive) {
+      if (entry.round > current) ids.add(entry.id);
+    }
+    // A game killed between its replay and its archive entry left only files.
+    for await (const file of Deno.readDir(`${this.dataDir}/games`)) {
+      const match = GAME_FILE_RE.exec(file.name);
+      if (!match) continue;
+      const round = Number(match[1]);
+      if (round > current) {
+        ids.add(file.name.replace(/\.(?:replay|feedback)\.json$/, ""));
+        if (round >= this.#nextRound) this.#nextRound = round + 1;
+      }
+    }
+    if (ids.size === 0) return;
+    await this.#deleteGames(ids, { withdraw: true });
+    await this.#saveCounters();
   }
 
   /** Runs writes of shared files one after another, in the order they were asked for. */
@@ -299,7 +356,13 @@ export class ServerStore {
     return this.#serialized(() =>
       atomicWrite(
         `${this.dataDir}/archive/index.json`,
-        JSON.stringify({ nextSeq: this.#nextSeq, entries: this.#archive } satisfies ArchiveIndex),
+        JSON.stringify(
+          {
+            nextSeq: this.#nextSeq,
+            entries: this.#archive,
+            withdrawn: this.#withdrawn,
+          } satisfies ArchiveIndex,
+        ),
       )
     );
   }
@@ -311,16 +374,28 @@ export class ServerStore {
   async reserveGameNumbers(count: number): Promise<number> {
     const first = this.#nextGame;
     this.#nextGame += count;
-    const nextGame = this.#nextGame;
-    await this.#serialized(() =>
-      atomicWrite(`${this.dataDir}/counters.json`, JSON.stringify({ nextGame }))
-    );
+    await this.#saveCounters();
     return first;
   }
 
   /** The number the next game will get. */
   get nextGameNumber(): number {
     return this.#nextGame;
+  }
+
+  /**
+   * Reserves the number of the round about to be played. Numbers are never
+   * handed out twice, so a round cut short by a restart leaves a gap.
+   */
+  async reserveRoundNumber(): Promise<number> {
+    const round = this.#nextRound++;
+    await this.#saveCounters();
+    return round;
+  }
+
+  /** The number the next round to start will get. */
+  get nextRoundNumber(): number {
+    return this.#nextRound;
   }
 
   /**
@@ -565,11 +640,15 @@ export class ServerStore {
     limit: number,
   ): { entries: ArchiveEntry[]; more: boolean; missed: number } {
     const rest = this.#archive.filter((e) => e.seq > after);
-    // Cursors count up by one per game, so any gap right after the cursor is
-    // games that expired before they were fetched.
-    const firstKept = rest[0]?.seq ?? this.#nextSeq;
-    const missed = Math.max(0, firstKept - 1 - after);
-    return { entries: rest.slice(0, limit), more: rest.length > limit, missed };
+    const entries = rest.slice(0, limit);
+    // Cursors count up by one per game, so every cursor up to the last one
+    // returned that is not in the index is a game that expired before it was
+    // fetched, unless it was withdrawn: a backlog or round cut short by a
+    // restart, which a reader has not missed.
+    const end = entries.length > 0 ? entries[entries.length - 1].seq : this.#nextSeq - 1;
+    const withdrawn = this.#withdrawn.filter((seq) => seq > after && seq <= end).length;
+    const missed = Math.max(0, end - after - entries.length - withdrawn);
+    return { entries, more: rest.length > limit, missed };
   }
 
   /** How many games the archive holds right now. */
@@ -616,7 +695,7 @@ export class ServerStore {
     if (this.#backlog !== null) return;
     const ids = new Set(this.#archive.filter((e) => e.round === 0).map((e) => e.id));
     for (const [id, game] of this.#games) if (game.round === 0) ids.add(id);
-    await this.#deleteGames(ids);
+    await this.#deleteGames(ids, { withdraw: true });
   }
 
   /** Persists a finished round summary, appends it to memory, and drops what has expired. */
@@ -663,7 +742,12 @@ export class ServerStore {
     await this.#deleteGames(ids);
   }
 
-  async #deleteGames(ids: Set<string>): Promise<void> {
+  /**
+   * Deletes games' files and takes them out of the archive. With `withdraw`
+   * their cursors are noted as withdrawn, so the listing does not report them
+   * as missed.
+   */
+  async #deleteGames(ids: Set<string>, options: { withdraw?: boolean } = {}): Promise<void> {
     if (ids.size === 0) return;
     for (const id of ids) {
       for (
@@ -677,9 +761,11 @@ export class ServerStore {
         await Deno.remove(`${this.dataDir}/${file}`).catch(() => {});
       }
     }
-    const before = this.#archive.length;
+    const removed = this.#archive.filter((e) => ids.has(e.id));
+    if (removed.length === 0) return;
     this.#archive = this.#archive.filter((e) => !ids.has(e.id));
-    if (this.#archive.length !== before) await this.#saveArchiveIndex();
+    if (options.withdraw) this.#withdrawn.push(...removed.map((e) => e.seq));
+    await this.#saveArchiveIndex();
   }
 
   get currentRound(): number {

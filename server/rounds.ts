@@ -23,6 +23,17 @@ function clanSeed(): number {
   return crypto.getRandomValues(new Uint32Array(1))[0];
 }
 
+/**
+ * A fresh seed for a game's laundry. The game's own seed makes its map, which
+ * the archive publishes in full, so a team could work that seed out from the
+ * map and with it the noise on every basket. This one is drawn at random and
+ * kept only in the replay on the server's disk, which is all playing the game
+ * back needs.
+ */
+function laundrySeed(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0];
+}
+
 /** Makes the map for a game from its number and seed. */
 export type MapMaker = (game: number, seed: number, config: Config) => GameMap;
 
@@ -299,7 +310,9 @@ export class RoundCoordinator {
     const snapshots = store.snapshotActiveClans();
     if (snapshots.length === 0) return null;
 
-    const roundNumber = store.currentRound + 1;
+    // Taken right after the snapshot, with no wait between, so an upload is
+    // either in this round or told it plays from the next one.
+    const roundNumber = await store.reserveRoundNumber();
     const startedAt = new Date().toISOString();
     const roundStartMs = performance.now();
 
@@ -368,8 +381,9 @@ export class RoundCoordinator {
     const turnErrors: TurnError[][] = runners.map(() => []);
     const players = runners.map((runner, seat) => recordingPlayer(runner, turnErrors[seat]));
     try {
+      // The replay records the laundry's seed as its seed, and the map in full.
       const replay = await playGame(
-        { seed: scheduled.seed, config, budget, map, teams, game: number, laundry },
+        { seed: laundrySeed(), config, budget, map, teams, game: number, laundry },
         players,
       );
       // Played back, as the viewer and anyone with the replay would see it.
