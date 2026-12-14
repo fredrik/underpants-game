@@ -167,14 +167,6 @@
       margin: 0.35rem 0 0;
       color: #c9cfdb;
     }
-    blockquote {
-      margin: 0.6rem 0 0;
-      padding: 0.6rem 0.9rem;
-      border-left: 3px solid #56b4e9;
-      background: #1d222e;
-      border-radius: 0 8px 8px 0;
-      color: #e8eaf0;
-    }
     code,
     pre {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -285,18 +277,22 @@
           <li>
             <h3>Get the starter kit</h3>
             <p>
-              The organizer tells you where to get it. It holds <code>PROMPT.md</code>, the
-              instruction file for your agent: the rules, and how to upload a clan and read how it
-              did.
+              The organizer tells you where to get it. It holds <code>clan.ts</code>, the starter
+              clan, and <code>AGENTS.md</code>, the instruction file for your agent: the rules, and
+              how to register your team, upload a clan and read how it did.
             </p>
           </li>
           <li>
-            <h3>Give the instruction file to your agent</h3>
+            <h3>Start your agent and talk to it</h3>
             <p>
-              Pick a team name: it is what the ladder shows, 1 to 32 lowercase letters, digits,
-              <code>-</code> or <code>_</code>. Start your agent in the kit's directory and tell it:
+              Start your agent in the kit's directory. Most agents read <code>AGENTS.md</code> on
+              their own. If yours has not, ask it to. What you say to it is up to you: steering it
+              well is most of the game.
             </p>
-            <blockquote>Read PROMPT.md and take charge of our clan. Our team is called my-team.</blockquote>
+            <p>
+              It will ask for a team name. The name is what the ladder shows: 1 to 32 lowercase
+              letters, digits, <code>-</code> or <code>_</code>.
+            </p>
           </li>
           <li>
             {{ register }}
