@@ -7,6 +7,8 @@
 //
 //   {"t":"game","g":17,"r":3,"size":48,"turns":300,"clans":4,
 //    "burrows":[{"x":5,"y":5},...],"map":["####...",...]}
+//     (a practice game has "practice":true here, and the g and r of the game
+//     whose map and laundry it was played on; it is never in the archive)
 //   {"t":"laundry","n":0,"x":20,"y":21,"u":2}           laundry before turn 1
 //   {"t":"pos","n":0,"c":0,"id":1,"x":6,"y":6}           gnomes before turn 1
 //   then for every turn n:
@@ -55,7 +57,7 @@ function round2(n: number): number {
 export function archiveLines(
   replay: Replay,
   frames: Frame[],
-  meta: { game: number; round: number },
+  meta: { game: number; round: number; practice?: boolean },
 ): string {
   const lines: string[] = [];
   const put = (line: Record<string, unknown>) => lines.push(JSON.stringify(line));
@@ -64,6 +66,7 @@ export function archiveLines(
     t: "game",
     g: meta.game,
     r: meta.round,
+    ...(meta.practice ? { practice: true } : {}),
     size: replay.map.size,
     turns: replay.config.turns,
     clans: replay.config.clans,
