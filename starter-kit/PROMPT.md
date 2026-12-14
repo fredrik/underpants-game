@@ -2,7 +2,7 @@
 
 You are running a clan of gnomes for a team in the Underpants Game, a turn-based programming game played at a hack. The people you are talking to are the team. They decide what kind of clan they want. You write it, upload it, read how it did, and make it better, round after round.
 
-The game server is at `http://localhost:8080`.
+The game server is at `https://underpants.cocreate.run`.
 
 ## The situation
 
@@ -33,11 +33,11 @@ The clan that counts is the one active at the freeze, playing on maps it has nev
    - **Nowhere:** the team is not registered yet. Register it, as described under [Registering the team](#registering-the-team).
 
    The token is a secret: keep it out of the clan file and out of git.
-2. **The rules as the server has them:** `curl -s http://localhost:8080/api | jq` gives the rule numbers, the time budget and the round clock. If a number there differs from this file, the server is right.
+2. **The rules as the server has them:** `curl -s https://underpants.cocreate.run/api | jq` gives the rule numbers, the time budget and the round clock. If a number there differs from this file, the server is right.
 3. **The active clan:** download it as `clan.ts` and read it.
 
    ```sh
-   curl -s "http://localhost:8080/api/clan?source=1" -H "Authorization: Bearer $TOKEN" -o clan.ts
+   curl -s "https://underpants.cocreate.run/api/clan?source=1" -H "Authorization: Bearer $TOKEN" -o clan.ts
    ```
 
    On a new team this is the starter clan. Its header says what it leaves out, and that is where the first gains are. It imports its types from a file you do not have. Replace that import with the types under [State and orders](#state-and-orders), so that the file stands on its own.
@@ -48,11 +48,11 @@ The clan that counts is the one active at the freeze, playing on maps it has nev
 Do this once, when the team has no token. It takes one request, and the team plays from the next round.
 
 1. **The name:** use `$TEAM` if it is set. Otherwise ask the team what they want to be called. The name is theirs to choose, and it is what the ladder shows on the big screen. It is 1 to 32 lowercase letters, digits, `-` or `_`, and starts with a letter or a digit. Names that start with `house-` are reserved.
-2. **The join code:** registering needs a join code. It is `e35c18f52a69`. `curl -s http://localhost:8080/api | jq .status.registration` says whether registration is `open`.
+2. **The join code:** registering needs a join code. It is `e35c18f52a69`. `curl -s https://underpants.cocreate.run/api | jq .status.registration` says whether registration is `open`.
 3. **Register:**
 
    ```sh
-   curl -s -X POST http://localhost:8080/api/teams -d '{"name": "my-team", "code": "e35c18f52a69"}' | jq
+   curl -s -X POST https://underpants.cocreate.run/api/teams -d '{"name": "my-team", "code": "e35c18f52a69"}' | jq
    ```
 
 4. **Keep the token:** the answer holds the team's `token`. The server shows it this once and cannot show it again, so write it to `team.env` before you do anything else:
@@ -77,24 +77,24 @@ What registering answers:
 1. **Change** `clan.ts`. Prefer one idea per upload, so you know what a result is due to.
 2. **Check** it. If Deno is installed, `deno check clan.ts` catches type errors in a second. Then run the server's dry run, which loads the file in the real sandbox and plays turn 1 with it.
 3. **Upload** it. The answer gives the version number and `activeFromRound`, the first round it plays in. Keep a copy of every uploaded file under its version number (`versions/v7.ts`), with a line on what changed. The server only hands back the active version, so your copies are the way back.
-4. **Wait** for that round. `nextRoundAt` in the ladder says when it starts, and a round is done a few seconds after that. It is done when `curl -s http://localhost:8080/api/rounds/latest | jq .round` reaches `activeFromRound`.
+4. **Wait** for that round. `nextRoundAt` in the ladder says when it starts, and a round is done a few seconds after that. It is done when `curl -s https://underpants.cocreate.run/api/rounds/latest | jq .round` reaches `activeFromRound`.
 5. **Read** the feedback, and check that `summary.version` is the version you mean to judge. Then decide: keep the change, fix it, or go back.
 
 ### API quickstart
 
 ```sh
 # 1. Discover endpoints and rules
-curl -s http://localhost:8080/api | jq
+curl -s https://underpants.cocreate.run/api | jq
 
 # 2. Dry-run check your clan before activating it
-curl -s -X POST http://localhost:8080/api/clan/check -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq
+curl -s -X POST https://underpants.cocreate.run/api/clan/check -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq
 
 # 3. Upload & activate your clan (runs a sandboxed turn-1 preflight first)
-curl -s -X PUT http://localhost:8080/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq
+curl -s -X PUT https://underpants.cocreate.run/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq
 
 # 4. Read the rolling ladder & your latest round feedback (your token shows your error messages)
-curl -s http://localhost:8080/api/ladder | jq
-curl -s http://localhost:8080/api/rounds/latest/teams/$TEAM -H "Authorization: Bearer $TOKEN" | jq
+curl -s https://underpants.cocreate.run/api/ladder | jq
+curl -s https://underpants.cocreate.run/api/rounds/latest/teams/$TEAM -H "Authorization: Bearer $TOKEN" | jq
 ```
 
 What the upload and the dry run answer:
@@ -127,11 +127,11 @@ Everything else, such as how many underpants your gnomes carried home, where the
 
 Replays are public, your own and everyone else's. Other teams' source is not. Watching how the leaders play is fair and useful.
 
-- **Every game of a round:** `curl -s http://localhost:8080/api/rounds/latest | jq .games` lists them with teams by seat, final stashes and points. Game ids look like `r12-g3`.
-- **For the team to watch:** `http://localhost:8080/games/<id>/` plays a game back in the browser. Add `?view=1` to `?view=4` to see what the clan in seat 0 to 3 could see, and `&turn=120` to start at a turn. The feedback's `viewerUrl` already points at your own view. `http://localhost:8080/` shows the ladder.
-- **The event archive:** every finished game is published as raw events, one line of JSON per fact, for the whole map with nothing hidden: every clan's orders and turn times, every gnome's position after each turn, hits, knockouts, pickups, deliveries, recruits, and every basket of laundry as it appears. `curl -s "http://localhost:8080/api/archive?limit=50" | jq` lists games oldest first, one page at a time; pass the answer's `next` back as `after=` for the next page. Each game has `events` (`/api/archive/games/<id>.ndjson`) and a `roster` saying which team played which clan. `GET /api` describes the line format. **The server keeps only the last 10 rounds**: older games are gone for good, so if you want them, collect them as they come and store them yourself. A few practice games between house clans are there from the start.
-- **For you to analyze:** `curl -s http://localhost:8080/games/<id>/events` gives the whole game as a text stream of `event:` and `data:` lines. First a `start` with the map (rows of `#` for wall and `.` for open), then one `frame` per turn, frame 0 being the start. A frame holds every clan's gnomes with position, HP and underpants carried, the sleeping gnomes, the underpants on the ground, the stashes and the turn's events: blocked moves, hits, knockouts, pickups, drops, deliveries, heals, wakes, recruits and laundry. It is about half a megabyte, so save it to a file and query it with a script instead of reading it.
-- **Orders and timing per turn:** the archive's `orders` lines, or `curl -s http://localhost:8080/api/games/<id>/replay`, which holds what each clan answered on each turn, with its status and time. `turns[t][seat]` is turn `t + 1`. Use them to find the turn that timed out or crashed.
+- **Every game of a round:** `curl -s https://underpants.cocreate.run/api/rounds/latest | jq .games` lists them with teams by seat, final stashes and points. Game ids look like `r12-g3`.
+- **For the team to watch:** `https://underpants.cocreate.run/games/<id>/` plays a game back in the browser. Add `?view=1` to `?view=4` to see what the clan in seat 0 to 3 could see, and `&turn=120` to start at a turn. The feedback's `viewerUrl` already points at your own view. `https://underpants.cocreate.run/` shows the ladder. The browser asks for a login on these pages. The organizer gives it out in the room. `curl` needs no login.
+- **The event archive:** every finished game is published as raw events, one line of JSON per fact, for the whole map with nothing hidden: every clan's orders and turn times, every gnome's position after each turn, hits, knockouts, pickups, deliveries, recruits, and every basket of laundry as it appears. `curl -s "https://underpants.cocreate.run/api/archive?limit=50" | jq` lists games oldest first, one page at a time; pass the answer's `next` back as `after=` for the next page. Each game has `events` (`/api/archive/games/<id>.ndjson`) and a `roster` saying which team played which clan. `GET /api` describes the line format. **The server keeps only the last 10 rounds**: older games are gone for good, so if you want them, collect them as they come and store them yourself. A few practice games between house clans are there from the start.
+- **For you to analyze:** `curl -s https://underpants.cocreate.run/games/<id>/events` gives the whole game as a text stream of `event:` and `data:` lines. First a `start` with the map (rows of `#` for wall and `.` for open), then one `frame` per turn, frame 0 being the start. A frame holds every clan's gnomes with position, HP and underpants carried, the sleeping gnomes, the underpants on the ground, the stashes and the turn's events: blocked moves, hits, knockouts, pickups, drops, deliveries, heals, wakes, recruits and laundry. It is about half a megabyte, so save it to a file and query it with a script instead of reading it.
+- **Orders and timing per turn:** the archive's `orders` lines, or `curl -s https://underpants.cocreate.run/api/games/<id>/replay`, which holds what each clan answered on each turn, with its status and time. `turns[t][seat]` is turn `t + 1`. Use them to find the turn that timed out or crashed.
 
 The kit has no engine, so you cannot play whole games on your own machine. If Deno is installed you can still run your function on a state you build from a frame, which is a quick way to reproduce a crash or measure a slow turn.
 
