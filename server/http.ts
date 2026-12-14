@@ -53,6 +53,13 @@ export type HttpServerOptions = {
    * linked to; without one, or with anything else, the page has no such link.
    */
   logoutUrl?: string;
+  /**
+   * Shows the join code on the welcome page to a request that carries a login
+   * email (`X-Auth-Request-Email`). The server cannot tell that header from a
+   * made-up one, so this is only safe behind a proxy that requires a login for
+   * `/welcome`, sets the header itself and removes any value a client sent.
+   */
+  showJoinCode?: boolean;
 };
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -155,6 +162,9 @@ export function createServerHandler(
     signal,
   } = options;
   const logoutUrl = parseLogoutUrl(options.logoutUrl);
+  // The plain join code is kept only for the welcome page, and only when it is
+  // to be shown there. Registration checks it by its hash, joinCodeHashPromise.
+  const welcomeJoinCode = options.showJoinCode ? selfRegistration?.joinCode ?? null : null;
 
   const startedAt = Date.now();
   const inFlightPreflight = new Set<string>();
@@ -552,11 +562,13 @@ export function createServerHandler(
     // is for the greeting only: see server/welcome.ts.
     if (pathname === "/welcome") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const email = loggedInEmail(req);
       const html = await renderWelcome({
-        email: loggedInEmail(req),
+        email,
         logoutUrl,
         selfRegistration: selfRegistration !== undefined,
         joinCodeRequired: joinCodeHashPromise !== null,
+        joinCode: email !== null ? welcomeJoinCode : null,
       });
       return new Response(html, {
         headers: gnomeHeaders({

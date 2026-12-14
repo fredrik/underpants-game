@@ -72,6 +72,12 @@ export type WelcomeContext = {
   /** Whether teams register themselves here, and whether that needs a join code. */
   selfRegistration: boolean;
   joinCodeRequired: boolean;
+  /**
+   * The join code, to show in the register step. Set only when the server is
+   * told to show it (`--show-join-code`) and the request came with a login
+   * email; otherwise null, and the page holds no trace of the code.
+   */
+  joinCode: string | null;
 };
 
 function registerStep(ctx: WelcomeContext): string {
@@ -82,11 +88,15 @@ function registerStep(ctx: WelcomeContext): string {
           <pre>export TEAM="my-team"
 export TOKEN="my-secret-token"</pre>`;
   }
-  const code = ctx.joinCodeRequired
-    ? "Registering needs a join code, and the organizer has it: look out for it in the room."
-    : "This server needs no join code.";
+  const code = !ctx.joinCodeRequired
+    ? "Your agent registers the team with the server, in one request. This server needs no join code."
+    : ctx.joinCode !== null
+    ? "Your agent registers the team with the server, in one request, and needs the join code " +
+      `to do it. Here it is: <code class="join-code">${escapeHtml(ctx.joinCode)}</code>`
+    : "Your agent registers the team with the server, in one request. Registering needs a join " +
+      "code, and the organizer has it: look out for it in the room.";
   return `<h3>Register your team</h3>
-          <p>Your agent registers the team with the server, in one request. ${code}</p>
+          <p>${code}</p>
           <p>The answer holds your team's token. The server shows it once, and it is the key to
           your team: the agent keeps it in <code>team.env</code>. Keep that file to yourselves.</p>`;
 }
