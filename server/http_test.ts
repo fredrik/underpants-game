@@ -350,7 +350,7 @@ Deno.test("a team has a clan page and a public profile of its rounds, and nobody
       assertStringIncludes(page.headers.get("content-type")!, "text/html");
       assertStringIncludes(await page.text(), "Clan page");
     }
-    assertStringIncludes(await (await fetch(`${srv.base}/`)).text(), 'href="/teams/${');
+    assertStringIncludes(await (await fetch(`${srv.base}/live`)).text(), 'href="/teams/${');
 
     // Before any round the profile is the team on the starter clan, with no rounds.
     const fresh = (await getJson(`${srv.base}/api/teams/gnomads`)).body;
@@ -1409,7 +1409,7 @@ Deno.test("the welcome page says how a team registers on this server, never with
 Deno.test("the lobby points newcomers at the about page, the welcome page and their clan", async () => {
   const srv = await startTestServer();
   try {
-    const html = await (await fetch(`${srv.base}/`)).text();
+    const html = await (await fetch(`${srv.base}/live`)).text();
     assertStringIncludes(html, 'href="/welcome"');
     assertStringIncludes(html, 'href="/about"');
     assertStringIncludes(html, 'href="/clan"');
@@ -1418,26 +1418,39 @@ Deno.test("the lobby points newcomers at the about page, the welcome page and th
   }
 });
 
-Deno.test("the lobby is served at /live as well as at /", async () => {
+Deno.test("the root page is at / and lists the pages in the menu's order, the lobby is at /live", async () => {
   const srv = await startTestServer();
   try {
-    const root = await (await fetch(`${srv.base}/`)).text();
+    const rootRes = await fetch(`${srv.base}/`);
+    assertEquals(rootRes.status, 200);
+    assertStringIncludes(rootRes.headers.get("content-type")!, "text/html");
+    const root = await rootRes.text();
+    assertEquals(
+      [...root.matchAll(/<li>\s*<a href="([^"]+)">/g)].map((m) => m[1]),
+      ["/about", "/welcome", "/clan", "/live", "/api"],
+    );
+    // It is a list of links and no more: the ladder is not on it.
+    assertEquals(root.includes("Rolling Ladder"), false);
+
     for (const path of ["/live", "/live/"]) {
       const res = await fetch(`${srv.base}${path}`);
       assertEquals(res.status, 200);
       assertStringIncludes(res.headers.get("content-type")!, "text/html");
-      assertEquals(await res.text(), root);
+      assertStringIncludes(await res.text(), "Rolling Ladder");
     }
     // Only / doubles as the API index for a caller that asks for JSON.
     const json = await fetch(`${srv.base}/live`, { headers: { accept: "application/json" } });
     assertStringIncludes(json.headers.get("content-type")!, "text/html");
     await json.body?.cancel();
     const api = await (await fetch(`${srv.base}/api`)).json();
+    assertStringIncludes(api.endpoints.rootPage, "GET /");
     assertStringIncludes(api.endpoints.lobby, "GET /live");
 
-    const post = await fetch(`${srv.base}/live`, { method: "POST" });
-    assertEquals(post.status, 405);
-    await post.body?.cancel();
+    for (const path of ["/", "/live"]) {
+      const post = await fetch(`${srv.base}${path}`, { method: "POST" });
+      assertEquals(post.status, 405);
+      await post.body?.cancel();
+    }
   } finally {
     await srv.close();
   }
@@ -1448,6 +1461,7 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
   try {
     const page = async (path: string) => await (await fetch(`${srv.base}${path}`)).text();
     const pages = {
+      root: await page("/"),
       lobby: await page("/live"),
       about: await page("/about"),
       welcome: await page("/welcome"),

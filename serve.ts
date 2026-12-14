@@ -277,6 +277,7 @@ const server = Deno.serve(
     onListen(addr) {
       const base = `http://${addr.hostname}:${addr.port}`;
       console.log(`Underpants Game server listening at ${base}`);
+      console.log(`  root:     ${base}/`);
       console.log(`  lobby:    ${base}/live`);
       console.log(
         `  welcome:  ${base}/welcome${

@@ -128,7 +128,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 **Decision:** The existing pixel-art viewer (`viewer/browser/`) already uses relative paths (`EventSource("events")`, `viewer.js`, `sprites/*.png`). Rather than building a second viewer, we exported two tiny helpers (`serveViewerAsset`, `sseResponse`) from `viewer/stream.ts` and mounted the exact same viewer at `/games/:id/`.
 
 - `GET /games/:id` redirects (`302`) to `/games/:id/` (preserving `?turn=N&view=M` query parameters!) so relative URLs always resolve cleanly.
-- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`), and so does `GET /`. The pages link to it as `/live`, since a proxy in front of the server may keep `/` for a page of its own. It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and links to watch it and to its events and replay while the round is still kept. A team's name on the ladder links to its clan page (decision 14).
+- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`). It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and links to watch it and to its events and replay while the round is still kept. A team's name on the ladder links to its clan page (decision 14).
 
 ---
 
@@ -263,8 +263,8 @@ const MAP = plainMap;
 
 | Method & Path | Description |
 |---|---|
-| `GET /live` | Big-screen Web Lobby & Ladder. This is the address the pages link to. |
-| `GET /` | The same lobby (returns API index JSON if `Accept: application/json`). A proxy in front of the server may serve a page of its own here. |
+| `GET /` | The root page: a list of what is on the site, with links to the about page, the welcome page, Your Clan, the ladder and the API (returns API index JSON if `Accept: application/json`). |
+| `GET /live` | Big-screen Web Lobby & Ladder. |
 | `GET /teams/:team` | A team's clan page: its standing, each round it played with its four games, and its versions side by side. |
 | `GET /clan` | The "Your Clan" page: sends a browser on to the clan page it has picked as its own, or lists the teams to pick from and says how to join a clan that is already playing. |
 | `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, archive line format and retention, and live server status (including `nextGame`). |
@@ -441,7 +441,9 @@ The public server sits behind a reverse proxy, not part of this repo, that asks 
 
 `GET /about` (`server/web/about.html`, filled in by `server/about.ts`) is the page to read before any of that: what the game is, how the hack is set up (teams, clans, rounds, the ladder, feedback, the sandbox, the final) and the rules in short. The lobby's "New here?" line and the welcome page link to it.
 
-**One menu, one order.** The about page, the welcome page and the Your Clan page carry the same menu in the same order: About, Welcome, Your Clan, Live, API, with the page itself marked. The cards at the foot of a page follow that order too. On every page the gnome in the top left links to `/`, the root: the lobby on a bare server, and the proxy's own root page on the public one. No page has a log-out link.
+**One menu, one order.** The about page, the welcome page and the Your Clan page carry the same menu in the same order: About, Welcome, Your Clan, Live, API, with the page itself marked. The cards at the foot of a page follow that order too. The root page, `GET /` (`server/web/root.html`), is the way into the site: a list of the same five links in the same order, each with a line on what it is. On every page the gnome in the top left links to it. No page has a log-out link.
+
+The root page is the game's own, not the proxy's, so that the list and the menu are kept in step in one place and the site is the same on a laptop as on the public server. The ladder is at `/live`, not at `/`, on both.
 
 - **The numbers are the server's:** the page's rule numbers, time caps and ladder window are filled in from the server's settings, the same public rules `GET /api` gives out, so a tuned number shows up on the page without an edit.
 - **No more than the teams are told:** it says what `AGENTS.md` in the starter kit says, shorter. Giant underpants and the laundry get the same hints as there and nothing else.

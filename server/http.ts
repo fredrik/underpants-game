@@ -13,6 +13,7 @@ import { renderAbout } from "./about.ts";
 import { isValidTeamName, type ServerStore, sha256Hex } from "./store.ts";
 import type { LadderSnapshot, TeamProfile, TeamRoundDetail } from "./types.ts";
 
+const ROOT_HTML = new URL("./web/root.html", import.meta.url);
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
 const YOUR_CLAN_HTML = new URL("./web/your-clan.html", import.meta.url);
@@ -352,7 +353,9 @@ export function createServerHandler(
       rules: publicRules(config),
       budget,
       endpoints: {
-        lobby: "GET /live  (the ladder; GET / serves it too)",
+        rootPage:
+          "GET /  (a list of the pages, for people; this index for a caller that asks for JSON)",
+        lobby: "GET /live  (the ladder)",
         clanPage: "GET /teams/:team",
         yourClanPage: "GET /clan  (leads to the clan page this browser has picked as its own)",
         aboutPage: "GET /about  (the game, the setup and the rules in short, for people)",
@@ -580,20 +583,19 @@ export function createServerHandler(
       });
     }
 
-    // Lobby / Big-Screen UI, at `/live` and at `/`. The pages link to it as
-    // `/live`, since a proxy in front of the server may keep `/` for a page of
-    // its own. `/` gives the API index to a caller that explicitly asks for JSON.
-    if (pathname === "/" || pathname === "/live" || pathname === "/live/") {
+    // The root page, a list of what is on the site, and at `/live` the lobby:
+    // the ladder on the big screen. `/` gives the API index instead to a
+    // caller that explicitly asks for JSON.
+    const isRoot = pathname === "/";
+    if (isRoot || pathname === "/live" || pathname === "/live/") {
       if (method !== "GET" && method !== "HEAD") {
         return apiError(405, "method not allowed");
       }
       const accept = req.headers.get("accept") ?? "";
-      if (
-        pathname === "/" && accept.includes("application/json") && !accept.includes("text/html")
-      ) {
+      if (isRoot && accept.includes("application/json") && !accept.includes("text/html")) {
         return publicJson(buildApiIndex());
       }
-      const html = await Deno.readFile(LOBBY_HTML);
+      const html = await Deno.readFile(isRoot ? ROOT_HTML : LOBBY_HTML);
       return new Response(html, {
         headers: gnomeHeaders({
           "content-type": "text/html; charset=utf-8",
