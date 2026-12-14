@@ -1,9 +1,15 @@
 // Contestant HTTP server: agent-first JSON API, sandboxed upload preflight,
-// rolling ladder, public replays, embedded browser replay viewer, the
-// big-screen lobby page, and a clan page for every team.
+// rolling ladder, embedded browser replay viewer, the big-screen lobby page,
+// and a clan page for every team.
+//
+// A team's agent sees how its own clan moved and nothing of how the others did:
+// the event archive gives a team only its own clan's lines, and replays are
+// for the organizer. People watch every game in the browser viewer, which on
+// the public server is behind the login, outside /api.
 
 import type { Config, TimeBudget } from "../engine/types.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
+import { clanArchiveLines } from "./archive.ts";
 import { publicFeedback } from "./feedback.ts";
 import { computeLadder } from "./ladder.ts";
 import { runPreflight } from "./preflight.ts";
@@ -67,6 +73,15 @@ export type HttpServerOptions = {
    * `/welcome`, sets the header itself and removes any value a client sent.
    */
   showJoinCode?: boolean;
+  /**
+   * Serves a game's viewer stream (`/games/:id/events`), which holds every
+   * clan's moves, only to a request with a login email (`X-Auth-Request-Email`)
+   * or the admin token, so that people can watch every game and the teams'
+   * agents cannot download how other clans move. Like `showJoinCode`, it is
+   * only safe behind a proxy that requires a login for `/games/`, sets the
+   * header itself and removes any value a client sent.
+   */
+  viewerNeedsLogin?: boolean;
 };
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -259,6 +274,13 @@ export function createServerHandler(
     return team;
   }
 
+  /** True if the request carries the admin token. */
+  async function isAdmin(req: Request): Promise<boolean> {
+    const token = extractBearer(req);
+    if (!adminHashPromise || !token) return false;
+    return constantTimeEqual(await sha256Hex(token), await adminHashPromise);
+  }
+
   async function requireAdmin(req: Request): Promise<Response | null> {
     if (!adminHashPromise) {
       return apiError(
@@ -275,6 +297,17 @@ export function createServerHandler(
       return apiError(403, "invalid admin token");
     }
     return null;
+  }
+
+  /** The clans a team played in a game: one, or none if it did not play. */
+  function seatsOf(teams: readonly string[], team: string): number[] {
+    return teams.flatMap((t, c) => (t === team ? [c] : []));
+  }
+
+  /** The clan a team played in an archived game, or null. */
+  function clanOf(gameId: string, team: string): number | null {
+    const summary = store.getGameSummary(gameId);
+    return summary ? seatsOf(summary.teams, team)[0] ?? null : null;
   }
 
   /** What a team needs to know before it tries to register itself. */
@@ -379,16 +412,16 @@ export function createServerHandler(
           "GET /api/rounds/:round/teams/:team  (points, rank, stash per game; error messages only with that team's Bearer token)",
         teamProfile: "GET /api/teams/:team  (ladder row and every round's points, stash and games)",
         gameSummary: "GET /api/games/:id",
-        gameReplay: "GET /api/games/:id/replay",
+        gameReplay: "GET /api/games/:id/replay  (the organizer's admin token only)",
         gameFeedback: "GET /api/games/:id/feedback",
         gameViewer: "GET /games/:id/",
         registerTeam: joinCodeHashPromise
           ? 'POST /api/teams  (JSON body {"name": "your-team", "code": "<join code>"}, answers with your token)'
           : 'POST /api/teams  (JSON body {"name": "your-team"}, answers with your token)',
         archive:
-          "GET /api/archive?after=<cursor>&limit=<n>  (finished games, oldest first, page by page)",
+          "GET /api/archive?after=<cursor>&limit=<n>  (finished games, oldest first, page by page; with your Bearer token, each game says which clan you played, or null)",
         archiveGame:
-          "GET /api/archive/games/:id.ndjson  (one line of JSON per raw fact of the game)",
+          "GET /api/archive/games/:id.ndjson  (Authorization: Bearer <token>; one line of JSON per raw fact of a game your team played, with only your own clan's orders, positions and events; the backlog, round 0, is open to all in full)",
         archiveRoster: "GET /api/archive/games/:id/roster  (which team played which clan number)",
         myProfile: "GET /api/me  (Authorization: Bearer <token>)",
         myClanMeta: "GET /api/clan  (Authorization: Bearer <token>)",
@@ -405,6 +438,8 @@ export function createServerHandler(
       archive: {
         retention:
           `Games are kept for the last ${store.retainRounds} rounds, then answer 410 Gone. The backlog (round 0) stays all event.`,
+        access:
+          "A game of a round holds the map, the laundry, the giant underpants and your own clan's lines: other clans' orders, positions and events are not in it. The backlog, played by house clans before round 1, is in full.",
         lines: {
           game:
             "header: g (game number), r (round), size, turns, clans, burrows, map (rows, # is a wall)",
@@ -841,7 +876,6 @@ export function createServerHandler(
           teams: doc.teams,
           versions: doc.versions,
           feedback: own ? fb : publicFeedback(fb),
-          replayUrl: `/api/games/${game.id}/replay`,
           archiveUrl: `/api/archive/games/${game.id}.ndjson`,
           viewerUrl: `/games/${game.id}/?view=${seat + 1}`,
         });
@@ -889,7 +923,6 @@ export function createServerHandler(
           expired ? { ...summary, expired: true } : {
             ...summary,
             expired: false,
-            replayUrl: `/api/games/${gameId}/replay`,
             feedbackUrl: `/api/games/${gameId}/feedback`,
             archiveUrl: `/api/archive/games/${gameId}.ndjson`,
             rosterUrl: `/api/archive/games/${gameId}/roster`,
@@ -899,9 +932,19 @@ export function createServerHandler(
       }
       if (expired) return gone(gameId);
       if (sub === "replay") {
+        if (!(await isAdmin(req))) {
+          return apiError(
+            403,
+            "replays are for the organizer",
+            "Your own clan's orders, positions and events are in GET /api/archive/games/:id.ndjson, with your team's Bearer token. People can watch every game at /games/:id/.",
+          );
+        }
         const replay = await store.readReplay(gameId);
         if (!replay) return apiError(404, `replay for "${gameId}" not found`);
-        return publicJson(replay, 200, immutable);
+        return publicJson(replay, 200, {
+          "cache-control": "private, max-age=31536000, immutable",
+          vary: "authorization",
+        });
       }
       if (sub === "feedback") {
         const doc = await store.readGameFeedback(gameId);
@@ -932,6 +975,7 @@ export function createServerHandler(
       );
       const page = store.listArchive(after, limit);
       const last = page.entries[page.entries.length - 1];
+      const team = await optionalTeam(req);
       return publicJson({
         games: page.entries.map((e) => ({
           cursor: String(e.seq),
@@ -939,6 +983,7 @@ export function createServerHandler(
           game: e.game,
           round: e.round,
           finishedAt: e.finishedAt,
+          ...(team === null ? {} : { clan: clanOf(e.id, team) }),
           events: `/api/archive/games/${e.id}.ndjson`,
           roster: `/api/archive/games/${e.id}/roster`,
         })),
@@ -961,16 +1006,38 @@ export function createServerHandler(
       const [, gameId, kind] = archiveMatch;
       if (store.isExpired(gameId)) return gone(gameId);
       const immutable = { "cache-control": "public, max-age=31536000, immutable" };
+      const privateImmutable = {
+        "cache-control": "private, max-age=31536000, immutable",
+        vary: "authorization",
+      };
       if (kind === ".ndjson") {
-        const lines = await store.readArchiveLines(gameId);
-        if (lines === null) {
+        const summary = store.getGameSummary(gameId);
+        let clans: number[] | null = null;
+        // The backlog is house clans only, so it is open in full. Fails closed
+        // if the summary is missing.
+        if (summary?.round !== 0 && !(await isAdmin(req))) {
+          const team = await requireTeam(req);
+          if (team instanceof Response) return team;
+          clans = summary ? seatsOf(summary.teams, team) : [];
+          if (clans.length === 0) {
+            return apiError(
+              403,
+              `your team did not play game "${gameId}"`,
+              "You get the events of your own games, and of the backlog (round 0). With your token, GET /api/archive says which clan you played in each game.",
+            );
+          }
+        }
+        const all = await store.readArchiveLines(gameId);
+        if (all === null) {
           return apiError(404, `game "${gameId}" is not in the archive`, "See GET /api/archive.");
         }
+        const lines = clans === null ? all : clanArchiveLines(all, clans);
         return new Response(lines, {
           headers: gnomeHeaders({
             "content-type": "application/x-ndjson; charset=utf-8",
             "access-control-allow-origin": "*",
-            ...immutable,
+            // What a request gets depends on its token, so no shared cache may keep it.
+            ...(clans === null && summary?.round === 0 ? immutable : privateImmutable),
           }),
         });
       }
@@ -1000,6 +1067,13 @@ export function createServerHandler(
       if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
       if (store.isExpired(gameId)) return gone(gameId);
       if (subpath === "/events") {
+        if (options.viewerNeedsLogin && loggedInEmail(req) === null && !(await isAdmin(req))) {
+          return apiError(
+            401,
+            "the viewer is for people who are logged in",
+            "Open /games/:id/ in a browser and log in to watch. Your own clan's orders, positions and events are in GET /api/archive/games/:id.ndjson, with your team's Bearer token.",
+          );
+        }
         const replay = await store.readReplay(gameId);
         if (!replay) return apiError(404, `replay for "${gameId}" not found`);
         let frames;

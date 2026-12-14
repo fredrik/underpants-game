@@ -45,6 +45,7 @@ const DEMO_TEAMS: TeamConfig[] = [
 const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
 const JOIN_CODE_ENV = "UNDERPANTS_JOIN_CODE";
 const SHOW_JOIN_CODE_ENV = "UNDERPANTS_SHOW_JOIN_CODE";
+const VIEWER_NEEDS_LOGIN_ENV = "UNDERPANTS_VIEWER_NEEDS_LOGIN";
 // The day is planned for 5 to 10 teams, and every team adds a game to each round.
 const DEFAULT_MAX_TEAMS = 10;
 
@@ -69,6 +70,9 @@ const USAGE = `usage: deno task serve [options]
   --no-demo-teams      start with no teams when none are given, and let them register
   --show-join-code     show the join code on the welcome page to logged-in people (default: off);
                        only behind a login proxy, see below
+  --viewer-needs-login  serve a game's viewer stream (/games/:id/events) only to logged-in
+                       people and the admin token (default: off); only behind a login proxy,
+                       see below
   --run-first          play round 1 immediately on startup
   -h, --help           show this help
 
@@ -86,7 +90,15 @@ a client made up, so turn it on only behind a proxy that requires a login for
 /welcome, sets that header itself and removes any value the client sent. Without
 such a proxy it hands the code to anyone. ${SHOW_JOIN_CODE_ENV}=1 or =true also
 turns it on; 0, false, empty or unset leave it off, and any other value stops
-the server.`;
+the server.
+
+--viewer-needs-login answers /games/:id/events, the stream behind the browser
+viewer, only to a request with an X-Auth-Request-Email header or the admin token.
+Every clan's moves are in that stream, and the teams' agents are to get only
+their own clan's. It keeps agents out only behind a proxy that requires a login
+for /games/, sets that header itself and removes any value the client sent.
+Without the proxy, no browser sends the header and the viewer shows nothing.
+${VIEWER_NEEDS_LOGIN_ENV} takes the same values as ${SHOW_JOIN_CODE_ENV}.`;
 
 function fail(message: string): never {
   console.error(message + "\n\n" + USAGE);
@@ -136,6 +148,7 @@ let selfRegistration = true;
 let maxTeams = DEFAULT_MAX_TEAMS;
 let joinCode: string | undefined;
 let showJoinCode: boolean | undefined;
+let viewerNeedsLogin: boolean | undefined;
 let demoTeams = true;
 let runFirst = false;
 const teamFiles: string[] = [];
@@ -192,6 +205,8 @@ while (args.length) {
     joinCode = next();
   } else if (arg === "--show-join-code") {
     showJoinCode = true;
+  } else if (arg === "--viewer-needs-login") {
+    viewerNeedsLogin = true;
   } else if (arg === "--no-self-registration") {
     selfRegistration = false;
   } else if (arg === "--no-demo-teams") {
@@ -219,13 +234,18 @@ adminToken ??= Deno.env.get(ADMIN_TOKEN_ENV) || undefined;
 Deno.env.delete(ADMIN_TOKEN_ENV);
 joinCode ??= Deno.env.get(JOIN_CODE_ENV) || undefined;
 Deno.env.delete(JOIN_CODE_ENV);
-if (showJoinCode === undefined) {
-  const raw = Deno.env.get(SHOW_JOIN_CODE_ENV) ?? "";
-  if (raw === "1" || raw === "true") showJoinCode = true;
-  else if (raw === "" || raw === "0" || raw === "false") showJoinCode = false;
-  else fail(`${SHOW_JOIN_CODE_ENV} must be 1, true, 0 or false, got "${raw}"`);
+/** An on/off setting from the environment: 1 or true, or 0, false, empty or unset. */
+function envSwitch(name: string): boolean {
+  const raw = Deno.env.get(name) ?? "";
+  Deno.env.delete(name);
+  if (raw === "1" || raw === "true") return true;
+  if (raw === "" || raw === "0" || raw === "false") return false;
+  fail(`${name} must be 1, true, 0 or false, got "${raw}"`);
 }
-Deno.env.delete(SHOW_JOIN_CODE_ENV);
+const showJoinCodeEnv = envSwitch(SHOW_JOIN_CODE_ENV);
+showJoinCode ??= showJoinCodeEnv;
+const viewerNeedsLoginEnv = envSwitch(VIEWER_NEEDS_LOGIN_ENV);
+viewerNeedsLogin ??= viewerNeedsLoginEnv;
 
 const config = { ...DEFAULT_CONFIG, carryCap };
 const budget = DEFAULT_BUDGET;
@@ -267,6 +287,7 @@ const handler = createServerHandler({
   selfRegistration: selfRegistration ? { maxTeams, joinCode } : undefined,
   signal: stop.signal,
   showJoinCode,
+  viewerNeedsLogin,
 });
 
 const server = Deno.serve(
@@ -285,6 +306,9 @@ const server = Deno.serve(
         }`,
       );
       console.log(`  api:      ${base}/api`);
+      if (viewerNeedsLogin) {
+        console.log("  viewer:   only for logged-in people and the admin token");
+      }
       console.log(`  data dir: ${dataDir}`);
       console.log(
         `  rounds:   ${

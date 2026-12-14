@@ -60,6 +60,7 @@ async function startTestServer(
     retainRounds?: number;
     backlogGames?: number;
     showJoinCode?: boolean;
+    viewerNeedsLogin?: boolean;
   } = {},
 ): Promise<TestHarness> {
   const dataDir = existingDir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
@@ -91,6 +92,7 @@ async function startTestServer(
     selfRegistration,
     signal: stop.signal,
     showJoinCode: extra.showJoinCode,
+    viewerNeedsLogin: extra.viewerNeedsLogin,
   });
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", signal: stop.signal, onListen() {} },
@@ -286,10 +288,16 @@ Deno.test("running a round updates ladder, serves feedback & replays, streams vi
         ["clan", "ignoredOrders", "points", "rank", "stash", "team", "turns"],
       );
 
-      // Replay and feedback endpoints are public and immutable.
-      const replayRes = await fetch(`${srv.base}/api/games/${gameId}/replay`);
+      // The replay is the organizer's: no team, and no caller without a token, gets it.
+      for (const headers of [{}, { authorization: "Bearer tok-gnomads" }] as HeadersInit[]) {
+        const denied = await getJson(`${srv.base}/api/games/${gameId}/replay`, { headers });
+        assertEquals(denied.status, 403);
+        assertStringIncludes(denied.body.hint, "/api/archive/games/");
+      }
+      const replayRes = await fetch(`${srv.base}/api/games/${gameId}/replay`, { headers: ADMIN });
       assertEquals(replayRes.status, 200);
-      assertStringIncludes(replayRes.headers.get("cache-control")!, "immutable");
+      assertStringIncludes(replayRes.headers.get("cache-control")!, "private");
+      assertEquals(teamDetail.games[0].replayUrl, undefined);
       const replay = await replayRes.json();
       assertEquals(replay.version, 1);
       assertEquals(replay.turns.length, FAST_CONFIG.turns);
@@ -327,7 +335,9 @@ Deno.test("running a round updates ladder, serves feedback & replays, streams vi
       assertEquals(ladder.currentRound, 1);
       const gnomadsRow = ladder.standings.find((s: { team: string }) => s.team === "gnomads");
       assertEquals(gnomadsRow.activeVersion, 1);
-      const replayRes = await fetch(`${restarted.base}/api/games/${gameId}/replay`);
+      const replayRes = await fetch(`${restarted.base}/api/games/${gameId}/replay`, {
+        headers: ADMIN,
+      });
       assertEquals(replayRes.status, 200);
       await replayRes.body?.cancel();
     } finally {
@@ -866,7 +876,8 @@ Deno.test("carryCap flows through API discovery, preflight, rounds, games, feedb
     const fb = await (await fetch(`${srv.base}/api/games/${gameId}/feedback`)).json();
     assertEquals(fb.carryCap, 3);
 
-    const replay = await (await fetch(`${srv.base}/api/games/${gameId}/replay`)).json();
+    const replay = await (await fetch(`${srv.base}/api/games/${gameId}/replay`, { headers: ADMIN }))
+      .json();
     assertEquals(replay.config.carryCap, 3);
   } finally {
     await srv.close();
@@ -881,6 +892,9 @@ async function runRound(base: string) {
   assertEquals(res.status, 200);
   return await res.json();
 }
+
+/** The organizer's token, as the test server is started with it. */
+const ADMIN = { authorization: "Bearer admin-secret" };
 
 async function getJson(url: string, init?: RequestInit) {
   const res = await fetch(url, init);
@@ -930,7 +944,9 @@ Deno.test("the backlog and every round's games get consecutive game numbers that
 
       const round = await runRound(srv.base);
       assertEquals(round.games.map((g: { game: number }) => g.game), [3, 4, 5, 6]);
-      const replay = (await getJson(`${srv.base}/api/games/${round.games[2].id}/replay`)).body;
+      const replay =
+        (await getJson(`${srv.base}/api/games/${round.games[2].id}/replay`, { headers: ADMIN }))
+          .body;
       assertEquals(replay.game, 5);
       assertEquals(replay.laundry, "plain");
       assertEquals(replay.teams, round.games[2].teams);
@@ -1036,8 +1052,9 @@ Deno.test("the laundry has a seed of its own, which no response gives away", asy
           `/api/ladder`,
         ]
       ) {
+        // The replay is the organizer's: read it as the organizer.
         const res = await fetch(`${srv.base}${path}`, {
-          headers: { authorization: "Bearer tok-gnomads" },
+          headers: path.endsWith("/replay") ? ADMIN : { authorization: "Bearer tok-gnomads" },
         });
         assertEquals(res.status, 200, path);
         const text = await res.text();
@@ -1195,7 +1212,7 @@ Deno.test("the archive lists every finished game page by page and serves its eve
 
     // One game's events.
     const game = round2.games[1];
-    const res = await fetch(`${srv.base}/api/archive/games/${game.id}.ndjson`);
+    const res = await fetch(`${srv.base}/api/archive/games/${game.id}.ndjson`, { headers: ADMIN });
     assertEquals(res.status, 200);
     assertStringIncludes(res.headers.get("content-type")!, "application/x-ndjson");
     const lines = (await res.text()).trimEnd().split("\n").map((l) => JSON.parse(l));
@@ -1284,7 +1301,10 @@ Deno.test("only the last rounds are kept: older games answer 410, the backlog an
 
       // The backlog is exempt.
       assertEquals((await fetch(`${srv.base}/api/archive/games/r0-g1.ndjson`)).status, 200);
-      assertEquals((await getJson(`${srv.base}/api/games/r0-g1/replay`)).status, 200);
+      assertEquals(
+        (await getJson(`${srv.base}/api/games/r0-g1/replay`, { headers: ADMIN })).status,
+        200,
+      );
     } finally {
       await srv.close();
     }
@@ -1816,6 +1836,96 @@ Deno.test("a join code shown on the welcome page is escaped", async () => {
       html,
       '<code class="join-code">&lt;b&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/b&gt;</code>',
     );
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a team gets only its own clan's lines, of its own games; the backlog is open in full", async () => {
+  const five = ["gnomads", "bandits", "lords", "goblins", "imps"].map((name) => ({
+    name,
+    token: `tok-${name}`,
+  }));
+  const srv = await startTestServer(five, undefined, FAST_CONFIG, undefined, { backlogGames: 1 });
+  try {
+    const round = await runRound(srv.base);
+    const gnomads = { authorization: "Bearer tok-gnomads" };
+    type Game = { id: string; teams: string[] };
+    const played = round.games.find((g: Game) => g.teams.includes("gnomads"));
+    const missed = round.games.find((g: Game) => !g.teams.includes("gnomads"));
+    assert(played && missed, "with five teams, a team sits out one game of four");
+    const url = (id: string) => `${srv.base}/api/archive/games/${id}.ndjson`;
+    const lines = async (res: Response) =>
+      (await res.text()).trimEnd().split("\n").map((l) => JSON.parse(l));
+
+    // Without a token, or with a team that did not play: no events.
+    assertEquals((await getJson(url(played.id))).status, 401);
+    const notMine = await getJson(url(missed.id), { headers: gnomads });
+    assertEquals(notMine.status, 403);
+    assertStringIncludes(notMine.body.hint, "backlog");
+
+    // With the team's token: the shared lines, and only its own clan's.
+    const clan = played.teams.indexOf("gnomads");
+    const res = await fetch(url(played.id), { headers: gnomads });
+    assertEquals(res.status, 200);
+    assertStringIncludes(res.headers.get("cache-control")!, "private");
+    assertEquals(res.headers.get("vary"), "authorization");
+    const own = await lines(res);
+    assertEquals(own[0].t, "game");
+    assertEquals(own.filter((l) => l.t === "orders").length, FAST_CONFIG.turns);
+    for (const l of own) {
+      if (["game", "laundry", "giant"].includes(l.t)) continue;
+      const gave = l.t === "knockout" && l.by.includes(clan);
+      assert(l.c === clan || gave, `another clan's line: ${JSON.stringify(l)}`);
+    }
+
+    // The organizer gets every clan.
+    const full = await lines(await fetch(url(played.id), { headers: ADMIN }));
+    assertEquals(full.filter((l) => l.t === "orders").length, FAST_CONFIG.turns * 4);
+
+    // The backlog is house clans only, and open to anyone in full.
+    const backlog = await fetch(url("r0-g1"));
+    assertEquals(backlog.status, 200);
+    assertEquals(
+      (await lines(backlog)).filter((l) => l.t === "orders").length,
+      FAST_CONFIG.turns * 4,
+    );
+
+    // With a token, the listing says which clan the team played, or null.
+    const listing = (await getJson(`${srv.base}/api/archive?limit=200`, { headers: gnomads })).body;
+    const entry = (id: string) => listing.games.find((g: { id: string }) => g.id === id);
+    assertEquals(entry(played.id).clan, clan);
+    assertEquals(entry(missed.id).clan, null);
+    const anonymous = (await getJson(`${srv.base}/api/archive?limit=200`)).body;
+    assertEquals(anonymous.games[0].clan, undefined);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("with viewerNeedsLogin, the viewer stream is only for logged-in people and the organizer", async () => {
+  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined, {
+    viewerNeedsLogin: true,
+  });
+  try {
+    const round = await runRound(srv.base);
+    const events = `${srv.base}/games/${round.games[0].id}/events`;
+    for (const headers of [{}, { authorization: "Bearer tok-gnomads" }] as HeadersInit[]) {
+      const denied = await getJson(events, { headers });
+      assertEquals(denied.status, 401);
+      assertStringIncludes(denied.body.hint, "/api/archive/games/");
+    }
+    for (
+      const headers of [{ "x-auth-request-email": "anna@example.com" }, ADMIN] as HeadersInit[]
+    ) {
+      const res = await fetch(events, { headers });
+      assertEquals(res.status, 200);
+      assertStringIncludes(await res.text(), "event: frame");
+    }
+    // The viewer page itself is not the stream, and loads as before.
+    const page = await fetch(`${srv.base}/games/${round.games[0].id}/`);
+    assertEquals(page.status, 200);
+    await page.body?.cancel();
   } finally {
     await srv.close();
   }

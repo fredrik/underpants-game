@@ -1190,8 +1190,6 @@
                 text: "Watch this clan's view ↗",
               }),
               el("a", { href: `/games/${id}/`, target: "_blank", text: "Whole map ↗" }),
-              el("a", { href: `/api/archive/games/${id}.ndjson`, target: "_blank", text: "Events" }),
-              el("a", { href: `/api/games/${id}/replay`, target: "_blank", text: "Replay" }),
             ]
             : el("span", {
               class: "muted",

@@ -676,8 +676,7 @@
         featuredLinks.innerHTML =
           `<a href="/games/${
             esc(shownFeaturedId)
-          }/" target="_blank">Full screen &#8599;</a> &middot; ` +
-          `<a href="/api/archive/games/${esc(shownFeaturedId)}.ndjson" target="_blank">Events</a>`;
+          }/" target="_blank">Full screen &#8599;</a>`;
       }
       updateCountdown();
     }
@@ -708,9 +707,7 @@
           round.retained === false
             ? '<span style="color:#8c95a8">Gone: only the latest rounds are kept</span>'
             : `
-            <a href="/games/${esc(g.id)}/" target="_blank">Watch</a>
-            <a href="/api/archive/games/${esc(g.id)}.ndjson" target="_blank">Events</a>
-            <a href="/api/games/${esc(g.id)}/replay" target="_blank">Replay</a>`
+            <a href="/games/${esc(g.id)}/" target="_blank">Watch</a>`
         }
           </div>
         </article>`;

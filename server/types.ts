@@ -117,7 +117,6 @@ export type TeamRoundDetail = {
     teams: string[];
     versions: number[];
     feedback: TeamGameFeedback;
-    replayUrl: string;
     archiveUrl: string;
     viewerUrl: string;
   }[];
