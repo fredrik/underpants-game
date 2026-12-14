@@ -228,22 +228,32 @@
     .trend.flat {
       color: #5e6678;
     }
-    .history {
-      display: flex;
-      gap: 0.28rem;
-      justify-content: flex-end;
+    .spark {
+      display: block;
+      margin-left: auto;
+      overflow: visible;
     }
-    .rpill {
-      display: inline-block;
-      min-width: 2.3ch;
-      padding: 0.1rem 0.35rem;
-      border-radius: 4px;
-      background: #222836;
-      color: #c9cfdb;
-      font-size: 0.78rem;
-      text-align: center;
+    .spark .floor {
+      stroke: #2a3142;
+      stroke-width: 1;
     }
-    .rpill.empty {
+    .spark .line {
+      fill: none;
+      stroke: #56b4e9;
+      stroke-width: 2;
+      stroke-linejoin: round;
+      stroke-linecap: round;
+    }
+    .spark .pt {
+      fill: #56b4e9;
+    }
+    .spark .pt.last {
+      fill: #ffffff;
+    }
+    .spark .hit {
+      fill: transparent;
+    }
+    .spark-empty {
       color: #525a6a;
     }
     .points-big {
@@ -434,7 +444,7 @@
             <tr>
               <th>#</th>
               <th>Team</th>
-              <th class="num">Rounds</th>
+              <th class="num" title="Points in each round of the window, oldest on the left. The scale runs from 0 to 12, the most a round can give: 3, 2, 1, 0 in each of 4 games, ties sharing.">Trend</th>
               <th class="num">Avg Stash</th>
               <th class="num">Points</th>
             </tr>
@@ -545,6 +555,39 @@
     let selectedRound = null;
     let knownLatestRound = 0;
 
+    // Points per round as a small line, on a fixed 0 to 12 scale (the most a
+    // round can give) so rows compare. A round the team missed breaks the line.
+    function sparkline(points, rounds) {
+      if (points.every((p) => p === null)) return '<span class="spark-empty">&ndash;</span>';
+      const W = 120, H = 30, PAD = 3, MAX = 12;
+      const step = points.length > 1 ? (W - 2 * PAD) / (points.length - 1) : 0;
+      const x = (i) => points.length > 1 ? PAD + i * step : W - PAD;
+      const y = (p) => H - PAD - (Math.min(p, MAX) / MAX) * (H - 2 * PAD);
+      const segments = [];
+      let current = [];
+      points.forEach((p, i) => {
+        if (p === null) {
+          if (current.length) segments.push(current);
+          current = [];
+        } else {
+          current.push(`${x(i).toFixed(1)},${y(p).toFixed(1)}`);
+        }
+      });
+      if (current.length) segments.push(current);
+      const lines = segments.filter((seg) => seg.length > 1)
+        .map((seg) => `<polyline class="line" points="${seg.join(" ")}"/>`).join("");
+      const lastIndex = points.findLastIndex((p) => p !== null);
+      const dots = points.map((p, i) => {
+        const half = step / 2 || W / 2;
+        const label = p === null ? `Round ${rounds[i]}: did not play` : `Round ${rounds[i]}: ${p} points`;
+        const dot = p === null ? "" :
+          `<circle class="pt${i === lastIndex ? " last" : ""}" cx="${x(i)}" cy="${y(p)}" r="${i === lastIndex ? 3 : 2}"/>`;
+        return `<g><title>${label}</title><rect class="hit" x="${x(i) - half}" y="0" width="${half * 2}" height="${H}"/>${dot}</g>`;
+      }).join("");
+      return `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Points per round">` +
+        `<line class="floor" x1="0" y1="${H - PAD}" x2="${W}" y2="${H - PAD}"/>${lines}${dots}</svg>`;
+    }
+
     function esc(s) {
       return String(s).replace(/[&<>"']/g, (c) =>
         ({
@@ -610,9 +653,7 @@
           } else if (row.trend !== null && row.trend < 0) {
             trendHtml = `<span class="trend down">&#9660;${Math.abs(row.trend)}</span>`;
           }
-          const pills = row.roundPoints.map((p) =>
-            p === null ? '<span class="rpill empty">&ndash;</span>' : `<span class="rpill">${p}</span>`
-          ).join("");
+          const trendLine = sparkline(row.roundPoints, data.roundsIncluded);
           return `<tr>
             <td class="${rankClass}">${row.rank}</td>
             <td>
@@ -624,9 +665,7 @@
                 ${trendHtml}
               </div>
             </td>
-            <td class="num"><div class="history">${
-            pills || '<span class="rpill empty">&ndash;</span>'
-          }</div></td>
+            <td class="num">${trendLine}</td>
             <td class="num">${row.avgStash}</td>
             <td class="num points-big">${row.points}</td>
           </tr>`;
