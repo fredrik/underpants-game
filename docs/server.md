@@ -258,6 +258,7 @@ const MAP = plainMap;
 | `GET /api/archive/games/:id/roster` | Which team played which clan number in that game (`410` once expired). |
 | `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`; `410` once expired). |
 | `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer. |
+| `GET /welcome` | Welcome page for people who have just logged in: what the game is and what to do next, greeting by the login's `X-Auth-Request-Email` when there is one (see [Behind a login](#behind-a-login)). |
 | `POST /api/teams` | Register a team: `{"name": "gnomads"}`, plus `"code"` if the server has a join code. Returns `201` with the team's token, shown once. `400` for a name that cannot be used, `403` if registration is off, the join code is wrong or the server is full, `409` if the name is taken, `423` if frozen. |
 
 ### Team Endpoints (`Authorization: Bearer <team-token>`)
@@ -405,3 +406,13 @@ podman run --rm -p 8080:8080 \
 - **Lockdown:** the image runs as the unprivileged `deno` user (uid 1993) and writes only to `/data`, so it works with a read-only root filesystem and all capabilities dropped (`--read-only --cap-drop ALL`).
 - **CPU:** do not give the container a CPU limit below four cores. A game's four clans think at the same time, and a throttled container makes them miss the 50 ms turn cap through no fault of their own.
 - **Deno version:** `DENO_VERSION` in the `Containerfile` must match `mise.toml`. Clans run on that binary, so a different version means different timing and a different sandbox from a local game.
+
+### Behind a login
+
+The public server sits behind a reverse proxy, not part of this repo, that asks for a login before any browser page outside `/api`. `/api` stays open, since the teams' agents call it with `curl` and a bearer token. The game server itself knows nothing of the login, and uses no cookies.
+
+`GET /welcome` (`server/web/welcome.html`, filled in by `server/welcome.ts`) is where the proxy sends someone back to after the login. It says in a few lines what the game is, then what to do, in order: get the starter kit, give `PROMPT.md` to the agent, register the team (how depends on the server: with the join code the organizer has, without one, or with a name and token from the organizer), and watch the ladder. It links to the lobby and to `GET /api`, and the lobby links to it with a small "New here?" under the quickstart.
+
+- **The greeting is display only:** the proxy puts the person's address in `X-Auth-Request-Email`, and removes any value a client sent. Without that proxy, anyone can send the header, so the page uses it to greet and for nothing else. The name is the part of the address before the `@`, up to the first `.`, `_` or `+`, capitalised (`anna.svensson@...` is "Anna"), and only if that is letters (with `-` or `'` between them). Otherwise, and without the header, the greeting has no name. The full address is shown, escaped, as "Logged in as".
+- **A log-out link, if asked for:** `--logout-url <url>`, or `UNDERPANTS_LOGOUT_URL`, read like the join code. The page then shows "Log out", linking there. The game hard-codes no login provider or host name. The server refuses to start with a URL that is not absolute `http(s)`.
+- **Never cached, nothing run:** the page is `Cache-Control: no-store`, since it greets one person, and its `Content-Security-Policy` allows inline styles and images from the server only: no scripts at all.
