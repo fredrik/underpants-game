@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "../engine/config.ts";
 import { createServerHandler } from "./http.ts";
+import { greetingName, parseLogoutUrl } from "./welcome.ts";
 import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
 
@@ -51,7 +52,7 @@ async function startTestServer(
   existingDir?: string,
   config = FAST_CONFIG,
   selfRegistration?: { maxTeams: number; joinCode?: string },
-  extra: { retainRounds?: number; backlogGames?: number } = {},
+  extra: { retainRounds?: number; backlogGames?: number; logoutUrl?: string } = {},
 ): Promise<TestHarness> {
   const dataDir = existingDir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
   const store = await ServerStore.open(dataDir, teams, STARTER, {
@@ -81,6 +82,7 @@ async function startTestServer(
     adminToken: "admin-secret",
     selfRegistration,
     signal: stop.signal,
+    logoutUrl: extra.logoutUrl,
   });
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", signal: stop.signal, onListen() {} },
@@ -1107,5 +1109,157 @@ Deno.test("only the last rounds are kept: older games answer 410, the backlog an
     }
   } finally {
     await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("the welcome page greets by the login's email, or neutrally without one", async () => {
+  const srv = await startTestServer();
+  try {
+    const plain = await fetch(`${srv.base}/welcome`);
+    assertEquals(plain.status, 200);
+    assertStringIncludes(plain.headers.get("content-type")!, "text/html");
+    assertEquals(plain.headers.get("cache-control"), "no-store");
+    assertStringIncludes(plain.headers.get("content-security-policy")!, "default-src 'none'");
+    const neutral = await plain.text();
+    assertStringIncludes(neutral, "Welcome to the burrows!");
+    assertEquals(neutral.includes("Logged in as"), false);
+    assertEquals(neutral.includes("{{"), false);
+    assertStringIncludes(neutral, 'href="/"');
+    assertStringIncludes(neutral, 'href="/api"');
+
+    const greeted = await (await fetch(`${srv.base}/welcome`, {
+      headers: { "x-auth-request-email": "anna.svensson@example.com" },
+    })).text();
+    assertStringIncludes(greeted, "Welcome to the burrows, Anna!");
+    assertStringIncludes(greeted, "Logged in as <strong>anna.svensson@example.com</strong>");
+
+    // Only GET and HEAD.
+    const post = await fetch(`${srv.base}/welcome`, { method: "POST" });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the welcome page escapes a hostile email header", async () => {
+  const srv = await startTestServer();
+  try {
+    const hostile = `"><script>alert('x')</script>@evil.example`;
+    const html = await (await fetch(`${srv.base}/welcome`, {
+      headers: { "x-auth-request-email": hostile },
+    })).text();
+    assertEquals(html.includes("<script>"), false);
+    assertEquals(html.includes(hostile), false);
+    assertEquals(html.includes("alert('x')"), false);
+    assertStringIncludes(
+      html,
+      "&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;@evil.example",
+    );
+    // No name can be made from it, so the greeting does without.
+    assertStringIncludes(html, "Welcome to the burrows!");
+
+    // A $ pattern in the value is not read by String.replace.
+    const dollars = await (await fetch(`${srv.base}/welcome`, {
+      headers: { "x-auth-request-email": "$&$'{{logout}}@example.com" },
+    })).text();
+    assertStringIncludes(
+      dollars,
+      "Logged in as <strong>$&amp;$&#39;{{logout}}@example.com</strong>",
+    );
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a name to greet by comes from the email's first part, or not at all", () => {
+  assertEquals(greetingName("anna.svensson@example.com"), "Anna");
+  assertEquals(greetingName("ANNA_SVENSSON@example.com"), "Anna");
+  assertEquals(greetingName("jean-luc.picard@example.com"), "Jean-Luc");
+  assertEquals(greetingName("björn+hack@example.com"), "Björn");
+  assertEquals(greetingName("a1234@example.com"), null);
+  assertEquals(greetingName("no-at-sign"), null);
+  assertEquals(greetingName("@example.com"), null);
+  assertEquals(greetingName("<b>@example.com"), null);
+});
+
+Deno.test("the welcome page links to log out only when an http(s) URL is configured", async () => {
+  const none = await startTestServer();
+  try {
+    const html = await (await fetch(`${none.base}/welcome`)).text();
+    assertEquals(html.includes("Log out"), false);
+  } finally {
+    await none.close();
+  }
+
+  const url = `https://login.example.com/oauth2/sign_out?rd=https%3A%2F%2Fexample.com%2F&x="y"`;
+  const configured = await startTestServer(undefined, undefined, undefined, undefined, {
+    logoutUrl: url,
+  });
+  try {
+    const html = await (await fetch(`${configured.base}/welcome`)).text();
+    assertStringIncludes(
+      html,
+      '<a class="logout" href="https://login.example.com/oauth2/sign_out?rd=https%3A%2F%2Fexample.com%2F&amp;x=%22y%22">Log out</a>',
+    );
+  } finally {
+    await configured.close();
+  }
+
+  const unsafe = await startTestServer(undefined, undefined, undefined, undefined, {
+    logoutUrl: "javascript:alert(1)",
+  });
+  try {
+    const html = await (await fetch(`${unsafe.base}/welcome`)).text();
+    assertEquals(html.includes("Log out"), false);
+    assertEquals(html.includes("javascript:"), false);
+  } finally {
+    await unsafe.close();
+  }
+
+  assertEquals(parseLogoutUrl("http://example.com/logout"), "http://example.com/logout");
+  assertEquals(parseLogoutUrl("/oauth2/sign_out"), null);
+  assertEquals(parseLogoutUrl("data:text/html,hi"), null);
+  assertEquals(parseLogoutUrl(""), null);
+  assertEquals(parseLogoutUrl(undefined), null);
+});
+
+Deno.test("the welcome page says how a team registers on this server, never with the code", async () => {
+  const withCode = await startTestServer([], undefined, undefined, {
+    maxTeams: 10,
+    joinCode: "secret-join-code",
+  });
+  try {
+    const html = await (await fetch(`${withCode.base}/welcome`)).text();
+    assertStringIncludes(html, "Registering needs a join code, and the organizer has it");
+    assertEquals(html.includes("secret-join-code"), false);
+  } finally {
+    await withCode.close();
+  }
+
+  const open = await startTestServer([], undefined, undefined, { maxTeams: 10 });
+  try {
+    const html = await (await fetch(`${open.base}/welcome`)).text();
+    assertStringIncludes(html, "This server needs no join code.");
+  } finally {
+    await open.close();
+  }
+
+  const closed = await startTestServer();
+  try {
+    const html = await (await fetch(`${closed.base}/welcome`)).text();
+    assertStringIncludes(html, "the organizer hands out team names and tokens");
+  } finally {
+    await closed.close();
+  }
+});
+
+Deno.test("the lobby points newcomers at the welcome page", async () => {
+  const srv = await startTestServer();
+  try {
+    const html = await (await fetch(`${srv.base}/`)).text();
+    assertStringIncludes(html, 'href="/welcome"');
+  } finally {
+    await srv.close();
   }
 });

@@ -9,6 +9,7 @@
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
+import { parseLogoutUrl } from "./server/welcome.ts";
 import { patternLaundry } from "./engine/pattern/laundry.ts";
 import { plainMap, RoundCoordinator } from "./server/rounds.ts";
 import { DEFAULT_RETAIN_ROUNDS, ServerStore } from "./server/store.ts";
@@ -44,6 +45,7 @@ const DEMO_TEAMS: TeamConfig[] = [
 
 const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
 const JOIN_CODE_ENV = "UNDERPANTS_JOIN_CODE";
+const LOGOUT_URL_ENV = "UNDERPANTS_LOGOUT_URL";
 // The day is planned for 5 to 10 teams, and every team adds a game to each round.
 const DEFAULT_MAX_TEAMS = 10;
 
@@ -66,6 +68,7 @@ const USAGE = `usage: deno task serve [options]
   --join-code CODE     a code a team must send to register itself (default: none)
   --no-self-registration  teams cannot register themselves through POST /api/teams
   --no-demo-teams      start with no teams when none are given, and let them register
+  --logout-url URL     an http(s) URL the welcome page (/welcome) links to as "Log out" (default: no link)
   --run-first          play round 1 immediately on startup
   -h, --help           show this help
 
@@ -75,7 +78,8 @@ public address.
 
 The admin token can also come from the environment, as ${ADMIN_TOKEN_ENV}, which
 keeps it out of the process list. --admin-token wins when both are set.
-The join code can come from ${JOIN_CODE_ENV} in the same way.`;
+The join code can come from ${JOIN_CODE_ENV} in the same way, and the log-out URL
+from ${LOGOUT_URL_ENV}.`;
 
 function fail(message: string): never {
   console.error(message + "\n\n" + USAGE);
@@ -124,6 +128,7 @@ let adminToken: string | undefined;
 let selfRegistration = true;
 let maxTeams = DEFAULT_MAX_TEAMS;
 let joinCode: string | undefined;
+let logoutUrl: string | undefined;
 let demoTeams = true;
 let runFirst = false;
 const teamFiles: string[] = [];
@@ -178,6 +183,8 @@ while (args.length) {
     if (maxTeams < 1) fail("--max-teams must be at least 1");
   } else if (arg === "--join-code") {
     joinCode = next();
+  } else if (arg === "--logout-url") {
+    logoutUrl = next();
   } else if (arg === "--no-self-registration") {
     selfRegistration = false;
   } else if (arg === "--no-demo-teams") {
@@ -205,6 +212,11 @@ adminToken ??= Deno.env.get(ADMIN_TOKEN_ENV) || undefined;
 Deno.env.delete(ADMIN_TOKEN_ENV);
 joinCode ??= Deno.env.get(JOIN_CODE_ENV) || undefined;
 Deno.env.delete(JOIN_CODE_ENV);
+logoutUrl ??= Deno.env.get(LOGOUT_URL_ENV) || undefined;
+Deno.env.delete(LOGOUT_URL_ENV);
+if (logoutUrl !== undefined && parseLogoutUrl(logoutUrl) === null) {
+  fail(`the log-out URL must be an absolute http:// or https:// URL, got "${logoutUrl}"`);
+}
 
 const config = { ...DEFAULT_CONFIG, carryCap };
 const budget = DEFAULT_BUDGET;
@@ -245,6 +257,7 @@ const handler = createServerHandler({
   adminToken,
   selfRegistration: selfRegistration ? { maxTeams, joinCode } : undefined,
   signal: stop.signal,
+  logoutUrl,
 });
 
 const server = Deno.serve(
@@ -256,6 +269,7 @@ const server = Deno.serve(
       const base = `http://${addr.hostname}:${addr.port}`;
       console.log(`Underpants Game server listening at ${base}`);
       console.log(`  lobby:    ${base}/`);
+      console.log(`  welcome:  ${base}/welcome${logoutUrl ? " (with a log-out link)" : ""}`);
       console.log(`  api:      ${base}/api`);
       console.log(`  data dir: ${dataDir}`);
       console.log(

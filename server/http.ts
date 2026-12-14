@@ -8,6 +8,7 @@ import { publicFeedback } from "./feedback.ts";
 import { computeLadder } from "./ladder.ts";
 import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
+import { loggedInEmail, parseLogoutUrl, renderWelcome } from "./welcome.ts";
 import { isValidTeamName, type ServerStore, sha256Hex } from "./store.ts";
 import type { LadderSnapshot, TeamRoundDetail } from "./types.ts";
 
@@ -47,6 +48,11 @@ export type HttpServerOptions = {
   selfRegistration?: { maxTeams: number; joinCode?: string };
   maxUploadBytes?: number;
   signal?: AbortSignal;
+  /**
+   * Where the welcome page's "Log out" link goes. Only an http(s) URL is
+   * linked to; without one, or with anything else, the page has no such link.
+   */
+  logoutUrl?: string;
 };
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -148,6 +154,7 @@ export function createServerHandler(
     maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
     signal,
   } = options;
+  const logoutUrl = parseLogoutUrl(options.logoutUrl);
 
   const startedAt = Date.now();
   const inFlightPreflight = new Set<string>();
@@ -539,6 +546,28 @@ export function createServerHandler(
     if (pathname.startsWith("/sprites/") && (method === "GET" || method === "HEAD")) {
       const asset = await serveViewerAsset(pathname);
       if (asset) return asset;
+    }
+
+    // The welcome page, for people who have just logged in. The email header
+    // is for the greeting only: see server/welcome.ts.
+    if (pathname === "/welcome") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const html = await renderWelcome({
+        email: loggedInEmail(req),
+        logoutUrl,
+        selfRegistration: selfRegistration !== undefined,
+        joinCodeRequired: joinCodeHashPromise !== null,
+      });
+      return new Response(html, {
+        headers: gnomeHeaders({
+          "content-type": "text/html; charset=utf-8",
+          // The page greets one person, so no cache may keep it for another.
+          "cache-control": "no-store",
+          // Nothing on it runs a script or loads anything but the gnome sprite.
+          "content-security-policy":
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        }),
+      });
     }
 
     // Self-documenting API index.
