@@ -1505,33 +1505,183 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
   }
 });
 
-Deno.test("the Your Clan page leads to a picked clan, or says how to pick one", async () => {
+Deno.test("Your Clan sends a member to their clan page, and a token joins a team", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-members-" });
+  const anna = { "x-auth-request-email": "Anna.Svensson@Example.com" };
+  const join = (srv: TestHarness, token: string, headers: Record<string, string>) =>
+    fetch(`${srv.base}/clan`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+      body: new URLSearchParams({ token }),
+    });
+  try {
+    const srv = await startTestServer(undefined, dataDir);
+    try {
+      // Without a login the server cannot tell who is asking, and says so.
+      const anonymous = await fetch(`${srv.base}/clan`);
+      assertEquals(anonymous.status, 200);
+      assertEquals(anonymous.headers.get("cache-control"), "no-store");
+      assertStringIncludes(anonymous.headers.get("content-security-policy")!, "form-action 'self'");
+      const noLogin = await anonymous.text();
+      assertStringIncludes(noLogin, "no login in front of it");
+      assertEquals(noLogin.includes("<form"), false);
+      assertEquals(noLogin.includes("{{"), false);
+
+      // Logged in and on no team: the form, and how to get the token.
+      const fresh = (await (await fetch(`${srv.base}/clan`, { headers: anna })).text())
+        .replace(/\s+/g, " ");
+      assertStringIncludes(fresh, "anna.svensson@example.com");
+      assertStringIncludes(fresh, "not on a team yet");
+      assertStringIncludes(fresh, '<form class="join" method="post" action="/clan">');
+      assertStringIncludes(fresh, "team.env");
+      assertStringIncludes(fresh, "ask the team's agent");
+
+      // A token the server does not know joins nothing.
+      const wrong = await join(srv, "not-a-token", anna);
+      assertEquals(wrong.status, 403);
+      assertStringIncludes(await wrong.text(), "does not know that token");
+      // Nor does a form sent from another site, or one sent without a login.
+      const foreign = await join(srv, "tok-gnomads", { ...anna, "sec-fetch-site": "cross-site" });
+      assertEquals(foreign.status, 403);
+      await foreign.body?.cancel();
+      const nobody = await join(srv, "tok-gnomads", {});
+      assertEquals(nobody.status, 403);
+      await nobody.body?.cancel();
+      assertEquals(srv.store.membersOf("gnomads"), []);
+
+      // The team's token puts the person on the team and sends them to its page.
+      const joined = await join(srv, "tok-gnomads", { ...anna, "sec-fetch-site": "same-origin" });
+      assertEquals(joined.status, 303);
+      assertEquals(joined.headers.get("location"), "/teams/gnomads");
+      await joined.body?.cancel();
+      assertEquals(srv.store.membersOf("gnomads"), ["anna.svensson@example.com"]);
+
+      // From then on Your Clan goes straight there, however the email is spelled.
+      const mine = await fetch(`${srv.base}/clan`, {
+        redirect: "manual",
+        headers: { "x-auth-request-email": "anna.svensson@example.com" },
+      });
+      assertEquals(mine.status, 302);
+      assertEquals(mine.headers.get("location"), "/teams/gnomads");
+      assertEquals(mine.headers.get("cache-control"), "no-store");
+      await mine.body?.cancel();
+
+      // `?join` still shows the form, and a second token moves the person.
+      const again = await (await fetch(`${srv.base}/clan?join`, { headers: anna })).text();
+      assertStringIncludes(again, 'href="/teams/gnomads"');
+      assertStringIncludes(again, "<form");
+      const moved = await join(srv, "tok-bandits", anna);
+      assertEquals(moved.headers.get("location"), "/teams/bandits");
+      await moved.body?.cancel();
+      assertEquals(srv.store.membersOf("gnomads"), []);
+      assertEquals(srv.store.membersOf("bandits"), ["anna.svensson@example.com"]);
+
+      // A hostile email header is shown as text, or not taken as an email at all.
+      const hostile = await (await fetch(`${srv.base}/clan`, {
+        headers: { "x-auth-request-email": "<script>alert(1)</script>@evil.example" },
+      })).text();
+      assertEquals(hostile.includes("<script>alert"), false);
+
+      // The clan page says how to join, and nobody's email is on any public page.
+      const clanPage = await (await fetch(`${srv.base}/teams/bandits`)).text();
+      assertStringIncludes(clanPage, 'href="/clan?join"');
+      assertEquals(clanPage.includes("anna.svensson"), false);
+      const profile = await (await fetch(`${srv.base}/api/teams/bandits`)).text();
+      assertEquals(profile.includes("anna.svensson"), false);
+
+      const put = await fetch(`${srv.base}/clan`, { method: "PUT" });
+      assertEquals(put.status, 405);
+      await put.body?.cancel();
+    } finally {
+      await srv.close();
+    }
+
+    // Who is on which team survives a restart.
+    const restarted = await startTestServer(undefined, dataDir);
+    try {
+      assertEquals(restarted.store.membersOf("bandits"), ["anna.svensson@example.com"]);
+      assertEquals(restarted.store.teamOfMember("anna.svensson@example.com"), "bandits");
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a team's agent lists, adds and removes its members with the team's token", async () => {
   const srv = await startTestServer();
   try {
-    for (const path of ["/clan", "/clan/"]) {
-      const res = await fetch(`${srv.base}${path}`);
-      assertEquals(res.status, 200);
-      assertStringIncludes(res.headers.get("content-type")!, "text/html");
+    const members = (token: string, method = "GET", email?: unknown) =>
+      fetch(`${srv.base}/api/clan/members`, {
+        method,
+        headers: { authorization: `Bearer ${token}` },
+        body: email === undefined ? undefined : JSON.stringify({ email }),
+      });
+
+    const noToken = await fetch(`${srv.base}/api/clan/members`);
+    assertEquals(noToken.status, 401);
+    await noToken.body?.cancel();
+
+    const empty = await (await members("tok-gnomads")).json();
+    assertEquals(empty.team, "gnomads");
+    assertEquals(empty.members, []);
+
+    const added = await members("tok-gnomads", "POST", " Bo.Ek@Example.com ");
+    assertEquals(added.status, 200);
+    const addedBody = await added.json();
+    assertEquals(addedBody.added, true);
+    assertEquals(addedBody.members, ["bo.ek@example.com"]);
+    // Adding someone twice changes nothing.
+    assertEquals(
+      (await (await members("tok-gnomads", "POST", "bo.ek@example.com")).json()).added,
+      false,
+    );
+
+    for (const bad of ["not an email", "", 7, "a@b"]) {
+      const res = await members("tok-gnomads", "POST", bad);
+      assertEquals(res.status, 400);
       await res.body?.cancel();
     }
-    const html = (await (await fetch(`${srv.base}/clan`)).text()).replace(/\s+/g, " ");
-    assertStringIncludes(html, "Pick your clan");
-    assertStringIncludes(html, "How to join a clan that is already playing");
-    assertStringIncludes(html, "team.env");
-    assertStringIncludes(html, 'href="/welcome"');
-    // It is the same page for everyone: the clan is kept in the browser, under
-    // the key the clan page uses too.
-    assertStringIncludes(html, '"underpants-clan"');
-    const clan = await (await fetch(`${srv.base}/teams/gnomads`)).text();
-    assertStringIncludes(clan, '"underpants-clan"');
-    assertStringIncludes(clan, "/clan?pick");
+
+    // Another team's agent cannot take the person: only they can change team.
+    const taken = await members("tok-bandits", "POST", "bo.ek@example.com");
+    assertEquals(taken.status, 409);
+    assertStringIncludes((await taken.json()).hint, "Your Clan");
+    assertEquals(srv.store.teamOfMember("bo.ek@example.com"), "gnomads");
+    // Nor remove them, and it sees only its own members.
+    const notTheirs = await members("tok-bandits", "DELETE", "bo.ek@example.com");
+    assertEquals(notTheirs.status, 404);
+    await notTheirs.body?.cancel();
+    assertEquals((await (await members("tok-bandits")).json()).members, []);
+
+    // A member's Your Clan leads to the team's page.
+    const mine = await fetch(`${srv.base}/clan`, {
+      redirect: "manual",
+      headers: { "x-auth-request-email": "bo.ek@example.com" },
+    });
+    assertEquals(mine.headers.get("location"), "/teams/gnomads");
+    await mine.body?.cancel();
+
+    // A team holds only so many people.
+    for (let i = 0; i < 11; i++) {
+      await (await members("tok-gnomads", "POST", `gnome${i}@example.com`)).body?.cancel();
+    }
+    const full = await members("tok-gnomads", "POST", "one-too-many@example.com");
+    assertEquals(full.status, 403);
+    await full.body?.cancel();
+
+    const removed = await members("tok-gnomads", "DELETE", "bo.ek@example.com");
+    assertEquals(removed.status, 200);
+    assertEquals((await removed.json()).members.includes("bo.ek@example.com"), false);
+    assertEquals(srv.store.teamOfMember("bo.ek@example.com"), null);
 
     const api = await (await fetch(`${srv.base}/api`)).json();
     assertStringIncludes(api.endpoints.yourClanPage, "GET /clan");
-
-    const post = await fetch(`${srv.base}/clan`, { method: "POST" });
-    assertEquals(post.status, 405);
-    await post.body?.cancel();
+    assertStringIncludes(api.endpoints.members, "GET /api/clan/members");
+    assertStringIncludes(api.endpoints.addMember, "POST /api/clan/members");
+    assertStringIncludes(api.endpoints.removeMember, "DELETE /api/clan/members");
   } finally {
     await srv.close();
   }

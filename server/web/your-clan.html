@@ -153,56 +153,51 @@
       margin: 0;
       color: #c9cfdb;
     }
-    .teams {
-      list-style: none;
-      margin: 0;
-      padding: 0;
+    .card-foot {
+      border-top: 1px solid #242a36;
     }
-    .teams li {
-      border-bottom: 1px solid #222733;
-    }
-    .teams li:last-child {
-      border-bottom: 0;
-    }
-    .teams button {
+    form.join {
       display: flex;
-      align-items: baseline;
+      flex-wrap: wrap;
+      align-items: end;
       gap: 0.75rem;
-      width: 100%;
-      padding: 0.75rem 1.15rem;
-      border: 0;
-      background: none;
-      font: inherit;
-      text-align: left;
+      padding: 1rem 1.15rem;
+    }
+    form.join label {
+      display: flex;
+      flex: 1 1 16rem;
+      flex-direction: column;
+      gap: 0.3rem;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #9aa3b5;
+    }
+    form.join input {
+      font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 0.45rem 0.6rem;
       color: #e8eaf0;
+      background: #0f1218;
+      border: 1px solid #333b4c;
+      border-radius: 6px;
+    }
+    form.join input:focus {
+      outline: 2px solid #56b4e9;
+      outline-offset: 1px;
+    }
+    form.join button {
+      font: inherit;
+      font-weight: 700;
+      padding: 0.45rem 1.1rem;
+      color: #111318;
+      background: #56b4e9;
+      border: 1px solid #56b4e9;
+      border-radius: 6px;
       cursor: pointer;
     }
-    .teams button:hover,
-    .teams button:focus-visible {
-      background: #1d222e;
-    }
-    .teams .rank {
-      width: 2rem;
-      color: #9aa3b5;
-      font-variant-numeric: tabular-nums;
-    }
-    .teams .name {
-      font-weight: 700;
-      color: #56b4e9;
-      word-break: break-all;
-    }
-    .teams .now {
-      font-size: 0.75rem;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: #00c48c;
-    }
-    .teams .points {
-      margin-left: auto;
-      color: #9aa3b5;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
+    form.join button:hover {
+      background: #7cc6f0;
     }
     ol.steps {
       margin: 0;
@@ -240,154 +235,11 @@
     <main>
       <section class="hello">
         <h2>Your clan</h2>
-        <p id="lead">Looking for your clan&hellip;</p>
-        <noscript>
-          <p>
-            This page needs JavaScript to remember which clan is yours. Without it, find your clan
-            on the <a href="/live">ladder</a>: its name there links to its page.
-          </p>
-        </noscript>
+        {{ lead }}
       </section>
 
-      <p id="note" class="note" hidden></p>
-
-      <section id="pick" class="card" hidden>
-        <div class="card-head">
-          <h2>Pick your clan</h2>
-        </div>
-        <ul id="teams" class="teams"></ul>
-        <div id="no-teams" class="card-body" hidden>
-          <p>
-            No team has registered yet. A clan starts with your team's agent: the
-            <a href="/welcome">welcome page</a> says how.
-          </p>
-        </div>
-      </section>
-
-      <section id="how" class="card" hidden>
-        <div class="card-head">
-          <h2>How to join a clan that is already playing</h2>
-        </div>
-        <ol class="steps">
-          <li>
-            <strong>Get the team's name</strong> from a teammate. It is the name their agent
-            registered, the one the ladder shows, and it is <code>TEAM</code> in the
-            <code>team.env</code> file next to their clan.
-          </li>
-          <li>
-            <strong>Pick it in the list above.</strong> This browser remembers it, and from then on
-            Your Clan opens its page: where it stands, how each round went and whether the last
-            change helped.
-          </li>
-          <li>
-            <strong>Enter the team's token on that page</strong> to read your clan's own error
-            messages too. The token is <code>TOKEN</code> in the same <code>team.env</code>. Only
-            your team should have it.
-          </li>
-        </ol>
-        <div class="card-body" style="border-top: 1px solid #242a36">
-          <p>
-            Is your team not on the list? Then it has no clan yet. Your agent registers one: start
-            at the <a href="/welcome">welcome page</a>.
-          </p>
-        </div>
-      </section>
+      {{ problem }}
+      {{ join }}
     </main>
-
-    <script>
-    // Which clan is a person's own is kept in their browser, under this key,
-    // as the team's name. It is a bookmark: it opens nothing that is not
-    // public already. The clan page (/teams/<name>) sets it too.
-    const MY_CLAN_KEY = "underpants-clan";
-    const $ = (id) => document.getElementById(id);
-    const isHouse = (team) => team.startsWith("house-");
-    const clanPage = (team) => `/teams/${encodeURIComponent(team)}`;
-
-    function myClan() {
-      try {
-        return localStorage.getItem(MY_CLAN_KEY);
-      } catch {
-        return null;
-      }
-    }
-    function setMyClan(team) {
-      try {
-        if (team) localStorage.setItem(MY_CLAN_KEY, team);
-        else localStorage.removeItem(MY_CLAN_KEY);
-      } catch {
-        // No storage: the clan page still opens, it is just not remembered.
-      }
-    }
-
-    function span(cls, text) {
-      const node = document.createElement("span");
-      node.className = cls;
-      node.textContent = text;
-      return node;
-    }
-
-    async function showPicker(current, note) {
-      $("lead").textContent = current
-        ? "Pick the clan that is yours. This browser remembers one clan at a time."
-        : "This browser does not know which clan is yours yet. Pick it below, and Your Clan opens its page from then on.";
-      if (note) {
-        $("note").textContent = note;
-        $("note").hidden = false;
-      }
-      $("pick").hidden = false;
-      $("how").hidden = false;
-
-      let standings = [];
-      try {
-        const res = await fetch("/api/ladder");
-        if (res.ok) standings = (await res.json()).standings ?? [];
-      } catch {
-        // No ladder: the list stays empty.
-      }
-      const teams = standings.filter((row) => !isHouse(row.team));
-      $("no-teams").hidden = teams.length > 0;
-      $("teams").replaceChildren(...teams.map((row) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.append(span("rank", `${row.rank}.`), span("name", row.team));
-        if (row.team === current) button.append(span("now", "Yours now"));
-        button.append(span("points", `${row.points} ${row.points === 1 ? "pt" : "pts"}`));
-        button.addEventListener("click", () => {
-          setMyClan(row.team);
-          location.assign(clanPage(row.team));
-        });
-        const item = document.createElement("li");
-        item.append(button);
-        return item;
-      }));
-    }
-
-    async function main() {
-      const mine = myClan();
-      const picking = new URLSearchParams(location.search).has("pick");
-      if (!mine || picking) return showPicker(mine, "");
-
-      // Someone with a clan goes straight to its page, if the team still exists.
-      let status = 0;
-      try {
-        status = (await fetch(`/api/teams/${encodeURIComponent(mine)}`)).status;
-      } catch {
-        // The server did not answer: say so below.
-      }
-      if (status === 200) return location.replace(clanPage(mine));
-      if (status === 404) {
-        setMyClan(null);
-        return showPicker(
-          null,
-          `The clan this browser had as yours, ${mine}, is not on the server any more.`,
-        );
-      }
-      return showPicker(
-        mine,
-        "The server could not be asked about your clan just now. Try again in a moment.",
-      );
-    }
-    main();
-    </script>
   </body>
 </html>

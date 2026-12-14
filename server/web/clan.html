@@ -149,21 +149,9 @@
       color: #7d8699;
       font-weight: 650;
     }
-    .eyebrow a,
-    .eyebrow button {
-      margin-left: 0.5rem;
-      padding: 0;
-      border: 0;
-      background: none;
-      font: inherit;
-      letter-spacing: inherit;
-      text-transform: inherit;
-      color: #56b4e9;
-      cursor: pointer;
-    }
-    .eyebrow button:hover:not(:disabled) {
-      background: none;
-      text-decoration: underline;
+    .clan-join {
+      margin: 0.35rem 0 0;
+      font-size: 0.82rem;
     }
     .clan-head h2 {
       margin: 0;
@@ -634,9 +622,10 @@
       <section class="clan-head">
         <div>
           <a class="back" href="/live">&larr; Ladder</a>
-          <p class="eyebrow"><span id="eyebrow-text">Clan page</span> <span id="mine"></span></p>
+          <p class="eyebrow">Clan page</p>
           <h2 id="team-name"></h2>
           <p id="clan-meta" class="clan-meta">Loading&hellip;</p>
+          <p class="clan-join"><a href="/clan?join">On this team? Join it with its token</a></p>
         </div>
         <div id="standing" class="tiles"></div>
       </section>
@@ -741,25 +730,6 @@
     }
     let askingForToken = false;
     let tokenProblem = "";
-
-    // Which clan this browser's people call their own. The "Your Clan" page,
-    // /clan, sets it and leads back here. It is a bookmark and opens nothing.
-    const MY_CLAN_KEY = "underpants-clan";
-    function myClan() {
-      try {
-        return localStorage.getItem(MY_CLAN_KEY);
-      } catch {
-        return null;
-      }
-    }
-    function setMyClan() {
-      try {
-        localStorage.setItem(MY_CLAN_KEY, TEAM);
-      } catch {
-        // No storage: nothing to remember it in.
-      }
-      renderMine();
-    }
 
     // --- small helpers ---
 
@@ -1289,24 +1259,10 @@
       );
     }
 
-    function renderMine() {
-      const mine = myClan() === TEAM;
-      $("eyebrow-text").textContent = mine ? "Your clan" : "Clan page";
-      // A house clan is the server's own and nobody's to pick.
-      const choice = mine
-        ? el("a", { href: "/clan?pick", text: "Not yours?" })
-        : isHouse(TEAM)
-        ? null
-        : el("button", { type: "button", text: "Make this my clan", onclick: setMyClan });
-      $("mine").replaceChildren(...(choice ? [choice] : []));
-    }
-
     function setToken(value, problem = "") {
       token = value;
       tokenProblem = problem;
       askingForToken = false;
-      // Whoever holds a clan's token is one of its people.
-      if (value) setMyClan();
       try {
         if (value) localStorage.setItem(TOKEN_KEY, value);
         else localStorage.removeItem(TOKEN_KEY);
@@ -1579,7 +1535,6 @@
     }
 
     $("team-name").textContent = TEAM;
-    renderMine();
     renderUnlock();
     document.title = `${TEAM} — Underpants Game`;
 

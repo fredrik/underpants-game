@@ -10,13 +10,19 @@ import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
 import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
-import { isValidTeamName, type ServerStore, sha256Hex } from "./store.ts";
+import { renderYourClan } from "./your_clan.ts";
+import {
+  isValidTeamName,
+  MAX_TEAM_MEMBERS,
+  normalizeEmail,
+  type ServerStore,
+  sha256Hex,
+} from "./store.ts";
 import type { LadderSnapshot, TeamProfile, TeamRoundDetail } from "./types.ts";
 
 const ROOT_HTML = new URL("./web/root.html", import.meta.url);
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
-const YOUR_CLAN_HTML = new URL("./web/your-clan.html", import.meta.url);
 // The rounds a team's profile lists. The day has about 60 rounds.
 const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
@@ -129,6 +135,10 @@ async function readBoundedText(
   }
   return { ok: true, text: new TextDecoder().decode(merged) };
 }
+
+/** As above, for the Your Clan page, whose form posts back to the page itself. */
+const YOUR_CLAN_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** For the pages that run no script and load nothing but the gnome sprite. */
 const STATIC_PAGE_CSP =
@@ -357,7 +367,8 @@ export function createServerHandler(
           "GET /  (a list of the pages, for people; this index for a caller that asks for JSON)",
         lobby: "GET /live  (the ladder)",
         clanPage: "GET /teams/:team",
-        yourClanPage: "GET /clan  (leads to the clan page this browser has picked as its own)",
+        yourClanPage:
+          "GET /clan  (sends a logged-in person on to their team's clan page, or lets them join their team with its token)",
         aboutPage: "GET /about  (the game, the setup and the rules in short, for people)",
         health: "GET /api/health",
         ladder: "GET /api/ladder",
@@ -384,6 +395,12 @@ export function createServerHandler(
         myClanSource: "GET /api/clan?source=1  (Authorization: Bearer <token>)",
         uploadClan: "PUT /api/clan  (Authorization: Bearer <token>, raw TypeScript body)",
         dryRunCheck: "POST /api/clan/check  (Authorization: Bearer <token>, raw TypeScript body)",
+        members:
+          "GET /api/clan/members  (Authorization: Bearer <token>; the people on your team, by login email)",
+        addMember:
+          'POST /api/clan/members  (Authorization: Bearer <token>, JSON body {"email": "anna@example.com"})',
+        removeMember:
+          'DELETE /api/clan/members  (Authorization: Bearer <token>, JSON body {"email": "anna@example.com"})',
       },
       archive: {
         retention:
@@ -577,7 +594,7 @@ export function createServerHandler(
         status: 204,
         headers: gnomeHeaders({
           "access-control-allow-origin": "*",
-          "access-control-allow-methods": "GET, HEAD, PUT, POST, OPTIONS",
+          "access-control-allow-methods": "GET, HEAD, PUT, POST, DELETE, OPTIONS",
           "access-control-allow-headers": "Authorization, Content-Type",
         }),
       });
@@ -621,18 +638,72 @@ export function createServerHandler(
       });
     }
 
-    // The "Your Clan" page. Which clan is a person's own is kept in their
-    // browser, so the page is the same for everyone: it sends the browser on
-    // to its clan page, or says how to pick one.
+    // The "Your Clan" page: sends a person on to their own team's clan page,
+    // or lets them join their team with its token. See server/your_clan.ts for
+    // what the login email is trusted with.
     if (pathname === "/clan" || pathname === "/clan/") {
-      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
-      const html = await Deno.readFile(YOUR_CLAN_HTML);
-      return new Response(html, {
-        headers: gnomeHeaders({
-          "content-type": "text/html; charset=utf-8",
-          "cache-control": "no-cache",
-        }),
-      });
+      const email = normalizeEmail(loggedInEmail(req));
+      const page = async (problem: string | null, status = 200) =>
+        new Response(
+          await renderYourClan({
+            email,
+            team: email ? store.teamOfMember(email) : null,
+            problem,
+          }),
+          {
+            status,
+            headers: gnomeHeaders({
+              "content-type": "text/html; charset=utf-8",
+              // The page is one person's, so no cache may keep it for another.
+              "cache-control": "no-store",
+              "content-security-policy": YOUR_CLAN_CSP,
+            }),
+          },
+        );
+      const goTo = (team: string, status: number) =>
+        new Response(null, {
+          status,
+          headers: gnomeHeaders({
+            location: `/teams/${encodeURIComponent(team)}`,
+            "cache-control": "no-store",
+          }),
+        });
+
+      if (method === "GET" || method === "HEAD") {
+        const team = email ? store.teamOfMember(email) : null;
+        // `?join` shows the form to someone who is on a team already.
+        return team !== null && !url.searchParams.has("join") ? goTo(team, 302) : await page(null);
+      }
+      if (method !== "POST") return apiError(405, "method not allowed");
+
+      // Joining: the token is the proof, and the login email is the name the
+      // person goes under. A form on another site cannot send it for them.
+      const site = req.headers.get("sec-fetch-site");
+      if (site !== null && site !== "same-origin" && site !== "none") {
+        return apiError(403, "this form can only be sent from the Your Clan page");
+      }
+      if (email === null) return await page(null, 403);
+      let token = "";
+      try {
+        token = String((await req.formData()).get("token") ?? "").trim();
+      } catch {
+        // Not a form: the token stays empty.
+      }
+      const team = token ? await store.authenticateTeam(token) : null;
+      if (team === null) {
+        return await page(
+          "The server does not know that token. It is TOKEN in the team's team.env file.",
+          403,
+        );
+      }
+      const joined = await store.addMember(team, email, { move: true });
+      if (joined === "full") {
+        return await page(
+          `${team} has ${MAX_TEAM_MEMBERS} people already, which is as many as a team holds.`,
+          403,
+        );
+      }
+      return goTo(team, 303);
     }
 
     // Reused sprites for the lobby and clan pages.
@@ -993,6 +1064,49 @@ export function createServerHandler(
         history: subs.history,
         latestRound: latest && latestTeam ? { round: latest.round, ...latestTeam } : null,
       });
+    }
+
+    // The people on a team, by login email, for the team's agent to list, add
+    // to and take from. "Your Clan" on the site leads a member to the clan page.
+    if (pathname === "/api/clan/members") {
+      const team = await requireTeam(req);
+      if (team instanceof Response) return team;
+      if (method === "GET" || method === "HEAD") {
+        return json({ team, members: store.membersOf(team), maxMembers: MAX_TEAM_MEMBERS });
+      }
+      if (method !== "POST" && method !== "DELETE") return apiError(405, "method not allowed");
+      let body: { email?: unknown } | null = null;
+      try {
+        body = await req.json();
+      } catch {
+        // Not JSON: there is no email in it.
+      }
+      const email = normalizeEmail(body?.email);
+      if (email === null) {
+        return apiError(
+          400,
+          "the body needs an email address",
+          'Send JSON like {"email": "anna@example.com"}: the address the person logs in to the site with.',
+        );
+      }
+      if (method === "DELETE") {
+        if (!await store.removeMember(team, email)) {
+          return apiError(404, `${email} is not on team "${team}"`);
+        }
+        return json({ team, email, removed: true, members: store.membersOf(team) });
+      }
+      const added = await store.addMember(team, email);
+      if (added === "elsewhere") {
+        return apiError(
+          409,
+          `${email} is on another team`,
+          "Only the person can change team: they open Your Clan on the site and enter this team's token.",
+        );
+      }
+      if (added === "full") {
+        return apiError(403, `team "${team}" has ${MAX_TEAM_MEMBERS} people, which is the most`);
+      }
+      return json({ team, email, added: added.added, members: store.membersOf(team) });
     }
 
     if (pathname === "/api/clan") {
