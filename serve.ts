@@ -9,7 +9,7 @@
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
-import { PLAIN_LAUNDRY } from "./play/play_game.ts";
+import { patternLaundry } from "./engine/pattern/laundry.ts";
 import { plainMap, RoundCoordinator } from "./server/rounds.ts";
 import { DEFAULT_RETAIN_ROUNDS, ServerStore } from "./server/store.ts";
 import type { TeamConfig } from "./server/types.ts";
@@ -29,10 +29,10 @@ const BACKLOG_CLANS = [
   { name: "house-idle", file: new URL("./clans/idle.ts", import.meta.url).pathname },
 ];
 
-// Where laundry appears. Swap in the server's own laundry here:
-// `{ kind: "pattern", make: patternLaundry }`. Maps are random from each
-// game's seed.
-const LAUNDRY = PLAIN_LAUNDRY;
+// Where laundry appears: the server's own laundry, which follows the game number
+// (docs/pattern-laundry.md). `PLAIN_LAUNDRY` gives the random laundry of local
+// games instead. Maps are random from each game's seed.
+const LAUNDRY = { kind: "pattern", make: patternLaundry } as const;
 const MAP = plainMap;
 
 const DEMO_TEAMS: TeamConfig[] = [
