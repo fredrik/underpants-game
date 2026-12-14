@@ -1,5 +1,8 @@
-import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { assert, assertEquals, assertNotEquals, assertStringIncludes } from "@std/assert";
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "../engine/config.ts";
+import { generateMap } from "../engine/map.ts";
+import type { Replay } from "../engine/types.ts";
+import { replayFrames } from "../play/replay.ts";
 import { createServerHandler } from "./http.ts";
 import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
@@ -896,6 +899,57 @@ Deno.test("a round cut short by a restart is not played again under the same gam
     }
   } finally {
     await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("the laundry has a seed of its own, which no response gives away", async () => {
+  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined, {
+    backlogGames: 1,
+  });
+  try {
+    const round = await runRound(srv.base);
+    const ids = ["r0-g1", ...round.games.map((g: { id: string }) => g.id)];
+    for (const id of ids) {
+      const summary = srv.store.getGameSummary(id)!;
+      const replay = JSON.parse(
+        await Deno.readTextFile(`${srv.dataDir}/games/${id}.replay.json`),
+      ) as Replay;
+      // The map comes from the game's seed, the laundry from another.
+      assertEquals(replay.map, generateMap(summary.seed, FAST_CONFIG));
+      assert(replay.seed !== summary.seed, id);
+      // The game plays back from what the server stored, and not with the map's seed.
+      const frames = replayFrames(replay);
+      assertEquals(frames.length, FAST_CONFIG.turns + 1);
+      const fromMapSeed = replayFrames({ ...replay, seed: summary.seed });
+      assertNotEquals(fromMapSeed[0].underpants, frames[0].underpants, id);
+
+      // Nothing served about the game holds either seed.
+      const seeds = [replay.seed, summary.seed].map((s) => new RegExp(`\\b${s}\\b`));
+      for (
+        const path of [
+          `/api/games/${id}`,
+          `/api/games/${id}/replay`,
+          `/api/games/${id}/feedback`,
+          `/api/archive/games/${id}.ndjson`,
+          `/api/archive/games/${id}/roster`,
+          `/games/${id}/events`,
+          `/api/rounds/${summary.round || 1}`,
+          `/api/rounds/${summary.round || 1}/teams/gnomads`,
+          `/api/archive?limit=200`,
+          `/api/ladder`,
+        ]
+      ) {
+        const res = await fetch(`${srv.base}${path}`, {
+          headers: { authorization: "Bearer tok-gnomads" },
+        });
+        assertEquals(res.status, 200, path);
+        const text = await res.text();
+        assert(!text.includes('"seed"'), `${path} has a seed key`);
+        for (const seed of seeds) assert(!seed.test(text), `${path} holds a seed`);
+      }
+    }
+  } finally {
+    await srv.close();
   }
 });
 

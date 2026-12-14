@@ -179,7 +179,7 @@ Lines, in file order:
 
 | `t` | When | Keys |
 |---|---|---|
-| `game` | first line | `g` game number, `r` round, `seed`, `size`, `turns`, `clans`, `burrows` (`{x, y}` by clan), `map` (rows, `#` is a wall). No team names. |
+| `game` | first line | `g` game number, `r` round, `size`, `turns`, `clans`, `burrows` (`{x, y}` by clan), `map` (rows, `#` is a wall). No team names. |
 | `laundry`, `giant` | `n` 0 | what lies on the map before turn 1: `x`, `y`, `u` (underpants), or giant underpants `id`, `x`, `y` |
 | `pos` | `n` 0 | every gnome before turn 1: `c`, `id`, `x`, `y` |
 | `orders` | each turn `n` | one per clan: `c`, `s` (turn status: `ok`, `invalid`, `timeout`, `crash`, `out-of-time`), `ms` (server clock), `o` (the orders as given; null unless `ok`) |
@@ -189,7 +189,7 @@ Lines, in file order:
 Example (shortened):
 
 ```text
-{"t":"game","g":17,"r":3,"seed":918273,"size":48,"turns":300,"clans":4,"burrows":[{"x":7,"y":7},{"x":40,"y":7},{"x":40,"y":40},{"x":7,"y":40}],"map":["################################################","#..............................................#", ...]}
+{"t":"game","g":17,"r":3,"size":48,"turns":300,"clans":4,"burrows":[{"x":7,"y":7},{"x":40,"y":7},{"x":40,"y":40},{"x":7,"y":40}],"map":["################################################","#..............................................#", ...]}
 {"t":"laundry","n":0,"x":20,"y":22,"u":2}
 {"t":"pos","n":0,"c":0,"id":1,"x":8,"y":8}
 {"t":"orders","n":1,"c":0,"s":"ok","ms":3.12,"o":{"actions":{"1":"east","2":"south"},"recruit":false}}
@@ -227,6 +227,8 @@ Stash over time, the economy breakdown, movement efficiency, knockouts, recruits
 ### 13. Pluggable laundry and maps
 
 **Decision:** `RoundCoordinator` takes `laundry: { kind: "plain" | "pattern", make: LaundryMaker }` and `map: (game, seed, config) => GameMap`, defaulting to plain random laundry and `generateMap(seed)`. Both are used for the backlog and every round. Each replay records `game` and `laundry`; a `pattern` replay can only be played back with the same maker, which the server passes to its viewer and archive (`coordinator.frames(replay)`). Local tools (`deno task view`) refuse such a replay with a clear error instead of playing it back with the wrong laundry. Replays from before these fields play back as game 0 with plain laundry.
+
+The map comes from the game's seed and the laundry from a second seed, drawn at random for each game. The archive publishes the whole map, and anyone with the map generator could find the seed behind it, so a shared seed would give away the noise on every basket. The replay records the laundry seed as its `seed`, which is all the server needs to play the game back; the game's summary and feedback keep the map's seed. Every JSON response drops `seed` keys, and neither seed is in the archive or the viewer's events.
 
 `serve.ts` plays with the server's own laundry and random maps:
 
