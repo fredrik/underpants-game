@@ -48,6 +48,24 @@
       letter-spacing: 0.04em;
       text-transform: uppercase;
     }
+    .start {
+      margin: 0 0 0.75rem;
+    }
+    .start .what {
+      margin: 0 0 0.4rem;
+    }
+    pre {
+      margin: 0;
+      padding: 0.9rem 1.2rem;
+      background: #0f1218;
+      border: 1px solid #262c38;
+      border-radius: 8px;
+      font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #d6dde8;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
     ul {
       list-style: none;
       margin: 0;
@@ -83,6 +101,10 @@
         <span class="gnome-badge" aria-hidden="true"></span>
         <h1>Underpants Game</h1>
       </a>
+      <section class="start" aria-label="Get started">
+        <p class="what">Get started: clone the starter kit, with your team's name at the end.</p>
+        <pre>git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git your-team</pre>
+      </section>
       <ul>
         <li>
           <a href="/about">

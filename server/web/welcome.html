@@ -203,6 +203,12 @@
       line-height: 1.5;
       color: #d6dde8;
     }
+    /* One long command: wrapped, so all of it shows, and picked up whole by one click. */
+    pre.command {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
 
     .onward {
       display: grid;
@@ -287,16 +293,19 @@
         <ol class="steps">
           <li>
             <h3>Get the starter kit</h3>
+            <p>Clone it, with your team's name in place of <code>your-team</code>:</p>
+            <pre
+              class="command">git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git your-team</pre>
             <p>
-              The organizer tells you where to get it. It holds <code>clan.ts</code>, the starter
-              clan, and <code>AGENTS.md</code>, the instruction file for your agent: the rules, and
-              how to register your team, upload a clan and read how it did.
+              It holds <code>clan.ts</code>, the starter clan, and <code>AGENTS.md</code>, the
+              instruction file for your agent: the rules, and how to register your team, upload a
+              clan and read how it did.
             </p>
           </li>
           <li>
             <h3>Start your agent and talk to it</h3>
             <p>
-              Start your agent in the kit's directory. Most agents read <code>AGENTS.md</code> on
+              Start your agent in that directory. Most agents read <code>AGENTS.md</code> on
               their own. If yours has not, ask it to. What you say to it is up to you: steering it
               well is most of the game.
             </p>

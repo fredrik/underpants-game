@@ -266,7 +266,7 @@ const MAP = plainMap;
 
 | Method & Path | Description |
 |---|---|
-| `GET /` | The root page: a list of what is on the site, with links to the about page, the welcome page, Your Clan, the ladder and the API (returns API index JSON if `Accept: application/json`). |
+| `GET /` | The root page: the command that clones the starter kit, then a list of what is on the site, with links to the about page, the welcome page, Your Clan, the ladder and the API (returns API index JSON if `Accept: application/json`). |
 | `GET /live` | Big-screen Web Lobby & Ladder. |
 | `GET /teams/:team` | A team's clan page: its standing, each round it played with its four games, and its versions side by side. |
 | `GET /clan` | The "Your Clan" page: sends a logged-in person who is on a team to its clan page (`302`), and shows anyone else a form for joining their team with its token. `?join` shows the form to a member too. |
