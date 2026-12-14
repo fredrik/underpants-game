@@ -26,8 +26,8 @@ export type ClanFeedback = {
     gnomeTurns: number;
     /** Gnome-turns spent on `stay`, or with no valid order. */
     idleGnomeTurns: number;
-    /** Moves that failed, by what was in the way. */
-    failedMoves: { wall: number; burrow: number; own: number; enemy: number };
+    /** Moves that failed, by what was in the way. `heavy`: giant underpants without enough helpers. */
+    failedMoves: { wall: number; burrow: number; own: number; enemy: number; heavy: number };
   };
   fights: {
     hitsGiven: number;
@@ -56,7 +56,7 @@ export function feedback(replay: Replay, frames: Frame[]): ClanFeedback[] {
     movement: {
       gnomeTurns: 0,
       idleGnomeTurns: 0,
-      failedMoves: { wall: 0, burrow: 0, own: 0, enemy: 0 },
+      failedMoves: { wall: 0, burrow: 0, own: 0, enemy: 0, heavy: 0 },
     },
     fights: { hitsGiven: 0, hitsTaken: 0, knockoutsGiven: 0, knockoutsTaken: 0 },
     ignoredOrders: { unknownGnome: 0, invalidAction: 0 },
@@ -66,7 +66,7 @@ export function feedback(replay: Replay, frames: Frame[]): ClanFeedback[] {
 
   for (const frame of frames) {
     for (const event of frame.events) {
-      if (event.type === "laundry") continue;
+      if (event.type === "laundry" || event.type === "giant") continue;
       const own = clans[event.clan];
       switch (event.type) {
         case "blocked":

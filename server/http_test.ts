@@ -5,6 +5,7 @@ import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
 
 const STARTER = new URL("../clans/starter.ts", import.meta.url).pathname;
+const IDLE = new URL("../clans/idle.ts", import.meta.url).pathname;
 const FAST_CONFIG = { ...DEFAULT_CONFIG, turns: 12 };
 
 const VALID_CLAN = `
@@ -50,18 +51,26 @@ async function startTestServer(
   existingDir?: string,
   config = FAST_CONFIG,
   selfRegistration?: { maxTeams: number; joinCode?: string },
+  extra: { retainRounds?: number; backlogGames?: number } = {},
 ): Promise<TestHarness> {
   const dataDir = existingDir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
-  const store = await ServerStore.open(dataDir, teams, STARTER);
+  const store = await ServerStore.open(dataDir, teams, STARTER, {
+    retainRounds: extra.retainRounds,
+  });
   const coordinator = new RoundCoordinator({
     store,
     config,
     budget: DEFAULT_BUDGET,
     references: [{ name: "house-starter", file: STARTER }],
-    parallel: 2,
+    parallel: 4,
     intervalMs: 0,
     seedBase: 101,
+    backlog: {
+      games: extra.backlogGames ?? 0,
+      clans: [{ name: "house-starter", file: STARTER }, { name: "house-idle", file: IDLE }],
+    },
   });
+  await coordinator.ensureBacklog();
   const stop = new AbortController();
   const handler = createServerHandler({
     store,
@@ -258,11 +267,14 @@ Deno.test("running a round updates ladder, serves feedback & replays, streams vi
       assertEquals(gnomadsRow.activeVersion, 1);
       assertEquals(gnomadsRow.gamesPlayed, 4);
 
-      // Deep per-team round feedback works with `latest`.
+      // Per-team round feedback works with `latest`, and is thin.
       const teamDetail = await (await fetch(`${srv.base}/api/rounds/latest/teams/gnomads`)).json();
       assertEquals(teamDetail.round, 1);
       assertEquals(teamDetail.games.length, 4);
-      assertEquals(teamDetail.games[0].feedback.stashOverTime.length, FAST_CONFIG.turns + 1);
+      assertEquals(
+        Object.keys(teamDetail.games[0].feedback).sort(),
+        ["clan", "ignoredOrders", "points", "rank", "stash", "team", "turns"],
+      );
 
       // Replay and feedback endpoints are public and immutable.
       const replayRes = await fetch(`${srv.base}/api/games/${gameId}/replay`);
@@ -757,5 +769,343 @@ Deno.test("carryCap flows through API discovery, preflight, rounds, games, feedb
     assertEquals(replay.config.carryCap, 3);
   } finally {
     await srv.close();
+  }
+});
+
+async function runRound(base: string) {
+  const res = await fetch(`${base}/api/admin/round`, {
+    method: "POST",
+    headers: { authorization: "Bearer admin-secret" },
+  });
+  assertEquals(res.status, 200);
+  return await res.json();
+}
+
+async function getJson(url: string, init?: RequestInit) {
+  const res = await fetch(url, init);
+  return { status: res.status, body: await res.json() };
+}
+
+/** Every archive entry, read page by page from the start. */
+async function readArchive(base: string, limit: number) {
+  const games: { id: string; game: number; round: number; cursor: string }[] = [];
+  let after: string | null = null;
+  let pages = 0;
+  while (true) {
+    const query: string = after === null ? `limit=${limit}` : `after=${after}&limit=${limit}`;
+    const { status, body } = await getJson(`${base}/api/archive?${query}`);
+    assertEquals(status, 200);
+    pages++;
+    games.push(...body.games);
+    assert(body.games.length <= limit);
+    after = body.next;
+    if (!body.more) break;
+  }
+  return { games, pages, next: after };
+}
+
+Deno.test("the backlog and every round's games get consecutive game numbers that survive a restart", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-numbers-" });
+  try {
+    const srv = await startTestServer(undefined, dataDir, FAST_CONFIG, undefined, {
+      backlogGames: 2,
+    });
+    try {
+      const backlog = srv.store.backlogGames();
+      assertEquals(backlog.map((g) => [g.id, g.round, g.game]), [["r0-g1", 0, 1], ["r0-g2", 0, 2]]);
+      // House clans only, turned one seat per game.
+      assertEquals(backlog[0].teams, [
+        "house-starter",
+        "house-idle",
+        "house-starter-2",
+        "house-idle-2",
+      ]);
+      assertEquals(backlog[1].teams, [
+        "house-idle",
+        "house-starter",
+        "house-idle-2",
+        "house-starter-2",
+      ]);
+
+      const round = await runRound(srv.base);
+      assertEquals(round.games.map((g: { game: number }) => g.game), [3, 4, 5, 6]);
+      const replay = (await getJson(`${srv.base}/api/games/${round.games[2].id}/replay`)).body;
+      assertEquals(replay.game, 5);
+      assertEquals(replay.laundry, "plain");
+      assertEquals(replay.teams, round.games[2].teams);
+    } finally {
+      await srv.close();
+    }
+
+    // A restart neither plays the backlog again nor reuses a number.
+    const again = await startTestServer(undefined, dataDir, FAST_CONFIG, undefined, {
+      backlogGames: 2,
+    });
+    try {
+      assertEquals(again.store.backlogGames().length, 2);
+      const round = await runRound(again.base);
+      assertEquals(round.games.map((g: { game: number }) => g.game), [7, 8, 9, 10]);
+      const api = (await getJson(`${again.base}/api`)).body;
+      assertEquals(api.status.nextGame, 11);
+    } finally {
+      await again.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("clans see their game number and the team names, in preflight and in rounds", async () => {
+  const srv = await startTestServer();
+  try {
+    const namesClan = `
+      export default function (state) {
+        if (state.teams.length !== 4) throw new Error("expected 4 team names");
+        if (state.teams[state.clan] !== "gnomads") throw new Error("not my name: " + state.teams[state.clan]);
+        if (typeof state.game !== "number") throw new Error("no game number");
+        return { actions: {}, recruit: false };
+      }
+    `;
+    const up = await fetch(`${srv.base}/api/clan`, {
+      method: "PUT",
+      headers: { authorization: "Bearer tok-gnomads" },
+      body: namesClan,
+    });
+    assertEquals(up.status, 200);
+    await up.body?.cancel();
+
+    const round = await runRound(srv.base);
+    const detail = (await getJson(`${srv.base}/api/rounds/${round.round}/teams/gnomads`)).body;
+    assertEquals(detail.games.length, 4);
+    for (const game of detail.games) {
+      assertEquals(game.feedback.turns.crash, 0);
+      assertEquals(game.feedback.turns.ok, FAST_CONFIG.turns);
+      assertEquals(game.teams[game.seat], "gnomads");
+      assert(game.game >= 1);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("feedback is thin: points, rank, stash and a team's own errors, with messages only for the team", async () => {
+  const srv = await startTestServer();
+  try {
+    const shakyClan = `
+      export default function (state) {
+        if (state.turn === 3) throw new Error("gnome tripped on turn 3");
+        if (state.turn === 4) return { actions: { "99": "north", [state.gnomes[0].id]: "up" } };
+        return { actions: {}, recruit: false };
+      }
+    `;
+    const up = await fetch(`${srv.base}/api/clan`, {
+      method: "PUT",
+      headers: { authorization: "Bearer tok-gnomads" },
+      body: shakyClan,
+    });
+    assertEquals(up.status, 200);
+    await up.body?.cancel();
+    const round = await runRound(srv.base);
+
+    // The round summary has only what the ladder needs per team.
+    const summary = (await getJson(`${srv.base}/api/rounds/${round.round}`)).body;
+    assertEquals(summary.retained, true);
+    assertEquals(
+      Object.keys(summary.teams[0]).sort(),
+      ["avgPoints", "avgStash", "gamesPlayed", "isReference", "points", "team", "version"],
+    );
+
+    // Without the team's token: counts, no messages.
+    const open = (await getJson(`${srv.base}/api/rounds/latest/teams/gnomads`)).body;
+    assertEquals(open.errorsShown, false);
+    const fb = open.games[0].feedback;
+    assertEquals(fb.turns.crash, 1);
+    assertEquals(fb.ignoredOrders, { unknownGnome: 1, invalidAction: 1 });
+    assertEquals("errors" in fb, false);
+    assert(fb.rank >= 1 && fb.rank <= 4);
+    for (const removed of ["stashOverTime", "economy", "movement", "fights", "timing"]) {
+      assertEquals(removed in fb, false);
+    }
+
+    // With it: the messages, in turn order, with no disk paths.
+    const own = (await getJson(`${srv.base}/api/rounds/latest/teams/gnomads`, {
+      headers: { authorization: "Bearer tok-gnomads" },
+    })).body;
+    assertEquals(own.errorsShown, true);
+    const errors = own.games[0].feedback.errors;
+    assertEquals(errors.map((e: { turn: number; kind: string }) => [e.turn, e.kind]), [
+      [3, "crash"],
+      // Integer keys come in ascending order: the clan's own gnome before "99".
+      [4, "invalid-action"],
+      [4, "unknown-gnome"],
+    ]);
+    assertStringIncludes(errors[0].message, "gnome tripped on turn 3");
+    assert(!errors[0].message.includes("submissions"), errors[0].message);
+    assertStringIncludes(errors[0].message, "clan.ts");
+    assertStringIncludes(errors[1].message, '"up"');
+
+    // Another team's token does not show gnomads' messages.
+    const other = (await getJson(`${srv.base}/api/rounds/latest/teams/gnomads`, {
+      headers: { authorization: "Bearer tok-bandits" },
+    })).body;
+    assertEquals(other.errorsShown, false);
+
+    // Game feedback is public and has no messages either.
+    const gameFb = (await getJson(`${srv.base}/api/games/${round.games[0].id}/feedback`)).body;
+    assertEquals(gameFb.clans.length, 4);
+    for (const clan of gameFb.clans) assertEquals("errors" in clan, false);
+
+    // /api/me carries the thin round summary.
+    const me = (await getJson(`${srv.base}/api/me`, {
+      headers: { authorization: "Bearer tok-gnomads" },
+    })).body;
+    assertEquals(me.latestRound.round, round.round);
+    assertEquals("economy" in me.latestRound, false);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the archive lists every finished game page by page and serves its events and roster", async () => {
+  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined, {
+    backlogGames: 2,
+  });
+  try {
+    const round = await runRound(srv.base);
+    const all = await readArchive(srv.base, 3);
+    assertEquals(all.pages, 2);
+    assertEquals(
+      all.games.map((g) => g.id).sort(),
+      [
+        "r0-g1",
+        "r0-g2",
+        ...round.games.map((g: { id: string }) => g.id),
+      ].sort(),
+    );
+    // Cursors count up, so the listing order is stable.
+    const cursors = all.games.map((g) => Number(g.cursor));
+    assertEquals(cursors, [...cursors].sort((a, b) => a - b));
+
+    // Nothing new after the last cursor, until the next round finishes.
+    const empty = (await getJson(`${srv.base}/api/archive?after=${all.next}`)).body;
+    assertEquals(empty.games, []);
+    assertEquals(empty.next, all.next);
+    assertEquals(empty.missed, 0);
+    const round2 = await runRound(srv.base);
+    const fresh = (await getJson(`${srv.base}/api/archive?after=${all.next}`)).body;
+    assertEquals(fresh.games.map((g: { round: number }) => g.round), [2, 2, 2, 2]);
+    assertEquals(fresh.more, false);
+
+    assertEquals((await getJson(`${srv.base}/api/archive?after=abc`)).status, 400);
+
+    // One game's events.
+    const game = round2.games[1];
+    const res = await fetch(`${srv.base}/api/archive/games/${game.id}.ndjson`);
+    assertEquals(res.status, 200);
+    assertStringIncludes(res.headers.get("content-type")!, "application/x-ndjson");
+    const lines = (await res.text()).trimEnd().split("\n").map((l) => JSON.parse(l));
+    const header = lines[0];
+    assertEquals(header.t, "game");
+    assertEquals(header.g, game.game);
+    assertEquals(header.r, 2);
+    assertEquals(header.seed, undefined);
+    assertEquals(header.size, FAST_CONFIG.size);
+    assertEquals(header.burrows.length, 4);
+    assertEquals(header.map.length, FAST_CONFIG.size);
+    // No team names anywhere in the file.
+    const text = JSON.stringify(lines);
+    for (const team of game.teams) assert(!text.includes(`"${team}"`), team);
+
+    const orders = lines.filter((l) => l.t === "orders");
+    assertEquals(orders.length, FAST_CONFIG.turns * 4);
+    assertEquals(Object.keys(orders[0]).sort(), ["c", "ms", "n", "o", "s", "t"]);
+    const starts = lines.filter((l) => l.t === "pos" && l.n === 0);
+    assertEquals(starts.length, 4 * FAST_CONFIG.startGnomes);
+    const lastTurn = lines.filter((l) => l.t === "pos" && l.n === FAST_CONFIG.turns);
+    assert(lastTurn.length >= 4);
+    assert(lines.some((l) => l.t === "laundry" && l.n === 0 && l.u > 0));
+
+    // The roster maps clan numbers to team names.
+    const roster = (await getJson(`${srv.base}/api/archive/games/${game.id}/roster`)).body;
+    assertEquals(roster.game, game.game);
+    assertEquals(roster.clans, game.teams.map((team: string, c: number) => ({ c, team })));
+
+    assertEquals((await getJson(`${srv.base}/api/archive/games/r99-g1/roster`)).status, 404);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("only the last rounds are kept: older games answer 410, the backlog and the ladder stay", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-retention-" });
+  try {
+    const srv = await startTestServer(undefined, dataDir, FAST_CONFIG, undefined, {
+      backlogGames: 1,
+      retainRounds: 1,
+    });
+    try {
+      const first = await runRound(srv.base);
+      const before = await readArchive(srv.base, 100);
+      assertEquals(before.games.length, 5);
+      const cursorAfterBacklog = before.games[0].cursor;
+      await runRound(srv.base);
+
+      const old = first.games[0].id;
+      for (
+        const path of [
+          `/api/games/${old}/replay`,
+          `/api/games/${old}/feedback`,
+          `/api/archive/games/${old}.ndjson`,
+          `/api/archive/games/${old}/roster`,
+          `/games/${old}/events`,
+          `/api/rounds/1/teams/gnomads`,
+        ]
+      ) {
+        const { status, body } = await getJson(`${srv.base}${path}`);
+        assertEquals(status, 410, path);
+        assertStringIncludes(body.hint, "only keeps the last 1 rounds");
+      }
+      // The game's summary and the round's points stay.
+      const summary = (await getJson(`${srv.base}/api/games/${old}`)).body;
+      assertEquals(summary.expired, true);
+      assertEquals((await getJson(`${srv.base}/api/rounds/1`)).body.retained, false);
+      const ladder = (await getJson(`${srv.base}/api/ladder`)).body;
+      assertEquals(ladder.roundsIncluded, [1, 2]);
+      assertEquals(ladder.standings[0].gamesPlayed, 8);
+
+      // Gone from disk too.
+      for (const file of [`games/${old}.replay.json`, `archive/${old}.ndjson`]) {
+        let exists = true;
+        await Deno.stat(`${dataDir}/${file}`).catch(() => (exists = false));
+        assertEquals(exists, false, file);
+      }
+
+      // The listing keeps the backlog and round 2, and says what a slow reader missed.
+      const after = await readArchive(srv.base, 100);
+      assertEquals(after.games.map((g) => g.round), [0, 2, 2, 2, 2]);
+      const late = (await getJson(`${srv.base}/api/archive?after=${cursorAfterBacklog}`)).body;
+      assertEquals(late.missed, 4);
+      assertEquals(late.games.length, 4);
+
+      // The backlog is exempt.
+      assertEquals((await fetch(`${srv.base}/api/archive/games/r0-g1.ndjson`)).status, 200);
+      assertEquals((await getJson(`${srv.base}/api/games/r0-g1/replay`)).status, 200);
+    } finally {
+      await srv.close();
+    }
+
+    // After a restart the expired games stay gone.
+    const again = await startTestServer(undefined, dataDir, FAST_CONFIG, undefined, {
+      backlogGames: 1,
+      retainRounds: 1,
+    });
+    try {
+      assertEquals(again.store.archiveSize, 5);
+      assertEquals((await getJson(`${again.base}/api/games/r1-g1/replay`)).status, 410);
+    } finally {
+      await again.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
   }
 });

@@ -107,7 +107,7 @@ await writeReplay(out, replay);
 
 if (flags.has("--watch")) {
   await watchInTerminal(
-    { map, teams, turns: config.turns, maxHp: config.maxHp },
+    { map, teams, turns: config.turns, maxHp: config.maxHp, giants: config.giant !== undefined },
     frames,
     {
       mode: terminalMode(flags.has("--plain")),

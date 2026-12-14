@@ -18,7 +18,7 @@ This is a working design. Numbers are starting values to be tuned once the engin
 - Every open tile is reachable from every other open tile, with multiple routes between areas, and every passage is at least two tiles wide: every open tile is part of an open 2 × 2 block.
 - At most one gnome per tile. A tile can hold any number of underpants.
 - "Next to" always means the 8 surrounding tiles.
-- Fresh maps are generated for each round—a different map for each game in the round.
+- Fresh maps are generated for each game from its seed, so every game is played on a different map.
 
 ### A turn
 
@@ -27,6 +27,7 @@ The clan is a central brain: it gets one call per turn and returns orders for al
 1. **Orders:** each clan sees its own gnomes (including their HP), its stash, and everything in the 13 × 13 square around each of its gnomes, which is 6 tiles in every direction, diagonals included. That covers walls, underpants and how many lie on each tile, other clans' gnomes (with their clan, id and whether they carry, but not their HP), and burrows. Walls do not block sight. The clan answers with one action per gnome (`north`, `east`, `south`, `west`, `stay`, `pickup` or `drop`) and whether to recruit a new gnome. A missing or invalid action means `stay`.
 2. **Move:** all gnomes move at once, and the rule is the same for friends and enemies. `stay`, `pickup` and `drop` keep the gnome on its current tile.
    - A move into a wall or a burrow fails.
+   - A gnome carrying giant underpants moves only if at least two other gnomes of its clan stand next to it at the start of the turn, before anyone moves. Otherwise its move fails.
    - If several gnomes want the same tile, they all fail. If two gnomes want to swap places, both fail.
    - A gnome whose move fails stays put, and any gnome that wanted its tile fails too. This carries on down the line until nothing more fails.
    - Every move that is left then happens. So a gnome may step onto a tile that another gnome leaves, and four or more gnomes may rotate in a ring.
@@ -34,22 +35,26 @@ The clan is a central brain: it gets one call per turn and returns orders for al
    - Every gnome starts and wakes with 3 HP.
    - A fighter is an empty-handed gnome that is moving or staying. A gnome carrying underpants (even if ordering `drop`) or ordering `pickup` is not a fighter and deals no damage this turn. An empty-handed gnome ordering `drop` counts as staying.
    - All other clans are hostile. Each gnome takes 1 damage for every enemy fighter next to it.
-4. **Knocked out:** any gnome at 0 HP or less drops its underpants on its tile, leaves the map, and sleeps in its burrow for 20 turns.
+4. **Knocked out:** any gnome at 0 HP or less drops its underpants (or giant underpants) on its tile, leaves the map, and sleeps in its burrow for 20 turns.
 5. **Carry:** three things happen, in this order.
-   - **Pick up:** an empty-handed gnome that ordered `pickup` on a tile with underpants picks up one underpants.
-   - **Drop:** a carrying gnome that ordered `drop` drops its underpants on its tile.
-   - **Deliver:** a carrying gnome next to its own burrow adds its underpants to the stash, becoming empty-handed. That includes underpants picked up this turn.
+   - **Pick up:** an empty-handed gnome that ordered `pickup` on a tile with giant underpants picks up one of them. Otherwise, on a tile with underpants, it picks up one underpants. A gnome carrying giant underpants carries nothing else, and a gnome carrying underpants cannot pick up giant underpants.
+   - **Drop:** a carrying gnome that ordered `drop` drops its underpants (or giant underpants) on its tile.
+   - **Deliver:** a carrying gnome next to its own burrow adds its underpants to the stash, becoming empty-handed. Giant underpants add 5. That includes underpants picked up this turn.
 6. **Heal:** every surviving gnome next to its own burrow regains 1 HP, up to 3.
 7. **Wake:** a gnome that has slept its 20 turns appears at full HP (3) on a free tile next to its burrow, if one is open. One gnome wakes per turn: the one that has slept longest, then the one with the lowest id. The others wait.
 8. **Recruit:** if ordered, and a tile next to the burrow is free, and the stash holds at least 3 underpants, the clan pays 3 underpants and a new gnome appears there at full HP (3). Otherwise nothing happens and nothing is paid. A clan cannot recruit while all 8 tiles next to its burrow are occupied, and a gnome that woke this turn may have taken the last one. At most one gnome is recruited per turn.
-9. **Laundry:** new underpants appear in baskets of several underpants, in all four quarters at once, at spots that match under the map's rotation. Laundry is scarce and weighted toward the center and the borders between quarters so clans have to contest it.
+9. **Laundry:** new underpants appear in baskets of several underpants, in all four quarters at once, at spots that match under the map's rotation. Laundry is scarce, so clans have to contest it. Where and when it lands is not random: it follows hidden rules set by the game number (see "The hidden pattern"). Four times a game, giant underpants appear, one quarter after another, so every seat gets one.
 
 Every clan's stash is public throughout the game.
 
+### Giant underpants
+
+Rare, worth 5 underpants, and hard to bring home. One gnome carries them, but it can only move with two of its clan's gnomes next to it. The carrier does not fight; its helpers do, so the convoy is its own escort. Knocking out the carrier drops the giant underpants on the spot for anyone to take. Every clan always sees where every giant underpants is, in view or not.
+
 ### What a clan knows
 
-- **From the first turn:** the map size, the number of turns, every clan's burrow position, and the rules, including the symmetry. So every wall it sees tells it about three more. These facts are repeated in every turn's state, so a clan that is restarted mid-game needs nothing else.
-- **Each turn:** the turn number, every clan's stash, its own gnomes' HP, what its gnomes see (step 1), and its sleeping gnomes with the turn each is due to wake. Enemy gnomes' HP is hidden. Each gnome has an id that stays the same through the game. Ids are counted per clan in order of appearance and are never reused.
+- **From the first turn:** the map size, the number of turns, every clan's burrow position, the game number, which team plays each clan, and the rules, including the symmetry. So every wall it sees tells it about three more. These facts are repeated in every turn's state, so a clan that is restarted mid-game needs nothing else.
+- **Each turn:** every giant underpants, the turn number, every clan's stash, its own gnomes' HP, what its gnomes see (step 1), and its sleeping gnomes with the turn each is due to wake. Enemy gnomes' HP is hidden. Each gnome has an id that stays the same through the game. Ids are counted per clan in order of appearance and are never reused.
 - **Memory:** nothing is remembered for the clan. What it saw on earlier turns—including hits dealt to enemy gnomes—is its own job to keep.
 
 ### State and orders
@@ -63,13 +68,24 @@ Every clan's stash is public throughout the game.
 
   A gnome that is left out stays. Unknown ids and invalid actions are ignored and counted in the feedback.
 
+### The hidden pattern
+
+The laundry looks random but follows rules set by the game number. Cracking them is meant to be real work for the teams' data people, done step by step during the hack, with each step paying off on its own. The teams are told only: "Laundry doesn't land just anywhere. Keep your eyes peeled and your mittens ready."
+
+- **Game number:** games are numbered in the order the server plays them, and the clan sees the number in its state.
+- **Laundry:** the game number picks one of four rules (the walk, the washing machine, clotheslines, the clock) and sets its parameters. Each rule is a path through the quarter, one point per basket, worked out from the game number alone; the seed only moves each basket a tile or so. A cracked rule tells a clan where every basket of the game lands, to within a tile, from turn 1. Every rule drops the same baskets on the same turns as plain laundry, so the rules can be told apart only by where the baskets land, and guessing the next basket from the last ones, without the formula, does not work. Giant underpants have no schedule of their own: they come at the rule's turning points (the walk wrapping round the edge, the washing machine starting its programmes over, a clothesline peg starting over, the clock hand passing into the next quarter), four a game, one per quarter in turn, by turn 210. A cracked rule predicts them exactly, and they are clues to the rule for a team that has not cracked it.
+- **Maps** stay random. Predictable maps were tried and dropped: knowing the map from turn 1 was worth nothing, since gnomes see 6 tiles through walls, and the random maps look more natural.
+- **Secret:** the rules and their formulas are in [docs/pattern-laundry.md](docs/pattern-laundry.md), together with the intended cracking path and knobs for the dry run. Their code lives in `engine/pattern/` and never goes in the starter kit.
+
 ### Contestant rules vs. server details
 
 We are deliberate about which mechanics we spell out to contestants and which stay server implementation details. Contestants get the core rules needed to play well, without over-specifying internal tie-breakers or tuning formulas that invite overfitting to the engine.
 
 - **Burrow spawn tile:** contestants are told that waking and recruited gnomes appear on an open tile next to their burrow, avoiding enemies when possible. Internally, the server picks the free tile among the 8 around the burrow with the fewest adjacent enemy fighters, breaking ties in a fixed clockwise order rotated with the map's four-fold symmetry.
-- **Laundry spawning:** contestants are told that baskets appear symmetrically across the four quarters and favor contested areas. Exact center/border weights, basket sizes and spawn cadence stay server details. The amount is tuned against four starter clans: they should run short of underpants, so that a clan gains by reaching a basket first rather than by hauling alongside the others, while recruiting the first few gnomes still pays.
+- **Laundry:** hidden on purpose and meant to be cracked (see "The hidden pattern"). Contestants are told only that the laundry does not land just anywhere. Amounts are tuned against four starter clans: they should run short of underpants, so that a clan gains by reaching a basket first rather than by hauling alongside the others, while recruiting the first few gnomes still pays.
 - **Map generation:** contestants know the symmetry, full connectivity and minimum passage width; the layout algorithm stays a server detail.
+- **Giant underpants:** contestants can see that they exist (they are in every clan's state and on the big screen), but the rules slide and the instruction file do not say what they are worth or that a carrier needs two helpers to move. Teams find out by looking: in the event archive (a delivery of 5, moves of a carrier blocked as `heavy`, and when they are not).
+- **Seeds:** a game's seed never leaves the server, since it drives the laundry's noise. Clans' `Math.random` is seeded from a fresh random number, not from the game's seed.
 
 ### Winning
 
@@ -85,6 +101,7 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 | Starting gnomes | 3 |
 | Starting stash | 6 underpants |
 | Recruit cost | 3 underpants |
+| Giant underpants | 4 per game, worth 5, carrier needs 2 helpers |
 | Max HP | 3 |
 | Burrow healing | 1 HP / turn |
 | Sleep after a knockout | 20 turns |
@@ -124,11 +141,13 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 
 - **Language:** TypeScript on Deno, one language for everyone. A clan is a module that exports one function from game state to orders. The function may be async. It may keep its own memory between turns within a game.
 - **Isolation:** each clan runs in its own process with no file or network access, a V8 memory cap (e.g. 128 MB) and no web workers, and gets a fresh process for each game. Between its turns the process is paused, so a clan cannot think off the clock.
-- **Local play:** whether the teams get the engine to play games on their own machines is undecided. A seed fixes the map and the laundry. The replay file records the seed, the map, the team names and every clan's orders, so any game that has been played plays back exactly. Running a seed again gives the same game only if every clan is deterministic and none times out.
-- **Starter kit:** only what a team needs to write its first clan: a starter clan and an instruction file that tells the team's agent the rules and how to submit and read results. The engine is not part of it. The starter clan gathers underpants and does nothing else well, so every team finds early wins.
+- **Local play:** the teams do not get the engine, so they cannot play whole games on their own machines; the event archive is what they learn from. Behind the scenes, `deno task play` runs the real rules with plain generators: random maps and random laundry, with giant underpants on fixed turns. The server's laundry never leaves the server. A seed fixes a local game's map and laundry. The replay file records the seed, the map, the game number, the team names, which laundry it had and every clan's orders, so any game plays back exactly where its laundry is available. Running a seed again gives the same game only if every clan is deterministic and none times out.
+- **Starter kit:** only what a team needs to write its first clan: a starter clan and an instruction file that tells the team's agent the rules and how to submit, read results and use the event archive. The engine and the hidden pattern are not part of it. The starter clan gathers underpants and does nothing else well, so every team finds early wins. It breaks ties with a fixed order of directions, so it plays differently from different seats (seat 3 does best and seat 1 worst, by over a point per game; see balance/README.md). That is left in on purpose: matchmaking gives every team every seat once a round, so it evens out, and a team that spots it in the archive has found something worth fixing.
 - **Registering:** a team picks a name and sends it to the server, which answers with the team's token. No organizer is needed, and nothing is handed out beforehand. The token is shown once. The team plays the starter clan from the next round, until it uploads its own.
 - **Submitting:** a clan is a single file. One command uploads it with the team's token, and the server uses each team's latest upload when the round starts. No git access to set up.
-- **Feedback:** each round publishes JSON per clan: points, stash over time, economy breakdown (underpants picked up, delivered, dropped on knockout), movement efficiency (failed moves split by self-collision vs. enemy block, and idle gnome-turns), knockouts given and taken, recruits, ignored orders (unknown gnome ids and invalid actions), turn timing (`p50`, `p95` and `max` ms, as the server's clock measures it), and timeouts and crashes. Every game also has a replay file.
+- **Feedback:** each game gives every clan its points, rank and final stash, and the team's own errors: timeouts, crashes and invalid replies with their error messages (shown only to the team), and ignored orders (unknown gnome ids and invalid actions). Everything else (stash over time, economy, movement, fights, timing) is left for the teams to derive from the event archive. Every game also has a replay file.
+- **Event archive:** every finished game is published as one NDJSON file of raw facts (orders as given, every gnome's position after each turn, every engine event, the whole map), with clans by number and a separate roster of team names. The server keeps only the last 10 rounds, so a team has to collect it as it goes. A backlog of 8 games between house clans with different styles is played before the first round and kept all event.
+- **Game numbers and team names:** every game has a number, counting up through the event in the order games are scheduled, and the clans see it and every clan's team name in their state.
 - **Visibility:** replays are public to all teams. Source is not.
 - **Agent spend:** not capped. There is no practical way to limit it.
 - **Viewer:** a web page with the ladder and a replay of one game per round, for the big screen. It shows frames that the engine derives by playing a replay back, each with the turn's events (hits, knockouts, deliveries). The replay's orders stay the source of truth, and the viewer sets the playback speed.
@@ -153,10 +172,11 @@ Clans talk to the engine as JSON over stdin and stdout, so the engine does not d
 - An Azure VM with 16 virtual CPUs, started for the dry run and for the day. The laptop is for development and is the fallback.
 - The server is also packaged as a container image (`Containerfile`), so the VM and the laptop can run the same thing. The image is built where it runs. There is no registry and no CI.
 - A game needs four cores while its clans think. How many games the VM can run side by side without the time budget becoming unfair is measured at the dry run. Even two at a time finishes a full round of 10 games in under 20 seconds.
-- The server serves the ladder, the replays, the browser replay viewer (`/games/:id/`), registration (`POST /api/teams`) and the upload endpoint (`PUT /api/clan`) over one public address.
+- The server serves the ladder, the replays, the event archive (`/api/archive`), the browser replay viewer (`/games/:id/`), registration (`POST /api/teams`) and the upload endpoint (`PUT /api/clan`) over one public address.
 - Registration needs no token, so it is bounded: the server holds at most 10 teams unless told otherwise, it can ask for a join code that the organizer shows in the room, and it closes when the clans are frozen. The organizer can still add a team or replace a lost token through the admin API.
+- Archive files, replays and per-game feedback older than the last 10 rounds are deleted after each round and answer `410 Gone`; the backlog, round summaries and the ladder stay.
 - Uploads run a synchronous sandboxed turn-1 preflight via `ClanRunner`: broken uploads fail fast (`422`) with diagnostics and never overwrite the team's previous working clan.
-- State (versioned submissions, rounds, replays, and precomputed feedback) is persisted atomically as plain files under a data directory so restarts mid-event lose nothing.
+- State (versioned submissions, rounds, replays, precomputed feedback, the archive and the game counter) is persisted atomically as plain files under a data directory so restarts mid-event lose nothing.
 - Full server architecture, design decisions, and HTTP API reference live in [docs/server.md](docs/server.md).
 
 ## Background

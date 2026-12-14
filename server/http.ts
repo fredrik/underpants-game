@@ -3,8 +3,8 @@
 // big-screen lobby page.
 
 import type { Config, TimeBudget } from "../engine/types.ts";
-import { replayFrames } from "../play/replay.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
+import { publicFeedback } from "./feedback.ts";
 import { computeLadder } from "./ladder.ts";
 import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
@@ -17,6 +17,8 @@ const MAX_REGISTRATION_BYTES = 4 * 1024;
 // The house clans that fill empty seats are named house-*, and a round tells
 // them from the teams by name.
 const RESERVED_TEAM_PREFIX = "house-";
+const ARCHIVE_DEFAULT_LIMIT = 50;
+const ARCHIVE_MAX_LIMIT = 200;
 
 const GNOME_WISDOM = [
   "Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.",
@@ -172,7 +174,10 @@ export function createServerHandler(
       "cache-control": "no-store",
       ...extra,
     });
-    return new Response(JSON.stringify(body, null, 2) + "\n", { status, headers });
+    // A game's seed never leaves the server: it drives the laundry's noise, part of the
+    // hidden pattern the teams are meant to work out from what they see.
+    const text = JSON.stringify(body, (key, value) => (key === "seed" ? undefined : value), 2);
+    return new Response(text + "\n", { status, headers });
   }
 
   function publicJson(
@@ -185,6 +190,22 @@ export function createServerHandler(
 
   function apiError(status: number, error: string, hint?: string): Response {
     return publicJson(hint ? { error, hint } : { error }, status);
+  }
+
+  /** 410 for a game whose files have been deleted under the retention rule. */
+  function gone(gameId: string): Response {
+    return apiError(
+      410,
+      `game "${gameId}" is gone`,
+      `The archive only keeps the last ${store.retainRounds} rounds (round ${store.oldestRetainedRound} on, plus the backlog). ` +
+        "Collect games as they finish: GET /api/archive?after=<cursor>.",
+    );
+  }
+
+  /** The team a request's bearer token belongs to, or null without a valid one. */
+  async function optionalTeam(req: Request): Promise<string | null> {
+    const token = extractBearer(req);
+    return token ? await store.authenticateTeam(token) : null;
   }
 
   async function requireTeam(req: Request): Promise<string | Response> {
@@ -264,6 +285,10 @@ export function createServerHandler(
         frozen: coordinator.frozen,
         teams: store.teamNames().length,
         registration: registrationStatus(),
+        nextGame: store.nextGameNumber,
+        archivedGames: store.archiveSize,
+        retainRounds: store.retainRounds,
+        oldestRetainedRound: store.oldestRetainedRound,
       },
       rules: publicRules(config),
       budget,
@@ -274,7 +299,8 @@ export function createServerHandler(
         rounds: "GET /api/rounds",
         latestRound: "GET /api/rounds/latest",
         roundDetail: "GET /api/rounds/:round",
-        teamRoundFeedback: "GET /api/rounds/:round/teams/:team",
+        teamRoundFeedback:
+          "GET /api/rounds/:round/teams/:team  (points, rank, stash per game; error messages only with that team's Bearer token)",
         gameSummary: "GET /api/games/:id",
         gameReplay: "GET /api/games/:id/replay",
         gameFeedback: "GET /api/games/:id/feedback",
@@ -282,11 +308,29 @@ export function createServerHandler(
         registerTeam: joinCodeHashPromise
           ? 'POST /api/teams  (JSON body {"name": "your-team", "code": "<join code>"}, answers with your token)'
           : 'POST /api/teams  (JSON body {"name": "your-team"}, answers with your token)',
+        archive:
+          "GET /api/archive?after=<cursor>&limit=<n>  (finished games, oldest first, page by page)",
+        archiveGame:
+          "GET /api/archive/games/:id.ndjson  (one line of JSON per raw fact of the game)",
+        archiveRoster: "GET /api/archive/games/:id/roster  (which team played which clan number)",
         myProfile: "GET /api/me  (Authorization: Bearer <token>)",
         myClanMeta: "GET /api/clan  (Authorization: Bearer <token>)",
         myClanSource: "GET /api/clan?source=1  (Authorization: Bearer <token>)",
         uploadClan: "PUT /api/clan  (Authorization: Bearer <token>, raw TypeScript body)",
         dryRunCheck: "POST /api/clan/check  (Authorization: Bearer <token>, raw TypeScript body)",
+      },
+      archive: {
+        retention:
+          `Games are kept for the last ${store.retainRounds} rounds, then answer 410 Gone. The backlog (round 0) stays all event.`,
+        lines: {
+          game:
+            "header: g (game number), r (round), size, turns, clans, burrows, map (rows, # is a wall)",
+          orders:
+            "n (turn), c (clan), s (turn status), ms, o (the orders as given, null unless s is ok)",
+          pos: "n, c, id, x, y: every gnome on the map after turn n (n 0 is the start)",
+          events:
+            "every engine event with t = its type, n = turn, c = clan, and short keys: dmg, k (count), u (underpants), w (wakes), why, gi (giant underpants id)",
+        },
       },
     };
   }
@@ -415,7 +459,7 @@ export function createServerHandler(
     try {
       const preflight = await store.withTempClanFile(
         source,
-        (path) => runPreflight(path, config, budget),
+        (path) => runPreflight(path, config, budget, { team }),
       );
 
       if (!preflight.ok) {
@@ -566,25 +610,42 @@ export function createServerHandler(
           `Teams in round ${round.round}: ${round.teams.map((t) => t.team).join(", ")}.`,
         );
       }
+      if (store.isRoundExpired(round.round)) {
+        return apiError(
+          410,
+          `the feedback for round ${round.round} is gone`,
+          `The server only keeps the last ${store.retainRounds} rounds of per-game feedback (round ${store.oldestRetainedRound} on). ` +
+            "Points stay on the ladder and in GET /api/rounds/:round.",
+        );
+      }
+      const own = (await optionalTeam(req)) === team;
       const games: TeamRoundDetail["games"] = [];
-      for (const entry of teamSummary.games) {
-        const doc = await store.readGameFeedback(entry.gameId);
+      for (const game of round.games) {
+        const seat = game.teams.indexOf(team);
+        if (seat < 0) continue;
+        const doc = await store.readGameFeedback(game.id);
         if (!doc) continue;
+        const fb = doc.clans[seat];
         games.push({
-          gameId: entry.gameId,
-          seed: doc.seed,
-          seat: entry.seat,
+          gameId: game.id,
+          game: game.game ?? null,
+          seat,
           teams: doc.teams,
           versions: doc.versions,
-          feedback: doc.clans[entry.seat],
-          replayUrl: `/api/games/${entry.gameId}/replay`,
-          viewerUrl: `/games/${entry.gameId}/?view=${entry.seat + 1}`,
+          feedback: own ? fb : publicFeedback(fb),
+          replayUrl: `/api/games/${game.id}/replay`,
+          archiveUrl: `/api/archive/games/${game.id}.ndjson`,
+          viewerUrl: `/games/${game.id}/?view=${seat + 1}`,
         });
       }
-      const detail: TeamRoundDetail = {
+      const detail: TeamRoundDetail & { errorsShown: boolean; hint?: string } = {
         round: round.round,
         summary: teamSummary,
         games,
+        errorsShown: own,
+        ...(own ? {} : {
+          hint: "Send your team's `Authorization: Bearer <token>` to see your own error messages.",
+        }),
       };
       return publicJson(detail);
     }
@@ -601,7 +662,7 @@ export function createServerHandler(
           "Wait for the first round to finish, then try again.",
         );
       }
-      return publicJson(round);
+      return publicJson({ ...round, retained: !store.isRoundExpired(round.round) });
     }
 
     // GET /api/games/:id, /replay, /feedback
@@ -614,18 +675,21 @@ export function createServerHandler(
         return apiError(404, `game "${gameId}" not found`);
       }
       const immutable = { "cache-control": "public, max-age=31536000, immutable" };
+      const expired = store.isExpired(gameId);
       if (!sub) {
         return publicJson(
-          {
+          expired ? { ...summary, expired: true } : {
             ...summary,
+            expired: false,
             replayUrl: `/api/games/${gameId}/replay`,
             feedbackUrl: `/api/games/${gameId}/feedback`,
+            archiveUrl: `/api/archive/games/${gameId}.ndjson`,
+            rosterUrl: `/api/archive/games/${gameId}/roster`,
             viewerUrl: `/games/${gameId}/`,
           },
-          200,
-          immutable,
         );
       }
+      if (expired) return gone(gameId);
       if (sub === "replay") {
         const replay = await store.readReplay(gameId);
         if (!replay) return apiError(404, `replay for "${gameId}" not found`);
@@ -634,8 +698,79 @@ export function createServerHandler(
       if (sub === "feedback") {
         const doc = await store.readGameFeedback(gameId);
         if (!doc) return apiError(404, `feedback for "${gameId}" not found`);
-        return publicJson(doc, 200, immutable);
+        return publicJson({ ...doc, clans: doc.clans.map(publicFeedback) }, 200, immutable);
       }
+    }
+
+    // The event archive: a listing read page by page, one NDJSON file and one roster per game.
+    if (pathname === "/api/archive" || pathname === "/api/archive/") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const afterArg = url.searchParams.get("after");
+      const limitArg = url.searchParams.get("limit");
+      if (afterArg !== null && !/^[0-9]{1,15}$/.test(afterArg)) {
+        return apiError(
+          400,
+          "invalid cursor",
+          "Pass `after` exactly as a previous page's `next` gave it, or leave it out to start from the oldest game.",
+        );
+      }
+      if (limitArg !== null && !/^[0-9]{1,4}$/.test(limitArg)) {
+        return apiError(400, "invalid limit", `Use a whole number from 1 to ${ARCHIVE_MAX_LIMIT}.`);
+      }
+      const after = afterArg === null ? 0 : Number(afterArg);
+      const limit = Math.max(
+        1,
+        Math.min(ARCHIVE_MAX_LIMIT, limitArg === null ? ARCHIVE_DEFAULT_LIMIT : Number(limitArg)),
+      );
+      const page = store.listArchive(after, limit);
+      const last = page.entries[page.entries.length - 1];
+      return publicJson({
+        games: page.entries.map((e) => ({
+          cursor: String(e.seq),
+          id: e.id,
+          game: e.game,
+          round: e.round,
+          finishedAt: e.finishedAt,
+          events: `/api/archive/games/${e.id}.ndjson`,
+          roster: `/api/archive/games/${e.id}/roster`,
+        })),
+        next: String(last ? last.seq : after),
+        more: page.more,
+        missed: page.missed,
+        retainRounds: store.retainRounds,
+        oldestRetainedRound: store.oldestRetainedRound,
+        hint: page.more
+          ? "More games are waiting: ask again with after=<next>."
+          : "That is everything so far. New games appear as they finish: ask again later with after=<next>.",
+      });
+    }
+
+    const archiveMatch = /^\/api\/archive\/games\/([a-zA-Z0-9_-]+)(\.ndjson|\/roster)$/.exec(
+      pathname,
+    );
+    if (archiveMatch) {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const [, gameId, kind] = archiveMatch;
+      if (store.isExpired(gameId)) return gone(gameId);
+      const immutable = { "cache-control": "public, max-age=31536000, immutable" };
+      if (kind === ".ndjson") {
+        const lines = await store.readArchiveLines(gameId);
+        if (lines === null) {
+          return apiError(404, `game "${gameId}" is not in the archive`, "See GET /api/archive.");
+        }
+        return new Response(lines, {
+          headers: gnomeHeaders({
+            "content-type": "application/x-ndjson; charset=utf-8",
+            "access-control-allow-origin": "*",
+            ...immutable,
+          }),
+        });
+      }
+      const roster = await store.readArchiveRoster(gameId);
+      if (roster === null) {
+        return apiError(404, `game "${gameId}" is not in the archive`, "See GET /api/archive.");
+      }
+      return publicJson(roster, 200, immutable);
     }
 
     // Embedded browser replay viewer at /games/:id/
@@ -643,6 +778,7 @@ export function createServerHandler(
     if (viewerRedirect) {
       const gameId = viewerRedirect[1];
       if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
+      if (store.isExpired(gameId)) return gone(gameId);
       return new Response(null, {
         status: 302,
         headers: gnomeHeaders({ location: `/games/${gameId}/${url.search}` }),
@@ -654,15 +790,22 @@ export function createServerHandler(
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       const [, gameId, subpath] = viewerMatch;
       if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
+      if (store.isExpired(gameId)) return gone(gameId);
       if (subpath === "/events") {
         const replay = await store.readReplay(gameId);
         if (!replay) return apiError(404, `replay for "${gameId}" not found`);
+        let frames;
+        try {
+          frames = coordinator.frames(replay);
+        } catch (err) {
+          return apiError(500, `cannot play "${gameId}" back: ${(err as Error).message}`);
+        }
         const feed = new GameFeed({
           map: replay.map,
           teams: replay.teams,
           config: replay.config,
         });
-        for (const frame of replayFrames(replay)) feed.push(frame);
+        for (const frame of frames) feed.push(frame);
         feed.end();
         return sseResponse(feed, signal);
       }

@@ -2,7 +2,7 @@
 // Engine rules live in engine/types.ts; these shapes cover teams, uploads,
 // preflight checks, rounds, and the rolling ladder.
 
-import type { ClanFeedback } from "../play/feedback.ts";
+import type { TeamGameFeedback } from "./feedback.ts";
 import type { Orders, TurnStatus } from "../engine/types.ts";
 
 /** One registered team: configured at startup, added by an admin, or self-registered. */
@@ -52,7 +52,12 @@ export type TeamLedger = {
 /** Compact summary of one played game inside a round. */
 export type GameSummary = {
   id: string;
+  /** The round it was played in. 0 for the backlog played before the first round. */
   round: number;
+  /** The game's number, counted up over the whole event. Missing in games from before it. */
+  game?: number;
+  /** Which laundry the game had. Missing in games from before it: plain. */
+  laundry?: "plain" | "pattern";
   seed: number;
   /** How many underpants one gnome could carry in this game. */
   carryCap: number;
@@ -69,7 +74,10 @@ export type GameSummary = {
   wallMs: number;
 };
 
-/** One team's aggregated results across all of its games in a single round. */
+/**
+ * One team's results across its games in a single round: what the ladder needs
+ * and nothing more. The rest is in the event archive.
+ */
 export type TeamRoundSummary = {
   team: string;
   version: number;
@@ -78,36 +86,6 @@ export type TeamRoundSummary = {
   points: number;
   avgPoints: number;
   avgStash: number;
-  economy: {
-    pickedUp: number;
-    delivered: number;
-    dropped: number;
-    droppedOnKnockout: number;
-    recruits: number;
-  };
-  movement: {
-    gnomeTurns: number;
-    idleGnomeTurns: number;
-    idleRate: number;
-    failedMoves: { wall: number; burrow: number; own: number; enemy: number };
-  };
-  fights: {
-    hitsGiven: number;
-    hitsTaken: number;
-    knockoutsGiven: number;
-    knockoutsTaken: number;
-  };
-  ignoredOrders: { unknownGnome: number; invalidAction: number };
-  timing: { p50: number; p95: number; max: number };
-  turns: { ok: number; invalid: number; timeout: number; crash: number; outOfTime: number };
-  games: {
-    gameId: string;
-    seed: number;
-    seat: number;
-    stash: number;
-    points: number;
-    opponents: string[];
-  }[];
 };
 
 /** Complete summary of one finished round, persisted in rounds/<n>/round.json. */
@@ -124,18 +102,19 @@ export type RoundSummary = {
   teams: TeamRoundSummary[];
 };
 
-/** Detailed feedback for one team in a round, including per-game full ClanFeedback. */
+/** One team's feedback for a round: points, rank and final stash per game, and its own errors. */
 export type TeamRoundDetail = {
   round: number;
   summary: TeamRoundSummary;
   games: {
     gameId: string;
-    seed: number;
+    game: number | null;
     seat: number;
     teams: string[];
     versions: number[];
-    feedback: ClanFeedback;
+    feedback: TeamGameFeedback;
     replayUrl: string;
+    archiveUrl: string;
     viewerUrl: string;
   }[];
 };
@@ -174,10 +153,21 @@ export type LadderSnapshot = {
 export type GameFeedbackDocument = {
   gameId: string;
   round: number;
+  game?: number;
   seed: number;
   /** How many underpants one gnome could carry in this game. */
   carryCap: number;
   teams: string[];
   versions: number[];
-  clans: ClanFeedback[];
+  clans: TeamGameFeedback[];
+};
+
+/** One finished game in the event archive's listing. */
+export type ArchiveEntry = {
+  /** Position in the listing, counted up in the order games are published. */
+  seq: number;
+  id: string;
+  game: number;
+  round: number;
+  finishedAt: string;
 };

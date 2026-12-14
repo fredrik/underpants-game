@@ -26,6 +26,8 @@ export type OwnGnome = Pos & {
   carrying: boolean;
   /** How many underpants it carries, up to the game's carry cap. */
   carried: number;
+  /** True while it carries giant underpants. It is then `carrying` with `carried` 0. */
+  giant: boolean;
 };
 
 /** One of the clan's gnomes sleeping in the burrow after a knockout. */
@@ -40,10 +42,19 @@ export type EnemyGnome = Pos & GnomeRef & {
   carrying: boolean;
   /** How many underpants it carries. */
   carried: number;
+  /** True while it carries giant underpants. */
+  giant: boolean;
 };
 
 /** Underpants lying on a tile. */
 export type Pile = Pos & { underpants: number };
+
+/**
+ * Giant underpants, on the ground or carried. Every clan always sees every one,
+ * in view or not. `id` counts from 1 in order of appearance. A carried one
+ * stands where its carrier stands.
+ */
+export type Giant = Pos & { id: number; carrier: GnomeRef | null };
 
 /**
  * Everything a clan is told at the start of a turn.
@@ -63,6 +74,10 @@ export type State = {
   carryCap: number;
   /** Every clan's burrow, by clan. */
   burrows: Pos[];
+  /** The game's number. Games are numbered in the order the server plays them. 0 in local games. */
+  game: number;
+  /** Team names, by clan. */
+  teams: string[];
 
   /** The turn about to be played, counted from 1. */
   turn: number;
@@ -75,6 +90,8 @@ export type State = {
   enemies: EnemyGnome[];
   walls: Pos[];
   underpants: Pile[];
+  /** Every giant underpants in the game, in view or not. */
+  giants: Giant[];
 };
 
 /**
@@ -111,6 +128,16 @@ export type Config = {
   /** How many tiles a gnome sees in every direction. 6 gives the 13 × 13 square. */
   vision: number;
   laundry: LaundryConfig;
+  /** Giant underpants. Missing in replays from before them, which then have none. */
+  giant?: GiantConfig;
+};
+
+/** Giant underpants: what they are worth and how many helpers a carrier needs to move. */
+export type GiantConfig = {
+  /** Underpants added to the stash when one is delivered. */
+  value: number;
+  /** Other gnomes of its clan that must stand next to a carrier at the start of a turn for it to move. */
+  helpers: number;
 };
 
 /**
@@ -159,8 +186,12 @@ export type GameMap = {
 // What happened in a turn
 // ---------------------------------------------------------------------------
 
-/** Why a move failed. `own` and `enemy` name whose gnome was in the way. */
-export type Blocker = "wall" | "burrow" | "own" | "enemy";
+/**
+ * Why a move failed. `own` and `enemy` name whose gnome was in the way.
+ * `heavy` is a gnome carrying giant underpants without enough of its clan next to it: the
+ * name hints at the rule without saying it.
+ */
+export type Blocker = "wall" | "burrow" | "own" | "enemy" | "heavy";
 
 /** Why part of a clan's orders was ignored. */
 export type IgnoredReason = "unknown-gnome" | "invalid-action";
@@ -178,10 +209,13 @@ export type Event =
     dropped: number;
     wakes: number;
     by: ClanId[];
+    /** The giant underpants it dropped, if it carried one. */
+    giant?: number;
   })
-  | (GnomeRef & { type: "pickup" })
-  | (GnomeRef & { type: "drop"; count: number })
-  | (GnomeRef & { type: "deliver"; count: number })
+  | (GnomeRef & { type: "pickup"; giant?: number })
+  | (GnomeRef & { type: "drop"; count: number; giant?: number })
+  | (GnomeRef & { type: "deliver"; count: number; giant?: number })
+  | (Pos & { type: "giant"; id: number })
   | (GnomeRef & { type: "heal" })
   | (GnomeRef & Pos & { type: "wake" })
   | (GnomeRef & Pos & { type: "recruit" })
@@ -226,6 +260,13 @@ export type Replay = {
   map: GameMap;
   /** Team names, by clan. */
   teams: string[];
+  /** The game's number, which the clans see. Missing in replays from before it: 0. */
+  game?: number;
+  /**
+   * Which laundry the game had: `plain` (random, the default) or `pattern` (the
+   * server's own, which only the server can play back).
+   */
+  laundry?: "plain" | "pattern";
   /** `turns[t][clan]` is that clan's part in turn `t + 1`. */
   turns: ClanTurn[][];
 };
@@ -236,6 +277,8 @@ export type FrameGnome = Pos & GnomeRef & {
   carrying: boolean;
   /** How many underpants it carries. Missing in replays from before the carry cap. */
   carried?: number;
+  /** True while it carries giant underpants. Missing in replays from before them. */
+  giant?: boolean;
 };
 
 /**
@@ -250,5 +293,7 @@ export type Frame = {
   gnomes: FrameGnome[];
   sleeping: (GnomeRef & { wakes: number })[];
   underpants: Pile[];
+  /** Every giant underpants. Missing in frames from before them. */
+  giants?: Giant[];
   events: Event[];
 };

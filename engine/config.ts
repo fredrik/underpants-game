@@ -23,6 +23,7 @@ export const DEFAULT_CONFIG: Config = {
     border: 3,
     sharpness: 2,
   },
+  giant: { value: 5, helpers: 2 },
 };
 
 export const DEFAULT_BUDGET: TimeBudget = {

@@ -47,7 +47,12 @@ const number = (flag: string, fallback: number) => {
 };
 
 const replay = await readReplay(path).catch((error) => fail(String(error.message ?? error)));
-const frames = replayFrames(replay);
+let frames;
+try {
+  frames = replayFrames(replay);
+} catch (error) {
+  fail(String((error as Error).message ?? error));
+}
 const { map, teams, config } = replay;
 
 if (flags.has("--feedback")) {
@@ -61,7 +66,7 @@ if (flags.has("--feedback")) {
   console.log(`watch at http://127.0.0.1:${port}/  (Ctrl-C to stop)`);
 } else {
   await watchInTerminal(
-    { map, teams, turns: config.turns, maxHp: config.maxHp },
+    { map, teams, turns: config.turns, maxHp: config.maxHp, giants: config.giant !== undefined },
     frames,
     {
       mode: terminalMode(flags.has("--plain")),

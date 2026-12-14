@@ -18,7 +18,7 @@ export function terminalMode(plain: boolean): ColorMode {
 }
 
 export async function watchInTerminal(
-  game: { map: GameMap; teams: string[]; turns: number; maxHp: number },
+  game: { map: GameMap; teams: string[]; turns: number; maxHp: number; giants?: boolean },
   frames: Frame[],
   options: WatchOptions,
 ): Promise<void> {

@@ -14,16 +14,19 @@ function state(turn: number): State {
     clan: 0,
     carryCap: 1,
     burrows: [{ x: 5, y: 5 }, { x: 42, y: 5 }, { x: 42, y: 42 }, { x: 5, y: 42 }],
+    game: 0,
+    teams: ["", "", "", ""],
     turn,
     stashes: [6, 6, 6, 6],
     gnomes: [
-      { id: 0, x: 6, y: 6, hp: 3, carrying: false, carried: 0 },
-      { id: 1, x: 4, y: 6, hp: 2, carrying: true, carried: 1 },
+      { id: 0, x: 6, y: 6, hp: 3, carrying: false, carried: 0, giant: false },
+      { id: 1, x: 4, y: 6, hp: 2, carrying: true, carried: 1, giant: false },
     ],
     sleeping: [{ id: 2, wakes: 30 }],
-    enemies: [{ clan: 1, id: 0, x: 9, y: 9, carrying: false, carried: 0 }],
+    enemies: [{ clan: 1, id: 0, x: 9, y: 9, carrying: false, carried: 0, giant: false }],
     walls: [{ x: 0, y: 0 }, { x: 1, y: 0 }],
     underpants: [{ x: 7, y: 7, underpants: 3 }],
+    giants: [],
   };
 }
 
