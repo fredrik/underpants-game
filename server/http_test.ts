@@ -1449,11 +1449,54 @@ Deno.test("the welcome page says how a team registers on this server, never with
   }
 });
 
-Deno.test("the lobby points newcomers at the welcome page", async () => {
+Deno.test("the lobby points newcomers at the welcome page and the about page", async () => {
   const srv = await startTestServer();
   try {
     const html = await (await fetch(`${srv.base}/`)).text();
     assertStringIncludes(html, 'href="/welcome"');
+    assertStringIncludes(html, 'href="/about"');
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the about page tells the game, the setup and the rules with the server's numbers", async () => {
+  const config = { ...FAST_CONFIG, turns: 77, vision: 4, sleepTurns: 13, carryCap: 2 };
+  const srv = await startTestServer(undefined, undefined, config);
+  try {
+    const res = await fetch(`${srv.base}/about`);
+    assertEquals(res.status, 200);
+    assertStringIncludes(res.headers.get("content-type")!, "text/html");
+    assertStringIncludes(res.headers.get("content-security-policy")!, "default-src 'none'");
+    // Line breaks in the page's source are not part of what it says.
+    const html = (await res.text()).replace(/\s+/g, " ");
+    assertStringIncludes(html, "About the Underpants Game");
+    assertStringIncludes(html, "The setup");
+    assertStringIncludes(html, "The rules in short");
+    // Every marker is filled in, from this server's settings.
+    assertEquals(html.includes("{{"), false);
+    assertStringIncludes(html, "A game lasts 77 turns");
+    assertStringIncludes(html, "sees 4 tiles");
+    assertStringIncludes(html, "for 13 turns");
+    assertStringIncludes(html, "up to 2 underpants");
+    assertStringIncludes(html, `${DEFAULT_BUDGET.turnMs} ms`);
+    assertStringIncludes(html, "over the last 5 rounds");
+    // What the teams are left to find out is not on the page.
+    assertEquals(/helper|worth 5|walk|washing machine|clothesline|clock hand/i.test(html), false);
+    // It links on to the lobby, the welcome page and the API index.
+    assertStringIncludes(html, 'href="/"');
+    assertStringIncludes(html, 'href="/welcome"');
+    assertStringIncludes(html, 'href="/api"');
+
+    // The welcome page links to it, and the API index lists it.
+    assertStringIncludes(await (await fetch(`${srv.base}/welcome`)).text(), 'href="/about"');
+    const api = await (await fetch(`${srv.base}/api`)).json();
+    assertStringIncludes(api.endpoints.aboutPage, "GET /about");
+
+    // Only GET and HEAD.
+    const post = await fetch(`${srv.base}/about`, { method: "POST" });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
   } finally {
     await srv.close();
   }

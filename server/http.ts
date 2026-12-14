@@ -9,6 +9,7 @@ import { computeLadder } from "./ladder.ts";
 import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
 import { loggedInEmail, parseLogoutUrl, renderWelcome } from "./welcome.ts";
+import { renderAbout } from "./about.ts";
 import { isValidTeamName, type ServerStore, sha256Hex } from "./store.ts";
 import type { LadderSnapshot, TeamProfile, TeamRoundDetail } from "./types.ts";
 
@@ -131,6 +132,10 @@ async function readBoundedText(
   }
   return { ok: true, text: new TextDecoder().decode(merged) };
 }
+
+/** For the pages that run no script and load nothing but the gnome sprite. */
+const STATIC_PAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /** Public game parameters safe to share with contestants (omits internal laundry weights). */
 function publicRules(config: Config) {
@@ -354,6 +359,7 @@ export function createServerHandler(
       endpoints: {
         lobby: "GET /",
         clanPage: "GET /teams/:team",
+        aboutPage: "GET /about  (the game, the setup and the rules in short, for people)",
         health: "GET /api/health",
         ladder: "GET /api/ladder",
         rounds: "GET /api/rounds",
@@ -637,8 +643,22 @@ export function createServerHandler(
           // The page greets one person, so no cache may keep it for another.
           "cache-control": "no-store",
           // Nothing on it runs a script or loads anything but the gnome sprite.
-          "content-security-policy":
-            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          "content-security-policy": STATIC_PAGE_CSP,
+        }),
+      });
+    }
+
+    // The about page: the game, the setup and the rules in short, for people.
+    // Its numbers are the public rules, the ones `GET /api` gives out.
+    if (pathname === "/about") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const html = await renderAbout({ rules: publicRules(config), budget, windowRounds });
+      return new Response(html, {
+        headers: gnomeHeaders({
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-cache",
+          // Nothing on it runs a script or loads anything but the gnome sprite.
+          "content-security-policy": STATIC_PAGE_CSP,
         }),
       });
     }

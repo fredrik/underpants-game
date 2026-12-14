@@ -26,6 +26,17 @@ export function escapeHtml(text: string): string {
 }
 
 /**
+ * Fills the `{{ name }}` markers of a page with their values. A marker with no
+ * value is left as it is. The values go in as they are, so anything in them
+ * that came from outside must be escaped first.
+ */
+export function fillMarkers(template: string, values: Record<string, string>): string {
+  // One pass with a function, so nothing in a value is read as a marker or as
+  // a `$` pattern of String.replace.
+  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (marker, key: string) => values[key] ?? marker);
+}
+
+/**
  * The log-out URL as given to `--logout-url`, or null if it is not an absolute
  * http(s) URL. Anything else, such as a `javascript:` URL, is never linked to.
  */
@@ -115,7 +126,5 @@ export async function renderWelcome(ctx: WelcomeContext): Promise<string> {
       : "",
     register: registerStep(ctx),
   };
-  // One pass with a function, so nothing in a value is read as a marker or as
-  // a `$` pattern of String.replace.
-  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (marker, key: string) => values[key] ?? marker);
+  return fillMarkers(template, values);
 }

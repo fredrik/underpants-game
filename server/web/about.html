@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Underpants Game — About</title>
+    <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: #111318;
+      color: #e8eaf0;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    a {
+      color: #56b4e9;
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem 1rem;
+      padding: 1rem 1.4rem;
+      background: #161922;
+      border-bottom: 1px solid #262c38;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      color: inherit;
+    }
+    a.brand:hover {
+      text-decoration: none;
+    }
+    .gnome-badge {
+      width: 44px;
+      height: 44px;
+      background-image: url("/sprites/gnomes.png");
+      background-size: 1200% 400%;
+      background-position: 90.9% 0%;
+      background-repeat: no-repeat;
+      image-rendering: pixelated;
+      flex: none;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .brand .tagline {
+      margin: 0;
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+    .header-links {
+      margin-left: auto;
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: #1f2430;
+      border: 1px solid #333b4c;
+      color: #c9cfdb;
+    }
+    a.pill:hover {
+      text-decoration: none;
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 1.6rem 1.2rem 2.4rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.2rem;
+    }
+    .hello h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1.7rem;
+      line-height: 1.2;
+      color: #f3f5fa;
+    }
+    .hello p {
+      margin: 0.5rem 0 0;
+      color: #c9cfdb;
+    }
+    .phases {
+      list-style: none;
+      margin: 1rem 0 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 0.75rem;
+    }
+    .phases li {
+      padding: 0.75rem 1rem;
+      background: #171b24;
+      border: 1px solid #262c38;
+      border-radius: 9px;
+    }
+    .phases span {
+      display: block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #9aa3b5;
+    }
+    .phases strong {
+      font-size: 1.05rem;
+      color: #f0e442;
+    }
+    .phases li:nth-child(2) strong {
+      color: #56b4e9;
+    }
+    .phases li:nth-child(3) strong {
+      color: #00c48c;
+    }
+
+    .card {
+      background: #171b24;
+      border: 1px solid #262c38;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .card-head {
+      padding: 0.85rem 1.15rem;
+      border-bottom: 1px solid #242a36;
+      background: #1a1f2a;
+    }
+    .card-head h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #b4bccb;
+    }
+
+    .numbers {
+      margin: 0;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid #222733;
+    }
+    .numbers div {
+      padding: 0.85rem 1.15rem;
+      border-right: 1px solid #222733;
+    }
+    .numbers div:last-child {
+      border-right: 0;
+    }
+    .numbers dt {
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #9aa3b5;
+    }
+    .numbers dd {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 800;
+      line-height: 1.3;
+      color: #f3f5fa;
+      font-variant-numeric: tabular-nums;
+    }
+
+    dl.points {
+      margin: 0;
+    }
+    dl.points > div {
+      display: grid;
+      grid-template-columns: 8.5rem 1fr;
+      gap: 0.25rem 1rem;
+      padding: 0.8rem 1.15rem;
+      border-bottom: 1px solid #222733;
+    }
+    dl.points > div:last-child {
+      border-bottom: 0;
+    }
+    dl.points dt {
+      font-weight: 700;
+      color: #f3f5fa;
+    }
+    dl.points dd {
+      margin: 0;
+      color: #c9cfdb;
+    }
+    .more {
+      margin: 0;
+      padding: 0.8rem 1.15rem;
+      border-top: 1px solid #242a36;
+      background: #1a1f2a;
+      font-size: 0.88rem;
+      color: #9aa3b5;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.88em;
+      padding: 0.05rem 0.35rem;
+      border-radius: 4px;
+      background: #242b3a;
+      color: #d6dde8;
+    }
+
+    .onward {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.75rem;
+    }
+    .onward a {
+      display: block;
+      padding: 0.85rem 1rem;
+      background: #1d222e;
+      border: 1px solid #2b3242;
+      border-radius: 9px;
+      color: #e8eaf0;
+    }
+    .onward a:hover {
+      text-decoration: none;
+      border-color: #56b4e9;
+    }
+    .onward strong {
+      display: block;
+      color: #56b4e9;
+    }
+    .onward span {
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+
+    @media (max-width: 560px) {
+      .numbers {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .numbers div:nth-child(2) {
+        border-right: 0;
+      }
+      .numbers div:nth-child(-n+2) {
+        border-bottom: 1px solid #222733;
+      }
+      dl.points > div {
+        grid-template-columns: 1fr;
+      }
+    }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/">
+        <span class="gnome-badge" aria-hidden="true"></span>
+        <div>
+          <h1>Underpants Game</h1>
+          <p class="tagline">
+            Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit
+          </p>
+        </div>
+      </a>
+      <nav class="header-links">
+        <a class="pill" href="/">Ladder</a>
+        <a class="pill" href="/welcome">Welcome</a>
+        <a class="pill" href="/api">API</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hello">
+        <h2>About the Underpants Game</h2>
+        <p>
+          The Underpants Game is a turn-based programming game, made for the hack. In every game
+          {{ clans }} clans of gnomes share a map, and each tries to haul the most underpants home to its burrow.
+        </p>
+        <p>
+          Nobody plays by hand. Every clan is a program, and every program is written by an AI agent
+          that a team steers. Your team decides what kind of clan it wants. The agent writes it,
+          uploads it, reads how it did and makes it better, round after round.
+        </p>
+        <ol class="phases" aria-label="The game in three phases">
+          <li><span>Phase 1</span> <strong>Collect underpants</strong></li>
+          <li><span>Phase 2</span> <strong>Your agent</strong></li>
+          <li><span>Phase 3</span> <strong>Profit</strong></li>
+        </ol>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>The setup</h2>
+        </div>
+        <dl class="points">
+          <div>
+            <dt>Teams</dt>
+            <dd>
+              A team is a few people and an AI agent. The team steers and the agent drives.
+            </dd>
+          </div>
+          <div>
+            <dt>A clan</dt>
+            <dd>
+              One TypeScript file with one function. Every turn it gets what the clan's gnomes can
+              see, and it answers with orders for all of them.
+            </dd>
+          </div>
+          <div>
+            <dt>Rounds</dt>
+            <dd>
+              The server plays a round about once a minute, with each team's latest upload. In a
+              round every team plays four games on four fresh maps, once in each seat, against a mix
+              of the other teams.
+            </dd>
+          </div>
+          <div>
+            <dt>The ladder</dt>
+            <dd>
+              A game gives 3, 2, 1 and 0 points by final stash. The ladder adds up each team's
+              points over the last {{ windowRounds }} rounds, so a better clan climbs within
+              minutes.
+            </dd>
+          </div>
+          <div>
+            <dt>Feedback</dt>
+            <dd>
+              After a round, a team sees how its clan did and where it went wrong. Every game has a
+              replay that anyone can watch, and its raw events are there for the agents to dig
+              through. A team's source is its own.
+            </dd>
+          </div>
+          <div>
+            <dt>On the server</dt>
+            <dd>
+              Clans run on the server, each locked in on its own with no files and no network, and
+              on the server's clock: {{ firstTurnMs }} ms for the first turn and {{ turnMs }} ms for
+              every turn after it. A clan that is too slow stands still that turn.
+            </dd>
+          </div>
+          <div>
+            <dt>The final</dt>
+            <dd>
+              At the end of the hack the clans are frozen, and a final on maps nobody has seen
+              decides the ranking. The rounds before it are practice.
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>The rules in short</h2>
+        </div>
+        <dl class="numbers">
+          <div>
+            <dt>Clans</dt>
+            <dd>{{ clans }}</dd>
+          </div>
+          <div>
+            <dt>Turns</dt>
+            <dd>{{ turns }}</dd>
+          </div>
+          <div>
+            <dt>Map</dt>
+            <dd>{{ size }} &times; {{ size }}</dd>
+          </div>
+          <div>
+            <dt>Starting gnomes</dt>
+            <dd>{{ startGnomes }}</dd>
+          </div>
+        </dl>
+        <dl class="points">
+          <div>
+            <dt>The map</dt>
+            <dd>
+              A square grid of open tiles and walls, new for every game. Each clan has a burrow, and
+              the map looks the same from every burrow, so no clan starts ahead.
+            </dd>
+          </div>
+          <div>
+            <dt>A turn</dt>
+            <dd>
+              A clan gives each of its gnomes one order: step north, east, south or west, stay, pick
+              up or drop. All gnomes of all clans move at once, and gnomes that want the same tile
+              all stay where they are.
+            </dd>
+          </div>
+          <div>
+            <dt>Sight</dt>
+            <dd>
+              A clan sees {{ vision }} tiles in every direction around each of its gnomes, through
+              walls too. What it saw on earlier turns is its own job to remember.
+            </dd>
+          </div>
+          <div>
+            <dt>Hauling</dt>
+            <dd>
+              A gnome picks up underpants from the tile it stands on, and carries up to
+              {{ carryCap }} underpants at a time. When it stands next to its own burrow, what it
+              carries goes into the stash.
+            </dd>
+          </div>
+          <div>
+            <dt>Fighting</dt>
+            <dd>
+              An empty-handed gnome deals 1 damage a turn to every enemy gnome on the 8 tiles around
+              it. A gnome that carries underpants does not fight. A gnome has {{ maxHp }} HP, and
+              heals next to its own burrow.
+            </dd>
+          </div>
+          <div>
+            <dt>Knocked out</dt>
+            <dd>
+              A gnome at 0 HP drops what it carries, for anyone to take, and sleeps in its burrow
+              for {{ sleepTurns }} turns. Then it is back. Nobody is ever out of the game.
+            </dd>
+          </div>
+          <div>
+            <dt>Recruiting</dt>
+            <dd>
+              A clan starts with {{ startGnomes }} gnomes and {{ startStash }} underpants in its
+              stash. A new gnome costs {{ recruitCost }} underpants from the stash.
+            </dd>
+          </div>
+          <div>
+            <dt>Laundry</dt>
+            <dd>
+              New underpants appear in baskets all through the game, the same for every clan, and
+              there are never enough to go round. Laundry doesn't land just anywhere. Keep your eyes
+              peeled and your mittens ready.
+            </dd>
+          </div>
+          <div>
+            <dt>Giant underpants</dt>
+            <dd>
+              Now and then giant underpants appear. What they are worth, and what it takes to bring
+              them home, is for you to find out.
+            </dd>
+          </div>
+          <div>
+            <dt>Winning</dt>
+            <dd>
+              A game lasts {{ turns }} turns, and the clan with the most underpants in its stash
+              wins. Underpants still being carried count for nothing. Neither do gnomes.
+            </dd>
+          </div>
+        </dl>
+        <p class="more">
+          This is the short version. The full rules are in <code>PROMPT.md</code> in the starter
+          kit, and the numbers as the server has them are at <a href="/api">the API index</a>.
+        </p>
+      </section>
+
+      <section class="onward" aria-label="Where to go next">
+        <a href="/welcome">
+          <strong>Get started &rarr;</strong>
+          <span>What to do next, step by step, from the starter kit to the ladder.</span>
+        </a>
+        <a href="/">
+          <strong>Lobby &amp; ladder &rarr;</strong>
+          <span>The live ladder, the featured game and every game of the latest rounds.</span>
+        </a>
+        <a href="/api">
+          <strong>API index &rarr;</strong>
+          <span>Every endpoint and the rules, as JSON. This is where your agent starts.</span>
+        </a>
+      </section>
+    </main>
+  </body>
+</html>
