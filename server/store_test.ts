@@ -82,6 +82,7 @@ Deno.test("a round cut short by a restart is taken back and its number is not us
     await playRound(store, 5, 3, false);
     const before = store.listArchive(0, 100).entries;
     assertEquals(before.length, 19);
+    const cursorBeforeRound5 = before[15].seq;
 
     store = await ServerStore.open(dataDir, TEAMS, STARTER);
     assertEquals(store.currentRound, 4);
@@ -110,10 +111,15 @@ Deno.test("a round cut short by a restart is taken back and its number is not us
       const entry = store.listArchive(0, 100).entries.find((e) => e.id === g.id)!;
       assertEquals(header.g, entry.game);
     }
+    // A reader whose cursor was before round 5 missed nothing: those games were taken back.
+    const page = store.listArchive(cursorBeforeRound5, 100);
+    assertEquals(page.missed, 0);
+    assertEquals(page.entries.map((e) => e.round), [6, 6, 6, 6]);
 
     // And it stays that way after another restart.
     store = await ServerStore.open(dataDir, TEAMS, STARTER);
     assertEquals(store.nextRoundNumber, 7);
+    assertEquals(store.listArchive(cursorBeforeRound5, 100).missed, 0);
   } finally {
     await Deno.remove(dataDir, { recursive: true });
   }
@@ -133,6 +139,47 @@ Deno.test("a round cut short before any game was archived still leaves its numbe
     store = await ServerStore.open(dataDir, TEAMS, STARTER);
     assertEquals(store.nextRoundNumber, 3);
     assertEquals(await exists(`${dataDir}/games/r2-g1.replay.json`), false);
+  } finally {
+    await Deno.remove(dataDir, { recursive: true });
+  }
+});
+
+Deno.test("a late reader is told every game that expired inside the page, not only right after its cursor", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+  try {
+    const store = await ServerStore.open(dataDir, TEAMS, STARTER, { retainRounds: 2 });
+    // A backlog cut short by a restart: its games are taken back and played again.
+    await playRound(store, 0, 3, false);
+    await store.discardUnfinishedBacklog();
+    const backlog = await playRound(store, 0, 8, false);
+    await store.saveBacklog(backlog);
+    for (let round = 1; round <= 10; round++) {
+      await store.reserveRoundNumber();
+      await playRound(store, round, 4);
+    }
+    // Backlog seq 4-11 (1-3 were withdrawn), rounds 1-8 (seq 12-43) expired, rounds 9-10 (44-51) kept.
+    const all = store.listArchive(0, 200);
+    assertEquals(all.entries.map((e) => e.seq), [
+      ...Array.from({ length: 8 }, (_, i) => 4 + i),
+      ...Array.from({ length: 8 }, (_, i) => 44 + i),
+    ]);
+
+    // From the start: the expired games lie inside the page, between the backlog and round 9.
+    assertEquals(all.missed, 32);
+    // A page that ends inside the backlog has missed nothing yet.
+    const firstPage = store.listArchive(0, 5);
+    assertEquals(firstPage.missed, 0);
+    assertEquals(firstPage.more, true);
+    // Reading on from there, the gap shows up once, on the page that crosses it.
+    const second = store.listArchive(firstPage.entries[4].seq, 5);
+    assertEquals(second.entries.map((e) => e.seq), [9, 10, 11, 44, 45]);
+    assertEquals(second.missed, 32);
+    const third = store.listArchive(45, 50);
+    assertEquals(third.missed, 0);
+    // The one case that already worked: a cursor right at the end of the backlog.
+    assertEquals(store.listArchive(11, 50).missed, 32);
+    // A cursor past the expired games misses nothing.
+    assertEquals(store.listArchive(51, 50).missed, 0);
   } finally {
     await Deno.remove(dataDir, { recursive: true });
   }

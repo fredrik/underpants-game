@@ -640,11 +640,15 @@ export class ServerStore {
     limit: number,
   ): { entries: ArchiveEntry[]; more: boolean; missed: number } {
     const rest = this.#archive.filter((e) => e.seq > after);
-    // Cursors count up by one per game, so any gap right after the cursor is
-    // games that expired before they were fetched.
-    const firstKept = rest[0]?.seq ?? this.#nextSeq;
-    const missed = Math.max(0, firstKept - 1 - after);
-    return { entries: rest.slice(0, limit), more: rest.length > limit, missed };
+    const entries = rest.slice(0, limit);
+    // Cursors count up by one per game, so every cursor up to the last one
+    // returned that is not in the index is a game that expired before it was
+    // fetched, unless it was withdrawn: a backlog or round cut short by a
+    // restart, which a reader has not missed.
+    const end = entries.length > 0 ? entries[entries.length - 1].seq : this.#nextSeq - 1;
+    const withdrawn = this.#withdrawn.filter((seq) => seq > after && seq <= end).length;
+    const missed = Math.max(0, end - after - entries.length - withdrawn);
+    return { entries, more: rest.length > limit, missed };
   }
 
   /** How many games the archive holds right now. */
