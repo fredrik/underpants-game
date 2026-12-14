@@ -1,6 +1,6 @@
 // Contestant HTTP server: agent-first JSON API, sandboxed upload preflight,
-// rolling ladder, public replays, embedded browser replay viewer, and the
-// big-screen lobby page.
+// rolling ladder, public replays, embedded browser replay viewer, the
+// big-screen lobby page, and a clan page for every team.
 
 import type { Config, TimeBudget } from "../engine/types.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
@@ -10,9 +10,12 @@ import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
 import { loggedInEmail, parseLogoutUrl, renderWelcome } from "./welcome.ts";
 import { isValidTeamName, type ServerStore, sha256Hex } from "./store.ts";
-import type { LadderSnapshot, TeamRoundDetail } from "./types.ts";
+import type { LadderSnapshot, TeamProfile, TeamRoundDetail } from "./types.ts";
 
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
+const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
+// The rounds a team's profile lists. The day has about 60 rounds.
+const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
 const MAX_REGISTRATION_BYTES = 4 * 1024;
 // The house clans that fill empty seats are named house-*, and a round tells
@@ -290,6 +293,45 @@ export function createServerHandler(
     };
   }
 
+  /**
+   * What the clan page shows about a team: its ladder row and its rounds, from
+   * the round summaries, which are kept all event. Nothing here is private.
+   */
+  function buildTeamProfile(team: string): TeamProfile {
+    const info = store.ladderTeams().find((t) => t.name === team)!;
+    const ladder = buildLadder();
+    const played: TeamProfile["rounds"] = [];
+    for (const round of store.allRounds()) {
+      const summary = round.teams.find((t) => !t.isReference && t.team === team);
+      if (!summary) continue;
+      played.push({
+        round: round.round,
+        finishedAt: round.finishedAt,
+        retained: !store.isRoundExpired(round.round),
+        ...summary,
+        games: round.games.filter((g) => g.teams.includes(team)).map((g) => ({
+          gameId: g.id,
+          game: g.game ?? null,
+          seat: g.teams.indexOf(team),
+          teams: g.teams,
+          versions: g.versions,
+          stashes: g.stashes,
+          points: g.points,
+        })),
+      });
+    }
+    return {
+      team,
+      activeVersion: info.activeVersion,
+      lastUploadAt: info.lastUploadAt,
+      ladder: ladder.standings.find((row) => row.team === team) ?? null,
+      teamsOnLadder: ladder.standings.length,
+      currentRound: store.currentRound,
+      roundsPlayed: played.length,
+      rounds: played.slice(-PROFILE_ROUNDS).reverse(),
+    };
+  }
+
   function buildApiIndex() {
     return {
       name: "Underpants Game Server",
@@ -311,6 +353,7 @@ export function createServerHandler(
       budget,
       endpoints: {
         lobby: "GET /",
+        clanPage: "GET /teams/:team",
         health: "GET /api/health",
         ladder: "GET /api/ladder",
         rounds: "GET /api/rounds",
@@ -318,6 +361,7 @@ export function createServerHandler(
         roundDetail: "GET /api/rounds/:round",
         teamRoundFeedback:
           "GET /api/rounds/:round/teams/:team  (points, rank, stash per game; error messages only with that team's Bearer token)",
+        teamProfile: "GET /api/teams/:team  (ladder row and every round's points, stash and games)",
         gameSummary: "GET /api/games/:id",
         gameReplay: "GET /api/games/:id/replay",
         gameFeedback: "GET /api/games/:id/feedback",
@@ -552,7 +596,24 @@ export function createServerHandler(
       });
     }
 
-    // Reused sprites for the lobby page.
+    // The clan page: one team's standing and round feedback, for its people.
+    const clanPageMatch = /^\/teams\/([^/]+)\/?$/.exec(pathname);
+    if (clanPageMatch) {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const team = clanPageMatch[1];
+      if (!store.hasTeam(team)) {
+        return apiError(404, `team "${team}" not found`, "`GET /api/ladder` lists the teams.");
+      }
+      const html = await Deno.readFile(CLAN_PAGE_HTML);
+      return new Response(html, {
+        headers: gnomeHeaders({
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+
+    // Reused sprites for the lobby and clan pages.
     if (pathname.startsWith("/sprites/") && (method === "GET" || method === "HEAD")) {
       const asset = await serveViewerAsset(pathname);
       if (asset) return asset;
@@ -853,6 +914,17 @@ export function createServerHandler(
       const asset = await serveViewerAsset(subpath);
       if (asset) return asset;
       return apiError(404, "viewer asset not found");
+    }
+
+    // GET /api/teams/:team
+    const teamMatch = /^\/api\/teams\/([^/]+)$/.exec(pathname);
+    if (teamMatch) {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const team = teamMatch[1];
+      if (!store.hasTeam(team)) {
+        return apiError(404, `team "${team}" not found`, "`GET /api/ladder` lists the teams.");
+      }
+      return publicJson(buildTeamProfile(team));
     }
 
     // Self-registration: the one write that needs no token.

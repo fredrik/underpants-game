@@ -609,7 +609,9 @@
             <td class="${rankClass}">${row.rank}</td>
             <td>
               <div class="team-cell">
-                <span class="team-name">${esc(row.team)}</span>
+                <a class="team-name" href="/teams/${esc(row.team)}" title="Clan page">${
+            esc(row.team)
+          }</a>
                 <span class="ver">v${row.activeVersion}</span>
                 ${trendHtml}
               </div>

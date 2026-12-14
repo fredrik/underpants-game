@@ -340,6 +340,97 @@ Deno.test("running a round updates ladder, serves feedback & replays, streams vi
   }
 });
 
+Deno.test("a team has a clan page and a public profile of its rounds, and nobody else does", async () => {
+  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined, {
+    retainRounds: 1,
+  });
+  try {
+    // The page is there for a team, with or without a trailing slash, and the lobby links to it.
+    for (const path of ["/teams/gnomads", "/teams/gnomads/"]) {
+      const page = await fetch(`${srv.base}${path}`);
+      assertEquals(page.status, 200);
+      assertStringIncludes(page.headers.get("content-type")!, "text/html");
+      assertStringIncludes(await page.text(), "Clan page");
+    }
+    assertStringIncludes(await (await fetch(`${srv.base}/`)).text(), 'href="/teams/${');
+
+    // Before any round the profile is the team on the starter clan, with no rounds.
+    const fresh = (await getJson(`${srv.base}/api/teams/gnomads`)).body;
+    assertEquals(fresh.team, "gnomads");
+    assertEquals(fresh.activeVersion, 0);
+    assertEquals(fresh.roundsPlayed, 0);
+    assertEquals(fresh.rounds, []);
+    assertEquals(fresh.ladder.team, "gnomads");
+    assertEquals(fresh.teamsOnLadder, 4);
+
+    await runRound(srv.base);
+    const up = await fetch(`${srv.base}/api/clan`, {
+      method: "PUT",
+      headers: { authorization: "Bearer tok-gnomads" },
+      body: VALID_CLAN,
+    });
+    assertEquals(up.status, 200);
+    await up.body?.cancel();
+    const second = await runRound(srv.base);
+
+    // Rounds come newest first, each with the version that played, and the scores of a
+    // round stay when its game files are gone.
+    const profile = (await getJson(`${srv.base}/api/teams/gnomads`)).body;
+    assertEquals(profile.activeVersion, 1);
+    assertEquals(profile.currentRound, 2);
+    assertEquals(profile.roundsPlayed, 2);
+    assertEquals(
+      profile.rounds.map((r: { round: number; version: number; retained: boolean }) => [
+        r.round,
+        r.version,
+        r.retained,
+      ]),
+      [[2, 1, true], [1, 0, false]],
+    );
+    assertEquals(profile.ladder.gamesPlayed, 8);
+
+    // Each round lists the team's four games, as the round itself has them.
+    for (const round of profile.rounds) {
+      assertEquals(round.games.length, 4);
+      assertEquals(round.gamesPlayed, 4);
+      let points = 0;
+      for (const game of round.games) {
+        assertEquals(game.teams[game.seat], "gnomads");
+        assertEquals(game.stashes.length, 4);
+        points += game.points[game.seat];
+      }
+      assertEquals(points, round.points);
+    }
+    const latest = profile.rounds[0].games[0];
+    const played = second.games.find((g: { id: string }) => g.id === latest.gameId);
+    assertEquals(latest.game, played.game);
+    assertEquals(latest.stashes, played.stashes);
+    assertEquals(latest.versions[latest.seat], 1);
+
+    // It says nothing the public API does not say elsewhere: no token, no source, no paths,
+    // and none of the figures that are left for the teams to work out from the archive.
+    const text = JSON.stringify(profile);
+    assert(!text.includes("tok-gnomads"));
+    assert(!text.includes(srv.dataDir));
+    assert(!text.includes("does-not-exist-at-runtime"));
+    for (const removed of ["stashOverTime", "economy", "movement", "fights", "timing", "errors"]) {
+      assert(!text.includes(`"${removed}"`), removed);
+    }
+
+    // No page and no profile for a name that is not a team, a house clan included.
+    for (const path of ["/teams/nobody", "/api/teams/nobody", "/api/teams/house-starter"]) {
+      const res = await getJson(`${srv.base}${path}`);
+      assertEquals(res.status, 404);
+      assert(res.body.hint);
+    }
+    const post = await fetch(`${srv.base}/api/teams/gnomads`, { method: "POST" });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
 Deno.test("a team added through the admin API is remembered across a restart, with its clan", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-teams-" });
   const admin = { authorization: "Bearer admin-secret" };
