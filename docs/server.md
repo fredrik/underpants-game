@@ -218,7 +218,7 @@ Example (shortened):
 
 ### 12. Thinner feedback
 
-**Decision:** per team and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong.
+**Decision:** per team and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong, cut to its first 40 characters. Only the listed errors are built; the rest are counted from what the engine already counted, so a clan that sends thousands of bad keys a turn costs the server nothing more at the end of the game.
 
 Stash over time, the economy breakdown, movement efficiency, knockouts, recruits, turn timing and the rich per-team round summaries are gone from every endpoint. All of it can be derived from the archive, and doing that is the teams' work. The ladder stays as it was.
 

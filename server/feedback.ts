@@ -12,6 +12,14 @@ export const MAX_ERRORS = 20;
 
 const ACTIONS = ["north", "east", "south", "west", "stay", "pickup", "drop"];
 
+/** At most this many characters of a key or an action are quoted in an error message. */
+export const MAX_QUOTED = 40;
+
+/** Cuts text that a clan chose down to `MAX_QUOTED` characters, marking the cut. */
+function quoted(text: string): string {
+  return text.length > MAX_QUOTED ? `${text.slice(0, MAX_QUOTED)}...` : text;
+}
+
 /** One thing that went wrong in a team's clan in one turn. */
 export type ClanError = {
   turn: number;
@@ -86,36 +94,44 @@ export function recordingPlayer(runner: ClanRunner, into: TurnError[]): Player {
   };
 }
 
-/** The ignored parts of one clan's orders in one turn, with what was wrong with each. */
+/**
+ * The first `limit` ignored parts of one clan's orders, in turn order, with
+ * what was wrong with each. It stops there: a clan can send thousands of bad
+ * keys every turn, and the engine has counted them all already.
+ */
 function ignoredOrderErrors(
   replay: Replay,
   frames: Frame[],
   clan: number,
+  limit: number,
 ): ClanError[] {
   const errors: ClanError[] = [];
-  replay.turns.forEach((turn, t) => {
-    const actions = turn[clan]?.orders?.actions as Record<string, unknown> | undefined;
-    if (!actions || typeof actions !== "object") return;
+  for (let t = 0; t < replay.turns.length && errors.length < limit; t++) {
+    const actions = replay.turns[t][clan]?.orders?.actions as Record<string, unknown> | undefined;
+    if (!actions || typeof actions !== "object") continue;
     const awake = new Set(frames[t].gnomes.filter((g) => g.clan === clan).map((g) => g.id));
-    for (const [key, value] of Object.entries(actions)) {
+    for (const key in actions) {
+      if (!Object.hasOwn(actions, key)) continue;
+      if (errors.length >= limit) break;
+      const value = actions[key];
       const id = /^[1-9][0-9]{0,8}$/.test(key) ? Number(key) : null;
       if (id === null || !awake.has(id)) {
         errors.push({
           turn: t + 1,
           kind: "unknown-gnome",
-          message: `"${key}" is not the id of one of your gnomes on the map this turn`,
+          message: `"${quoted(key)}" is not the id of one of your gnomes on the map this turn`,
         });
       } else if (typeof value !== "string" || !ACTIONS.includes(value)) {
         errors.push({
           turn: t + 1,
           kind: "invalid-action",
-          message: `gnome ${key} got ${JSON.stringify(value)}, which is not one of ${
+          message: `gnome ${key} got ${quoted(JSON.stringify(value))}, which is not one of ${
             ACTIONS.join(", ")
           }`,
         });
       }
     }
-  });
+  }
   return errors;
 }
 
@@ -131,14 +147,17 @@ export function teamFeedback(
   const full = feedback(replay, frames);
   const stashes = full.map((c) => c.stash);
   return full.map((c) => {
-    const errors: ClanError[] = [
-      ...(turnErrors[c.clan] ?? []).map((e): ClanError => ({
-        turn: e.turn,
-        kind: e.status === "ok" ? "invalid" : e.status,
-        message: e.message,
-      })),
-      ...ignoredOrderErrors(replay, frames, c.clan),
-    ].sort((a, b) => a.turn - b.turn);
+    const turnErrs = (turnErrors[c.clan] ?? []).map((e): ClanError => ({
+      turn: e.turn,
+      kind: e.status === "ok" ? "invalid" : e.status,
+      message: e.message,
+    }));
+    // Both lists are in turn order, so the first MAX_ERRORS of the two
+    // together come from the first MAX_ERRORS of each.
+    const errors = [...turnErrs, ...ignoredOrderErrors(replay, frames, c.clan, MAX_ERRORS)]
+      .sort((a, b) => a.turn - b.turn)
+      .slice(0, MAX_ERRORS);
+    const total = turnErrs.length + c.ignoredOrders.unknownGnome + c.ignoredOrders.invalidAction;
     return {
       clan: c.clan,
       team: c.team,
@@ -147,8 +166,8 @@ export function teamFeedback(
       stash: c.stash,
       turns: c.turns,
       ignoredOrders: c.ignoredOrders,
-      errors: errors.slice(0, MAX_ERRORS),
-      moreErrors: Math.max(0, errors.length - MAX_ERRORS),
+      errors,
+      moreErrors: Math.max(0, total - errors.length),
     };
   });
 }
