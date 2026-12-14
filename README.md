@@ -43,7 +43,7 @@ Every clan runs in its own sandboxed process on the real time budget. A game wri
 | `viewer/` | The terminal renderer, and the browser page with its event stream. |
 | `server/` | The contestant HTTP server: upload preflight, matchmaking, round scheduler, rolling ladder, big-screen lobby, and a clan page for every team. |
 | `clans/` | The starter clan, reference clans and a bench that plays many games. |
-| `starter-kit/` | What the teams get. Not built yet. |
+| `starter-kit/` | A pointer to the starter kit, which is what the teams get. It is its own repo, `knowit-solutions-cocreate/underpants-game-starter-kit`. |
 
 ## Docs
 

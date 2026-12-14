@@ -6,8 +6,16 @@ import { type ClanFeedback, feedback } from "../play/feedback.ts";
 import { localPlayer, type Player, playGame } from "../play/play_game.ts";
 import { replayFrames } from "../play/replay.ts";
 import { playOne } from "./bench.ts";
+import type { Orders as StarterOrders, State as StarterState } from "./starter.ts";
 
 type Clan = (state: State) => Orders;
+
+// The starter clan stands on its own: it is handed to the teams as it is, so it
+// declares the shapes it gets and returns instead of importing them. These
+// lines stop compiling when its copy and the engine's types no longer agree.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+const _starterState: Same<State, StarterState> = true;
+const _starterOrders: Same<Orders, StarterOrders> = true;
 const path = (name: string) => new URL(`./${name}.ts`, import.meta.url).pathname;
 
 /**
