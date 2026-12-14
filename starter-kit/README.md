@@ -8,11 +8,9 @@ Everything a team needs to build a clan of gnomes and send it out to haul underp
 
 1. Pick a team name. It is what the ladder shows: 1 to 32 lowercase letters, digits, `-` or `_`.
 
-2. Get the join code from the organizer. A team needs it to register.
+2. Start your agent in this directory and tell it:
 
-3. Start your agent in this directory and tell it:
-
-   > Read PROMPT.md and take charge of our clan. Our team is called my-team, and the join code is the-join-code.
+   > Read PROMPT.md and take charge of our clan. Our team is called my-team.
 
 Then tell it what kind of clan you want, and watch the ladder.
 

@@ -48,11 +48,11 @@ The clan that counts is the one active at the freeze, playing on maps it has nev
 Do this once, when the team has no token. It takes one request, and the team plays from the next round.
 
 1. **The name:** use `$TEAM` if it is set. Otherwise ask the team what they want to be called. The name is theirs to choose, and it is what the ladder shows on the big screen. It is 1 to 32 lowercase letters, digits, `-` or `_`, and starts with a letter or a digit. Names that start with `house-` are reserved.
-2. **The join code:** registering needs a join code, which the organizer gives out in the room. If the team has not told you the code, ask them for it. `curl -s http://localhost:8080/api | jq .status.registration` says whether registration is `open`.
+2. **The join code:** registering needs a join code. It is `e35c18f52a69`. `curl -s http://localhost:8080/api | jq .status.registration` says whether registration is `open`.
 3. **Register:**
 
    ```sh
-   curl -s -X POST http://localhost:8080/api/teams -d '{"name": "my-team", "code": "the-join-code"}' | jq
+   curl -s -X POST http://localhost:8080/api/teams -d '{"name": "my-team", "code": "e35c18f52a69"}' | jq
    ```
 
 4. **Keep the token:** the answer holds the team's `token`. The server shows it this once and cannot show it again, so write it to `team.env` before you do anything else:
@@ -68,7 +68,7 @@ What registering answers:
 
 - **`201`:** the team is registered, and the answer holds its token.
 - **`400`:** the name cannot be used. `error` says why.
-- **`403`:** the join code is wrong or missing, the server is full, or this server does not let teams register themselves. `error` says which. For a wrong code, ask the team to check it with the organizer. For the last two, the team has to talk to the organizer.
+- **`403`:** the join code is wrong or missing, the server is full, or this server does not let teams register themselves. `error` says which. If the code above is turned down, the organizer has changed it: ask the team to get the new one. For the last two, the team has to talk to the organizer.
 - **`409`:** the name is taken. Ask the team for another. If they registered under it earlier, ask for the token they got then. A lost token can only be replaced by the organizer.
 - **`423`:** registration is closed for the final.
 
