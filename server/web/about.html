@@ -87,6 +87,10 @@
       border-color: #56b4e9;
       color: #e8eaf0;
     }
+    a.pill[aria-current="page"] {
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
 
     main {
       max-width: 760px;
@@ -279,8 +283,10 @@
         </div>
       </a>
       <nav class="header-links">
-        <a class="pill" href="/">Ladder</a>
+        <a class="pill" href="/about" aria-current="page">About</a>
         <a class="pill" href="/welcome">Welcome</a>
+        <a class="pill" href="/clan">Your Clan</a>
+        <a class="pill" href="/live">Live</a>
         <a class="pill" href="/api">API</a>
       </nav>
     </header>
@@ -470,11 +476,15 @@
 
       <section class="onward" aria-label="Where to go next">
         <a href="/welcome">
-          <strong>Get started &rarr;</strong>
+          <strong>Welcome &rarr;</strong>
           <span>What to do next, step by step, from the starter kit to the ladder.</span>
         </a>
-        <a href="/">
-          <strong>Lobby &amp; ladder &rarr;</strong>
+        <a href="/clan">
+          <strong>Your clan &rarr;</strong>
+          <span>How your own clan is doing, round by round.</span>
+        </a>
+        <a href="/live">
+          <strong>Live ladder &rarr;</strong>
           <span>The live ladder, the featured game and every game of the latest rounds.</span>
         </a>
         <a href="/api">

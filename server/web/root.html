@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Underpants Game</title>
+    <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: #111318;
+      color: #e8eaf0;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    a {
+      color: #56b4e9;
+      text-decoration: none;
+    }
+    main {
+      max-width: 40rem;
+      margin: 0 auto;
+      padding: 3rem 1.4rem;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 2rem;
+      color: inherit;
+    }
+    .gnome-badge {
+      width: 44px;
+      height: 44px;
+      background-image: url("/sprites/gnomes.png");
+      background-size: 1200% 400%;
+      background-position: 90.9% 0%;
+      background-repeat: no-repeat;
+      image-rendering: pixelated;
+      flex: none;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 0.75rem;
+    }
+    li a {
+      display: block;
+      padding: 1rem 1.2rem;
+      background: #161922;
+      border: 1px solid #262c38;
+      border-radius: 8px;
+    }
+    li a:hover {
+      border-color: #56b4e9;
+    }
+    .title {
+      display: block;
+      font-size: 1.1rem;
+      font-weight: 600;
+    }
+    .what {
+      display: block;
+      color: #9aa3b5;
+      font-size: 0.9rem;
+    }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a class="brand" href="/">
+        <span class="gnome-badge" aria-hidden="true"></span>
+        <h1>Underpants Game</h1>
+      </a>
+      <ul>
+        <li>
+          <a href="/about">
+            <span class="title">About</span>
+            <span class="what">The game, the setup and the rules in short.</span>
+          </a>
+        </li>
+        <li>
+          <a href="/welcome">
+            <span class="title">Welcome</span>
+            <span class="what">What to do next, and how to join with a team.</span>
+          </a>
+        </li>
+        <li>
+          <a href="/clan">
+            <span class="title">Your clan</span>
+            <span class="what">How your own clan is doing, round by round.</span>
+          </a>
+        </li>
+        <li>
+          <a href="/live">
+            <span class="title">Live ladder</span>
+            <span class="what">The standings, the current round and its featured game.</span>
+          </a>
+        </li>
+        <li>
+          <a href="/api">
+            <span class="title">API</span>
+            <span class="what">The game's API index, for agents and curl.</span>
+          </a>
+        </li>
+      </ul>
+    </main>
+  </body>
+</html>

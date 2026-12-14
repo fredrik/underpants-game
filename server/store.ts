@@ -33,6 +33,29 @@ type RememberedTeams = {
   teams: Record<string, { tokenHash: string }>;
 };
 
+/** Who is on which team, as kept in `members.json`: a person's login email to their team. */
+type RememberedMembers = {
+  version: 1;
+  members: Record<string, string>;
+};
+
+/** A team is a handful of people. The cap keeps a stolen token from filling the disk. */
+export const MAX_TEAM_MEMBERS = 12;
+
+// Longer than any real address (RFC 5321 caps a path at 256).
+const MAX_EMAIL_LENGTH = 320;
+const EMAIL_RE = /^[^\s@<>"'`]+@[^\s@<>"'`]+\.[^\s@<>"'`]+$/;
+
+/**
+ * An email address as the members list keeps it: trimmed and in lower case,
+ * since a login may spell it either way. Null if it is not an address.
+ */
+export function normalizeEmail(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const email = raw.trim().toLowerCase();
+  return email.length <= MAX_EMAIL_LENGTH && EMAIL_RE.test(email) ? email : null;
+}
+
 export function isValidTeamName(name: string): boolean {
   return TEAM_NAME_RE.test(name);
 }
@@ -112,6 +135,8 @@ export class ServerStore {
   #remembered = new Map<string, string>(); // team added while running -> sha256(token)
   #rememberedWrite: Promise<void> = Promise.resolve();
   #claiming = new Set<string>(); // names being registered by claimTeam right now
+  #members = new Map<string, string>(); // a person's email -> their team
+  #membersWrite: Promise<void> = Promise.resolve();
   #ledgers = new Map<string, TeamLedger>();
   #rounds: RoundSummary[] = [];
   #games = new Map<string, GameSummary>();
@@ -160,6 +185,7 @@ export class ServerStore {
 
     await store.#loadRounds();
     await store.#loadRememberedTeams();
+    await store.#loadMembers();
     // After the remembered teams, so a configured team's token wins.
     await store.#loadBacklog();
     await store.#loadCounters();
@@ -217,6 +243,86 @@ export class ServerStore {
     });
     this.#rememberedWrite = write.catch(() => {});
     return write;
+  }
+
+  get #membersPath(): string {
+    return `${this.dataDir}/members.json`;
+  }
+
+  async #loadMembers(): Promise<void> {
+    let text: string;
+    try {
+      text = await Deno.readTextFile(this.#membersPath);
+    } catch (e) {
+      if (e instanceof Deno.errors.NotFound) return;
+      throw e;
+    }
+    // As with the teams: a file that cannot be read stops the server, so that
+    // it does not start as one that has forgotten who is on which team.
+    let raw: RememberedMembers;
+    try {
+      raw = JSON.parse(text);
+    } catch (e) {
+      throw new Error(`${this.#membersPath} is not valid JSON: ${e}`);
+    }
+    for (const [email, team] of Object.entries(raw?.members ?? {})) {
+      if (normalizeEmail(email) !== email || typeof team !== "string" || !isValidTeamName(team)) {
+        throw new Error(`${this.#membersPath} has an invalid entry for "${email}"`);
+      }
+      this.#members.set(email, team);
+    }
+  }
+
+  /** Writes the members as they stand when the write starts, one write after another. */
+  #saveMembers(): Promise<void> {
+    const write = this.#membersWrite.then(async () => {
+      const doc: RememberedMembers = { version: 1, members: {} };
+      for (const email of [...this.#members.keys()].sort()) {
+        doc.members[email] = this.#members.get(email)!;
+      }
+      await atomicWrite(this.#membersPath, JSON.stringify(doc, null, 2) + "\n");
+    });
+    this.#membersWrite = write.catch(() => {});
+    return write;
+  }
+
+  /** The team a person is on, by their normalized email, or null. */
+  teamOfMember(email: string): string | null {
+    const team = this.#members.get(email);
+    return team !== undefined && this.hasTeam(team) ? team : null;
+  }
+
+  /** A team's members, by email, in alphabetical order. */
+  membersOf(team: string): string[] {
+    return [...this.#members].filter(([, t]) => t === team).map(([email]) => email).sort();
+  }
+
+  /**
+   * Puts a person on a team. A person is on one team at a time. With `move`,
+   * someone on another team leaves it, and `movedFrom` names that team;
+   * without it the answer is `elsewhere` and nothing changes. Answers `full`
+   * if the team already has `MAX_TEAM_MEMBERS` people.
+   */
+  async addMember(
+    team: string,
+    email: string,
+    options: { move?: boolean } = {},
+  ): Promise<{ added: boolean; movedFrom: string | null } | "full" | "elsewhere"> {
+    const before = this.teamOfMember(email);
+    if (before === team) return { added: false, movedFrom: null };
+    if (before !== null && !options.move) return "elsewhere";
+    if (this.membersOf(team).length >= MAX_TEAM_MEMBERS) return "full";
+    this.#members.set(email, team);
+    await this.#saveMembers();
+    return { added: true, movedFrom: before };
+  }
+
+  /** Takes a person off a team. False if they were not on it. */
+  async removeMember(team: string, email: string): Promise<boolean> {
+    if (this.#members.get(email) !== team) return false;
+    this.#members.delete(email);
+    await this.#saveMembers();
+    return true;
   }
 
   async #loadRounds(): Promise<void> {

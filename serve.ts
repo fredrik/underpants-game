@@ -9,7 +9,6 @@
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
-import { parseLogoutUrl } from "./server/welcome.ts";
 import { patternLaundry } from "./engine/pattern/laundry.ts";
 import { plainMap, RoundCoordinator } from "./server/rounds.ts";
 import { DEFAULT_RETAIN_ROUNDS, ServerStore } from "./server/store.ts";
@@ -45,7 +44,6 @@ const DEMO_TEAMS: TeamConfig[] = [
 
 const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
 const JOIN_CODE_ENV = "UNDERPANTS_JOIN_CODE";
-const LOGOUT_URL_ENV = "UNDERPANTS_LOGOUT_URL";
 const SHOW_JOIN_CODE_ENV = "UNDERPANTS_SHOW_JOIN_CODE";
 // The day is planned for 5 to 10 teams, and every team adds a game to each round.
 const DEFAULT_MAX_TEAMS = 10;
@@ -69,7 +67,6 @@ const USAGE = `usage: deno task serve [options]
   --join-code CODE     a code a team must send to register itself (default: none)
   --no-self-registration  teams cannot register themselves through POST /api/teams
   --no-demo-teams      start with no teams when none are given, and let them register
-  --logout-url URL     an http(s) URL the welcome page (/welcome) links to as "Log out" (default: no link)
   --show-join-code     show the join code on the welcome page to logged-in people (default: off);
                        only behind a login proxy, see below
   --run-first          play round 1 immediately on startup
@@ -81,8 +78,7 @@ public address.
 
 The admin token can also come from the environment, as ${ADMIN_TOKEN_ENV}, which
 keeps it out of the process list. --admin-token wins when both are set.
-The join code can come from ${JOIN_CODE_ENV} in the same way, and the log-out URL
-from ${LOGOUT_URL_ENV}.
+The join code can come from ${JOIN_CODE_ENV} in the same way.
 
 --show-join-code shows the join code on /welcome to any request that carries an
 X-Auth-Request-Email header. The server cannot tell a real login's header from one
@@ -139,7 +135,6 @@ let adminToken: string | undefined;
 let selfRegistration = true;
 let maxTeams = DEFAULT_MAX_TEAMS;
 let joinCode: string | undefined;
-let logoutUrl: string | undefined;
 let showJoinCode: boolean | undefined;
 let demoTeams = true;
 let runFirst = false;
@@ -195,8 +190,6 @@ while (args.length) {
     if (maxTeams < 1) fail("--max-teams must be at least 1");
   } else if (arg === "--join-code") {
     joinCode = next();
-  } else if (arg === "--logout-url") {
-    logoutUrl = next();
   } else if (arg === "--show-join-code") {
     showJoinCode = true;
   } else if (arg === "--no-self-registration") {
@@ -226,11 +219,6 @@ adminToken ??= Deno.env.get(ADMIN_TOKEN_ENV) || undefined;
 Deno.env.delete(ADMIN_TOKEN_ENV);
 joinCode ??= Deno.env.get(JOIN_CODE_ENV) || undefined;
 Deno.env.delete(JOIN_CODE_ENV);
-logoutUrl ??= Deno.env.get(LOGOUT_URL_ENV) || undefined;
-Deno.env.delete(LOGOUT_URL_ENV);
-if (logoutUrl !== undefined && parseLogoutUrl(logoutUrl) === null) {
-  fail(`the log-out URL must be an absolute http:// or https:// URL, got "${logoutUrl}"`);
-}
 if (showJoinCode === undefined) {
   const raw = Deno.env.get(SHOW_JOIN_CODE_ENV) ?? "";
   if (raw === "1" || raw === "true") showJoinCode = true;
@@ -278,7 +266,6 @@ const handler = createServerHandler({
   adminToken,
   selfRegistration: selfRegistration ? { maxTeams, joinCode } : undefined,
   signal: stop.signal,
-  logoutUrl,
   showJoinCode,
 });
 
@@ -290,13 +277,12 @@ const server = Deno.serve(
     onListen(addr) {
       const base = `http://${addr.hostname}:${addr.port}`;
       console.log(`Underpants Game server listening at ${base}`);
-      console.log(`  lobby:    ${base}/`);
-      const welcomeNotes = [
-        ...(logoutUrl ? ["with a log-out link"] : []),
-        ...(showJoinCode && joinCode ? ["shows the join code to logged-in people"] : []),
-      ];
+      console.log(`  root:     ${base}/`);
+      console.log(`  lobby:    ${base}/live`);
       console.log(
-        `  welcome:  ${base}/welcome${welcomeNotes.length ? ` (${welcomeNotes.join(", ")})` : ""}`,
+        `  welcome:  ${base}/welcome${
+          showJoinCode && joinCode ? " (shows the join code to logged-in people)" : ""
+        }`,
       );
       console.log(`  api:      ${base}/api`);
       console.log(`  data dir: ${dataDir}`);

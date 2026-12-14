@@ -38,6 +38,10 @@
       display: flex;
       align-items: center;
       gap: 0.75rem;
+      color: inherit;
+    }
+    a.brand:hover {
+      text-decoration: none;
     }
     .gnome-badge {
       width: 44px;
@@ -402,14 +406,15 @@
   </head>
   <body>
     <header>
-      <div class="brand">
+      <a class="brand" href="/">
         <span class="gnome-badge" aria-hidden="true"></span>
         <div>
           <h1>Underpants Game</h1>
-          <p
-            class="tagline">Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit</p>
+          <p class="tagline">
+            Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit
+          </p>
         </div>
-      </div>
+      </a>
       <div class="clock">
         <span id="carry-pill" class="pill">Carry cap 1</span>
         <span id="round-pill" class="pill">Round 0</span>
@@ -475,8 +480,8 @@
       <pre id="curl-help"></pre>
     </details>
     <p class="newcomer">
-      New here? <a href="/welcome">Start with the welcome page</a>, or read
-      <a href="/about">about the game</a>.
+      New here? Read <a href="/about">about the game</a>, start with
+      <a href="/welcome">the welcome page</a>, or find <a href="/clan">your clan</a>.
     </p>
 
     <script>

@@ -1,7 +1,7 @@
 // The welcome page (`GET /welcome`): where people land after the login in
 // front of the public server. It is the static file web/welcome.html with a
-// few markers filled in on the server: the greeting, who is logged in, how a
-// team registers on this server, and the log-out link.
+// few markers filled in on the server: the greeting, who is logged in and how
+// a team registers on this server.
 //
 // Who is logged in comes from the `X-Auth-Request-Email` header, which the
 // login proxy sets. Without that proxy anyone can send it, so it is used for
@@ -36,21 +36,6 @@ export function fillMarkers(template: string, values: Record<string, string>): s
   return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (marker, key: string) => values[key] ?? marker);
 }
 
-/**
- * The log-out URL as given to `--logout-url`, or null if it is not an absolute
- * http(s) URL. Anything else, such as a `javascript:` URL, is never linked to.
- */
-export function parseLogoutUrl(raw: string | undefined): string | null {
-  if (!raw) return null;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
-}
-
 /** The email address from the login proxy's header, or null if there is none to show. */
 export function loggedInEmail(req: Request): string | null {
   const email = req.headers.get(AUTH_EMAIL_HEADER)?.trim() ?? "";
@@ -78,8 +63,6 @@ export function greetingName(email: string): string | null {
 export type WelcomeContext = {
   /** From `X-Auth-Request-Email`; display only. */
   email: string | null;
-  /** Already checked with `parseLogoutUrl`. */
-  logoutUrl: string | null;
   /** Whether teams register themselves here, and whether that needs a join code. */
   selfRegistration: boolean;
   joinCodeRequired: boolean;
@@ -120,9 +103,6 @@ export async function renderWelcome(ctx: WelcomeContext): Promise<string> {
     greeting: name ? `Welcome to the burrows, ${escapeHtml(name)}!` : "Welcome to the burrows!",
     who: ctx.email
       ? `<span class="who">Logged in as <strong>${escapeHtml(ctx.email)}</strong></span>`
-      : "",
-    logout: ctx.logoutUrl
-      ? `<a class="logout" href="${escapeHtml(ctx.logoutUrl)}">Log out</a>`
       : "",
     register: registerStep(ctx),
   };
