@@ -9,11 +9,15 @@ A turn-based game where clans of gnomes compete to haul underpants home, built f
 
 ## Starter kit
 
-`starter-kit/` is the only part of this repo the teams see. Everything else is behind the scenes.
+The starter kit is the only thing the teams get. Everything in this repo is behind the scenes.
 
-- It is published as its own repo with `git subtree split --prefix=starter-kit -b starter-kit-export`, which builds a branch holding only that directory and its history. Push that branch to the public repo.
-- The split carries the full message of every commit that touches `starter-kit/`. Commit kit changes on their own, with messages fit for the teams to read.
-- Nothing in `starter-kit/` may depend on files outside it. The teams get that directory and nothing else.
+- **Its own repo:** the kit is `git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git`, checked out at `~/code/knowit/underpants-game-starter-kit`. Clone it there if it is missing. Edit the kit there. `starter-kit/` in this repo holds only a pointer to it: never add kit files there.
+- **What it holds:** `README.md` for the team, `AGENTS.md` for the team's agent (the rules, the API and how to guide the team), and `clan.ts`, the starter clan. The team gets no script for what to say to the agent.
+- **The kit's `clan.ts`:** it is `clans/starter.ts` with the type import replaced by the types themselves, and nothing else changed. Those types are what a clan gets and returns, `State` and `Orders` and what they are built from in `engine/types.ts`, and the kit's `clan.ts` is the only place the teams get them. When the starter clan or those types change, change the kit's copy the same way, and run `deno check clan.ts` in the kit.
+- **Keep the two in step:** a change here that alters what the teams or their agents are told goes with a change to the kit, in the same task. That covers rules, numbers, endpoints, answers and status codes, the state and orders types, the feedback, the archive and the web pages. Before finishing a task here, check the kit against the change.
+- **And the other way:** when the kit changes, check that the welcome page, the about page and `docs/server.md` still agree with it.
+- **Commit messages:** the teams clone the kit, so they can read its history. Write its commit messages for them.
+- **No way back:** nothing in the kit may depend on this repo. The teams get the kit and nothing else.
 
 ## Worktrees
 
