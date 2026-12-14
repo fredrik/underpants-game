@@ -247,9 +247,6 @@
     .spark .pt {
       fill: #56b4e9;
     }
-    .spark .pt.last {
-      fill: #ffffff;
-    }
     .spark .hit {
       fill: transparent;
     }
@@ -576,12 +573,11 @@
       if (current.length) segments.push(current);
       const lines = segments.filter((seg) => seg.length > 1)
         .map((seg) => `<polyline class="line" points="${seg.join(" ")}"/>`).join("");
-      const lastIndex = points.findLastIndex((p) => p !== null);
       const dots = points.map((p, i) => {
         const half = step / 2 || W / 2;
         const label = p === null ? `Round ${rounds[i]}: did not play` : `Round ${rounds[i]}: ${p} points`;
         const dot = p === null ? "" :
-          `<circle class="pt${i === lastIndex ? " last" : ""}" cx="${x(i)}" cy="${y(p)}" r="${i === lastIndex ? 3 : 2}"/>`;
+          `<circle class="pt" cx="${x(i)}" cy="${y(p)}" r="2"/>`;
         return `<g><title>${label}</title><rect class="hit" x="${x(i) - half}" y="0" width="${half * 2}" height="${H}"/>${dot}</g>`;
       }).join("");
       return `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Points per round">` +
