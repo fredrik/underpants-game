@@ -8,7 +8,92 @@
 // keep memory in module variables between turns, but must cope with losing it:
 // a clan that crashes or runs out of time is restarted fresh mid-game.
 
-import type { Action, Direction, Orders, OwnGnome, State } from "../engine/types.ts";
+// ---------------------------------------------------------------------------
+// The shapes a clan gets and returns. A clan cannot import them, so they stay
+// in this file. They are exported so that your own scripts can use them.
+// ---------------------------------------------------------------------------
+
+/** A tile. x grows east and y grows south, from (0, 0) in the north-west corner. */
+export type Pos = { x: number; y: number };
+export type Direction = "north" | "east" | "south" | "west";
+/** `stay`, `pickup` and `drop` keep the gnome on its tile. */
+export type Action = Direction | "stay" | "pickup" | "drop";
+
+/** One of your gnomes, awake and on the map. */
+export type OwnGnome = Pos & {
+  id: number;
+  hp: number;
+  carrying: boolean;
+  /** How many underpants it carries, up to `carryCap`. */
+  carried: number;
+  /** True while it carries giant underpants. */
+  giant: boolean;
+};
+
+/** One of your gnomes asleep in the burrow after a knockout. */
+export type Sleeper = {
+  id: number;
+  /** The first turn it can wake. Later if it has to wait for a free tile or its turn. */
+  wakes: number;
+};
+
+/** Another clan's gnome in view. Its HP is hidden. */
+export type EnemyGnome = Pos & {
+  clan: number;
+  id: number;
+  carrying: boolean;
+  carried: number;
+  /** True while it carries giant underpants. */
+  giant: boolean;
+};
+
+/** Underpants lying on a tile. */
+export type Pile = Pos & { underpants: number };
+
+/** Giant underpants, on the ground (`carrier` null) or carried by a gnome. */
+export type Giant = Pos & { id: number; carrier: { clan: number; id: number } | null };
+
+export type State = {
+  // The same every turn.
+  /** The map is `size` × `size` tiles. */
+  size: number;
+  /** How many turns the game lasts. */
+  turns: number;
+  /** Your clan's seat, 0 to 3. Lists "by clan" are indexed by it. */
+  clan: number;
+  /** How many underpants one gnome can carry at once. */
+  carryCap: number;
+  /** Every clan's burrow, by clan. Yours is `burrows[clan]`. */
+  burrows: Pos[];
+  /** The game's number. Games are numbered in the order the server plays them. */
+  game: number;
+  /** Team names, by clan. Yours is `teams[clan]`. */
+  teams: string[];
+
+  // This turn.
+  /** The turn about to be played, counted from 1. */
+  turn: number;
+  /** Every clan's stash, by clan. */
+  stashes: number[];
+  gnomes: OwnGnome[];
+  sleeping: Sleeper[];
+
+  // In view this turn: the 13 × 13 square around each of your gnomes.
+  enemies: EnemyGnome[];
+  /** A tile in view that is not listed here is open. */
+  walls: Pos[];
+  /** A tile in view that is not listed here has no underpants. */
+  underpants: Pile[];
+  /** Every giant underpants in the game, in view or not. */
+  giants: Giant[];
+};
+
+export type Orders = {
+  /** One action per gnome id. A gnome that is left out stays. */
+  actions?: { [gnomeId: number]: Action };
+  /** Ask for a new gnome this turn. */
+  recruit?: boolean;
+};
 
 /** Recruit until the clan has this many gnomes, awake and asleep. */
 const RECRUIT_UP_TO = 5;
