@@ -482,6 +482,67 @@
       font-size: 0.82rem;
     }
 
+    /* The team's own error messages, shown with its token */
+    .unlock {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.75rem;
+      padding: 0.7rem 1.15rem;
+      border-top: 1px solid #242a36;
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+    .unlock form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .unlock input {
+      font: inherit;
+      font-size: 0.85rem;
+      color: #e8eaf0;
+      background: #0f1218;
+      border: 1px solid #394256;
+      border-radius: 6px;
+      padding: 0.25rem 0.5rem;
+      width: 17rem;
+      max-width: 100%;
+    }
+    .unlock .problem {
+      color: #ffd573;
+    }
+    .errors summary {
+      cursor: pointer;
+      font-size: 0.85rem;
+      color: #b4bccb;
+    }
+    .errors ol {
+      list-style: none;
+      margin: 0.5rem 0 0;
+      padding: 0;
+      display: grid;
+      gap: 0.5rem;
+    }
+    .errors .when {
+      font-size: 0.8rem;
+      color: #9aa3b5;
+    }
+    .errors pre {
+      margin: 0.2rem 0 0;
+      padding: 0.5rem 0.65rem;
+      background: #0f1218;
+      border: 1px solid #242a36;
+      border-radius: 6px;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #d6dde8;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 11rem;
+      overflow-y: auto;
+    }
+
     /* Tables */
     .table-wrap {
       overflow-x: auto;
@@ -606,6 +667,7 @@
         <div id="round-body" class="card-body">
           <div class="empty">Loading&hellip;</div>
         </div>
+        <div id="unlock" class="unlock"></div>
       </section>
 
       <section class="card">
@@ -635,7 +697,8 @@
     <script>
     // The clan page: one team's standing, its rounds and how each game went.
     // Everything shown is public API: /api/ladder, /api/teams/:team and
-    // /api/rounds/:round/teams/:team.
+    // /api/rounds/:round/teams/:team. The one exception is the clan's own error
+    // messages, which the last of these adds for a request with the team's token.
 
     const TEAM = decodeURIComponent(location.pathname.split("/").filter(Boolean)[1] ?? "");
     const SEAT_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
@@ -651,6 +714,17 @@
     let knownKey = "";
     let roundRender = 0;
     const roundDetails = new Map();
+
+    // The team's token, if its people have entered it here. It stays in this browser.
+    const TOKEN_KEY = `underpants-token:${TEAM}`;
+    let token = null;
+    try {
+      token = localStorage.getItem(TOKEN_KEY);
+    } catch {
+      // No storage: the token lasts until the page is closed.
+    }
+    let askingForToken = false;
+    let tokenProblem = "";
 
     // --- small helpers ---
 
@@ -1053,6 +1127,7 @@
     function gameCard(r, game) {
       const top = Math.max(1, ...game.stashes);
       const status = el("div", { class: "checks" });
+      const errors = el("div", {});
       const id = game.gameId;
       const node = el(
         "article",
@@ -1098,6 +1173,7 @@
           ),
         ),
         status,
+        errors,
         el(
           "div",
           { class: "game-links" },
@@ -1118,16 +1194,172 @@
             }),
         ),
       );
-      return { node, status, id };
+      return { node, status, errors, id };
     }
 
     async function loadRoundDetail(round) {
       if (!roundDetails.has(round)) {
-        const res = await fetch(`/api/rounds/${round}/teams/${encodeURIComponent(TEAM)}`);
+        const res = await fetch(`/api/rounds/${round}/teams/${encodeURIComponent(TEAM)}`, {
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+        });
         if (!res.ok) return null;
-        roundDetails.set(round, await res.json());
+        const detail = await res.json();
+        if (token && !detail.errorsShown) {
+          // The token has been replaced since it was entered here.
+          setToken(null, "The token kept in this browser no longer opens this team's messages.");
+        }
+        roundDetails.set(round, detail);
       }
       return roundDetails.get(round);
+    }
+
+    // --- the team's own error messages ---
+
+    const ERROR_KINDS = {
+      "timeout": "timed out",
+      "crash": "crashed",
+      "invalid": "gave no orders",
+      "out-of-time": "out of time",
+      "unknown-gnome": "order for an unknown gnome",
+      "invalid-action": "order with an invalid action",
+    };
+
+    /** A game's error messages, as the server gives them to the team itself. */
+    function errorList(fb) {
+      if (!fb.errors || fb.errors.length === 0) return null;
+      const all = fb.errors.length + (fb.moreErrors ?? 0);
+      return el(
+        "details",
+        { class: "errors", open: fb.errors.length <= 6 },
+        el("summary", {
+          text: all > fb.errors.length
+            ? `The first ${fb.errors.length} of ${fmt(all)} error messages`
+            : `${all} error ${all === 1 ? "message" : "messages"}`,
+        }),
+        el(
+          "ol",
+          {},
+          fb.errors.map((error) =>
+            el(
+              "li",
+              {},
+              el("div", {
+                class: "when",
+                text: `Turn ${error.turn} · ${ERROR_KINDS[error.kind] ?? error.kind}`,
+              }),
+              el("pre", { text: error.message }),
+            )
+          ),
+        ),
+      );
+    }
+
+    function setToken(value, problem = "") {
+      token = value;
+      tokenProblem = problem;
+      askingForToken = false;
+      try {
+        if (value) localStorage.setItem(TOKEN_KEY, value);
+        else localStorage.removeItem(TOKEN_KEY);
+      } catch {
+        // No storage: the token lasts until the page is closed.
+      }
+      roundDetails.clear();
+      renderUnlock();
+    }
+
+    async function tryToken(value) {
+      try {
+        const res = await fetch("/api/me", { headers: { authorization: `Bearer ${value}` } });
+        if (res.status === 401) return "The server does not know that token.";
+        if (!res.ok) return "The server could not check the token. Try again.";
+        if ((await res.json()).team !== TEAM) return "That is another team's token.";
+        return "";
+      } catch {
+        return "The server could not be reached. Try again.";
+      }
+    }
+
+    function renderUnlock() {
+      const box = $("unlock");
+      const show = (...kids) => box.replaceChildren(...kids.filter((kid) => kid !== null));
+      const problem = tokenProblem ? el("span", { class: "problem", text: tokenProblem }) : null;
+      if (token) {
+        show(
+          el("span", { text: "Showing this team's own error messages." }),
+          el("button", {
+            type: "button",
+            text: "Forget the token",
+            onclick: () => {
+              setToken(null);
+              if (profile) renderRound();
+            },
+          }),
+        );
+      } else if (!askingForToken) {
+        show(
+          el("span", {
+            text: "What went wrong in the clan's code, message by message, is for the team only.",
+          }),
+          el("button", {
+            type: "button",
+            text: "Show ours",
+            onclick: () => {
+              askingForToken = true;
+              tokenProblem = "";
+              renderUnlock();
+              box.querySelector("input").focus();
+            },
+          }),
+          problem,
+        );
+      } else {
+        const input = el("input", {
+          type: "password",
+          name: "token",
+          autocomplete: "off",
+          "aria-label": "Team token",
+          placeholder: "Team token",
+        });
+        const form = el(
+          "form",
+          {
+            onsubmit: async (e) => {
+              e.preventDefault();
+              const value = input.value.trim();
+              if (!value) return;
+              const failed = await tryToken(value);
+              if (failed) {
+                tokenProblem = failed;
+                renderUnlock();
+                box.querySelector("input").focus();
+              } else {
+                setToken(value);
+                if (profile) renderRound();
+              }
+            },
+          },
+          input,
+          el("button", { type: "submit", text: "Show" }),
+          el("button", {
+            type: "button",
+            text: "Cancel",
+            onclick: () => {
+              askingForToken = false;
+              tokenProblem = "";
+              renderUnlock();
+            },
+          }),
+        );
+        show(
+          form,
+          problem ??
+            el("span", {
+              text:
+                "The token is in team.env, where your agent keeps it. It stays in this browser until you forget it.",
+            }),
+        );
+      }
     }
 
     function renderRoundNav() {
@@ -1201,6 +1433,8 @@
         for (const key of Object.keys(ignored)) ignored[key] += game.feedback.ignoredOrders[key];
         const card = cards.find((c) => c.id === game.gameId);
         card?.status.replaceChildren(...turnChecks(game.feedback.turns, game.feedback.ignoredOrders));
+        const list = errorList(game.feedback);
+        if (card && list) card.errors.replaceChildren(list);
       }
       status.replaceChildren(...turnChecks(turns, ignored));
     }
@@ -1296,6 +1530,7 @@
     }
 
     $("team-name").textContent = TEAM;
+    renderUnlock();
     document.title = `${TEAM} — Underpants Game`;
 
     $("round-select").addEventListener("change", (e) => {

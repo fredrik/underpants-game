@@ -150,7 +150,7 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 - **Game numbers and team names:** every game has a number, counting up through the event in the order games are scheduled, and the clans see it and every clan's team name in their state.
 - **Visibility:** replays are public to all teams. Source is not.
 - **Agent spend:** not capped. There is no practical way to limit it.
-- **Clan page:** every team has a web page of its own, for the people at the laptops rather than the big screen. It shows the clan's place on the ladder, its points and stash in each round, the four games of a round with every clan's final stash and the turns the clan lost, and each uploaded version's averages, so the team can tell whether a change helped. It shows the feedback and no more: nothing a team is meant to work out from the event archive.
+- **Clan page:** every team has a web page of its own, for the people at the laptops rather than the big screen. It shows the clan's place on the ladder, its points and stash in each round, the four games of a round with every clan's final stash and the turns the clan lost, and each uploaded version's averages, so the team can tell whether a change helped. It shows the feedback and no more: nothing a team is meant to work out from the event archive. A team that enters its token on the page also sees its own error messages there.
 - **Viewer:** a web page with the ladder and a replay of one game per round, for the big screen. It shows frames that the engine derives by playing a replay back, each with the turn's events (hits, knockouts, deliveries). The replay's orders stay the source of truth, and the viewer sets the playback speed.
 
 ## Why TypeScript on Deno
