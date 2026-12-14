@@ -8,12 +8,13 @@ This document explains how the first contestant HTTP server (`serve.ts` + `serve
 
 ## Who This Server Serves
 
-During a 75-minute bolagshack, this server has two very different audiences at the exact same time:
+During a 75-minute bolagshack, this server has three very different audiences at the exact same time:
 
 1. **Impatient AI agents in terminals** running `curl` or `fetch` in a tight edit → upload → read-feedback → repeat loop, trying to squeeze 10–15 iterations into one hour.
 2. **Humans staring at a big screen** watching the rolling 5-round ladder climb and cheering as tiny pixel-art gnomes haul underpants home.
+3. **The teams at their laptops**, who steer the agent and want to see how their own clan did in the round that just finished, without reading JSON.
 
-Everything in `server/` flows from serving both cleanly from **one single Deno process** with **zero external dependencies**.
+Everything in `server/` flows from serving all three cleanly from **one single Deno process** with **zero external dependencies**.
 
 ```text
   Team's Agent (curl / fetch)              Big Screen / Browser
@@ -127,7 +128,7 @@ Everything in `server/` flows from serving both cleanly from **one single Deno p
 **Decision:** The existing pixel-art viewer (`viewer/browser/`) already uses relative paths (`EventSource("events")`, `viewer.js`, `sprites/*.png`). Rather than building a second viewer, we exported two tiny helpers (`serveViewerAsset`, `sseResponse`) from `viewer/stream.ts` and mounted the exact same viewer at `/games/:id/`.
 
 - `GET /games/:id` redirects (`302`) to `/games/:id/` (preserving `?turn=N&view=M` query parameters!) so relative URLs always resolve cleanly.
-- `GET /` serves the Big-Screen Lobby (`server/web/index.html`): dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and links to watch it and to its events and replay while the round is still kept.
+- `GET /` serves the Big-Screen Lobby (`server/web/index.html`): dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and per-round point pills, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and links to watch it and to its events and replay while the round is still kept. A team's name on the ladder links to its clan page (decision 14).
 
 ---
 
@@ -239,6 +240,21 @@ const MAP = plainMap;
 
 ---
 
+### 14. A clan page per team (`/teams/:team`)
+
+**Decision:** Every team has a page at `/teams/<name>`, and the ladder on the lobby links to it. It is the round feedback for people: the agent reads the JSON, and the team reads the page (`server/web/clan.html`).
+
+- **What it shows:** the clan's place on the ladder, a bar per round with the points it took and a mark where each new version first played, and one round read closely. A round opens with what to check after an upload (turns lost and ignored orders), then its points and stash against the round before, then its four games: every clan's final stash, the team's place, and links to the replay from the clan's own view, the events and the replay file. A table at the foot gives each uploaded version's averages, which is what a team needs when it picks the version to have active at the freeze.
+- **The feedback and no more:** the page shows what decision 12 left in the feedback, and none of what it took out. Stash over time, the economy, fights and timing are still the teams' to work out from the archive.
+- **It follows the rounds:** the page shows the latest round and moves on when a new one is done. Picking an older round holds it there until the team asks for the latest again.
+- **Scores outlive the game files:** points, stashes and places come from the round summaries, which are kept all event. The turn figures and the links to a round's games go when the round expires (decision 11), and the page says so.
+- **Public, with one thing behind the token:** the page shows what the public API serves to anyone, so it asks for no token, and a team can look at a rival's page just as it can watch a rival's replay. The clan's own error messages are the exception, as they are in the API (decision 12). A team that enters its token on its page sees them under each game: the turn, what went wrong, and the message with its stack. The page checks the token against `GET /api/me`, refuses another team's, and keeps it in that browser's local storage under the team's name until the team forgets it. It is sent only to this server, as the `Authorization` header the agent already sends.
+- **The name is in the URL:** the agent knows the team's name and hands its people the link, and the link can be passed around the team.
+- **One request for the history:** `GET /api/teams/:team` gives the team's ladder row and its latest 60 rounds, about what the day holds, each with the version that played and the team's four games. How the turns went in a round comes from `GET /api/rounds/:round/teams/:team`.
+- **Self-contained, like the lobby:** one HTML file with its styles and script inline, no build step and nothing from the network.
+
+---
+
 ## HTTP API Reference
 
 ### Public Endpoints
@@ -246,6 +262,7 @@ const MAP = plainMap;
 | Method & Path | Description |
 |---|---|
 | `GET /` | Big-screen Web Lobby & Ladder (returns API index JSON if `Accept: application/json`). |
+| `GET /teams/:team` | A team's clan page: its standing, each round it played with its four games, and its versions side by side. |
 | `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, archive line format and retention, and live server status (including `nextGame`). |
 | `GET /api/health` | Health check (`ok`, `phase`, `round`, `carryCap`, `roundInProgress`, `frozen`, `uptimeMs`). |
 | `GET /api/ladder` | Rolling ladder standings, active `carryCap`, round-by-round points, rank trends, featured game, next round timestamp. |
@@ -253,6 +270,7 @@ const MAP = plainMap;
 | `GET /api/rounds/latest` | Summary of the latest completed round (`carryCap`, games with game numbers, stashes and points, per-team points for the ladder, `retained`). |
 | `GET /api/rounds/:round` | Summary of round `:round`. |
 | `GET /api/rounds/:round/teams/:team` | One team's feedback for round `:round` (or `latest`): per game `points`, `rank`, `stash`, `turns`, `ignoredOrders`; with that team's bearer token also its `errors` messages. `410` once the round has expired. |
+| `GET /api/teams/:team` | One team's public profile: active version, ladder row, and its latest 60 rounds, newest first, each with the version that played, points, average stash, `retained`, and the team's games (seat, teams, versions, stashes and points by seat). |
 | `GET /api/games/:id` | Summary (game number, `carryCap`, teams, stashes, points) and links for one game; `expired: true` once its files are gone. |
 | `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `game`, `laundry`, `config.carryCap`) (immutable; `410` once expired). |
 | `GET /api/games/:id/feedback` | Public feedback for all 4 clans in that game: points, rank, stash, turn statuses and ignored order counts (immutable; `410` once expired). |

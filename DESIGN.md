@@ -150,6 +150,7 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 - **Game numbers and team names:** every game has a number, counting up through the event in the order games are scheduled, and the clans see it and every clan's team name in their state.
 - **Visibility:** replays are public to all teams. Source is not.
 - **Agent spend:** not capped. There is no practical way to limit it.
+- **Clan page:** every team has a web page of its own, for the people at the laptops rather than the big screen. It shows the clan's place on the ladder, its points and stash in each round, the four games of a round with every clan's final stash and the turns the clan lost, and each uploaded version's averages, so the team can tell whether a change helped. It shows the feedback and no more: nothing a team is meant to work out from the event archive. A team that enters its token on the page also sees its own error messages there.
 - **Viewer:** a web page with the ladder and a replay of one game per round, for the big screen. It shows frames that the engine derives by playing a replay back, each with the turn's events (hits, knockouts, deliveries). The replay's orders stay the source of truth, and the viewer sets the playback speed.
 
 ## Why TypeScript on Deno
@@ -172,7 +173,7 @@ Clans talk to the engine as JSON over stdin and stdout, so the engine does not d
 - An Azure VM with 16 virtual CPUs, started for the dry run and for the day. The laptop is for development and is the fallback.
 - The server is also packaged as a container image (`Containerfile`), so the VM and the laptop can run the same thing. The image is built where it runs. There is no registry and no CI.
 - A game needs four cores while its clans think. How many games the VM can run side by side without the time budget becoming unfair is measured at the dry run. Even two at a time finishes a full round of 10 games in under 20 seconds.
-- The server serves the ladder, the replays, the event archive (`/api/archive`), the browser replay viewer (`/games/:id/`), registration (`POST /api/teams`) and the upload endpoint (`PUT /api/clan`) over one public address.
+- The server serves the ladder, the replays, the event archive (`/api/archive`), the browser replay viewer (`/games/:id/`), the clan pages (`/teams/:team`), registration (`POST /api/teams`) and the upload endpoint (`PUT /api/clan`) over one public address.
 - Registration needs no token, so it is bounded: the server holds at most 10 teams unless told otherwise, it can ask for a join code that the organizer shows in the room, and it closes when the clans are frozen. The organizer can still add a team or replace a lost token through the admin API.
 - Archive files, replays and per-game feedback older than the last 10 rounds are deleted after each round and answer `410 Gone`; the backlog, round summaries and the ladder stay.
 - Uploads run a synchronous sandboxed turn-1 preflight via `ClanRunner`: broken uploads fail fast (`422`) with diagnostics and never overwrite the team's previous working clan.

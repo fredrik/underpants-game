@@ -153,6 +153,41 @@ export type LadderSnapshot = {
   standings: LadderEntry[];
 };
 
+/** One of a team's games in a round, as the round's summary has it. */
+export type TeamProfileGame = {
+  gameId: string;
+  game: number | null;
+  /** The seat the team played in (0..3). */
+  seat: number;
+  /** By seat. */
+  teams: string[];
+  versions: number[];
+  stashes: number[];
+  points: number[];
+};
+
+/** One team's public page of facts: where it stands and how its rounds went. */
+export type TeamProfile = {
+  team: string;
+  activeVersion: number;
+  lastUploadAt: string;
+  /** The team's row on the rolling ladder. */
+  ladder: LadderEntry | null;
+  /** How many teams the ladder ranks. */
+  teamsOnLadder: number;
+  currentRound: number;
+  /** How many rounds the team has played in all. */
+  roundsPlayed: number;
+  /** The team's latest rounds, newest first. At most 60 of them. */
+  rounds: (TeamRoundSummary & {
+    round: number;
+    finishedAt: string;
+    /** False once the round's replays, events and per-game feedback are gone. */
+    retained: boolean;
+    games: TeamProfileGame[];
+  })[];
+};
+
 /** Stored feedback wrapper for a single game. */
 export type GameFeedbackDocument = {
   gameId: string;

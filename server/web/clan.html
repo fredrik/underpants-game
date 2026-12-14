@@ -1,0 +1,1568 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Clan page — Underpants Game</title>
+    <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: #111318;
+      color: #e8eaf0;
+      font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    a {
+      color: #56b4e9;
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+    [hidden] {
+      display: none !important;
+    }
+
+    /* Header, as on the lobby page */
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 1rem;
+      padding: 1rem 1.8rem;
+      background: #161922;
+      border-bottom: 1px solid #262c38;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      color: inherit;
+    }
+    .brand:hover {
+      text-decoration: none;
+    }
+    .gnome-badge {
+      width: 44px;
+      height: 44px;
+      background-image: url("/sprites/gnomes.png");
+      background-size: 1200% 400%;
+      background-position: 90.9% 0%;
+      background-repeat: no-repeat;
+      image-rendering: pixelated;
+      flex: none;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .brand .tagline {
+      margin: 0;
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+    .clock {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: #1f2430;
+      border: 1px solid #333b4c;
+      color: #c9cfdb;
+    }
+    .pill.live {
+      background: #0f3a2c;
+      border-color: #009e73;
+      color: #7df3c9;
+    }
+    .pill.running {
+      background: #3d2c0a;
+      border-color: #e69f00;
+      color: #ffd573;
+    }
+    .pill.frozen {
+      background: #3b1c24;
+      border-color: #e05263;
+      color: #ff9ba7;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    #countdown {
+      font-variant-numeric: tabular-nums;
+      font-weight: 650;
+      color: #e8eaf0;
+      min-width: 11ch;
+      text-align: right;
+    }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      gap: 1.4rem;
+      padding: 1.2rem 1.8rem 2.5rem;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+
+    /* Who this is and where it stands */
+    .clan-head {
+      display: grid;
+      grid-template-columns: minmax(240px, 1fr) minmax(0, 2.2fr);
+      gap: 1.4rem;
+      align-items: end;
+    }
+    @media (max-width: 900px) {
+      .clan-head {
+        grid-template-columns: 1fr;
+      }
+    }
+    .back {
+      font-size: 0.85rem;
+    }
+    .eyebrow {
+      margin: 0.6rem 0 0;
+      font-size: 0.75rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #7d8699;
+      font-weight: 650;
+    }
+    .clan-head h2 {
+      margin: 0;
+      font-size: 2.2rem;
+      line-height: 1.15;
+      color: #ffffff;
+      overflow-wrap: anywhere;
+    }
+    .clan-meta {
+      margin: 0.3rem 0 0;
+      color: #9aa3b5;
+      font-size: 0.9rem;
+    }
+
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 0.75rem;
+    }
+    .tile {
+      background: #1d222e;
+      border: 1px solid #2b3242;
+      border-radius: 9px;
+      padding: 0.7rem 0.9rem;
+      min-width: 0;
+    }
+    .tile .label {
+      font-size: 0.72rem;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: #7d8699;
+      font-weight: 650;
+    }
+    .tile .value {
+      font-size: 1.55rem;
+      font-weight: 750;
+      color: #ffffff;
+      line-height: 1.25;
+    }
+    .tile .value small {
+      font-size: 0.85rem;
+      font-weight: 500;
+      color: #8c95a8;
+    }
+    .tile .sub {
+      font-size: 0.8rem;
+      color: #8c95a8;
+    }
+    .delta {
+      font-weight: 700;
+    }
+    .round-tiles {
+      grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+    }
+    .delta.good {
+      color: #00c48c;
+    }
+    .delta.bad {
+      color: #ff6b6b;
+    }
+    .delta.flat {
+      color: #7d8699;
+    }
+
+    .card {
+      background: #171b24;
+      border: 1px solid #262c38;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      padding: 0.85rem 1.15rem;
+      border-bottom: 1px solid #242a36;
+      background: #1a1f2a;
+    }
+    .card-head h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #b4bccb;
+    }
+    .card-head .meta {
+      font-size: 0.82rem;
+      color: #8c95a8;
+    }
+    .card-body {
+      padding: 1rem 1.15rem;
+    }
+    .empty {
+      color: #8c95a8;
+      padding: 0.5rem 0;
+    }
+    .ver {
+      font-size: 0.72rem;
+      padding: 0.08rem 0.42rem;
+      border-radius: 4px;
+      background: #242b3a;
+      color: #9aa3b5;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: nowrap;
+    }
+    .ver.active {
+      background: #123247;
+      color: #a9dcf7;
+    }
+
+    /* Charts */
+    .chart {
+      width: 100%;
+    }
+    .chart svg {
+      display: block;
+      overflow: visible;
+    }
+    .chart text {
+      font: 11px system-ui, -apple-system, "Segoe UI", sans-serif;
+      fill: #8c95a8;
+      font-variant-numeric: tabular-nums;
+    }
+    .chart .grid {
+      stroke: #252b37;
+      stroke-width: 1;
+    }
+    .chart .axis {
+      stroke: #343c4d;
+      stroke-width: 1;
+    }
+    .chart-cap {
+      font-size: 0.8rem;
+      color: #8c95a8;
+      margin-bottom: 0.35rem;
+    }
+    .round-bar {
+      fill: #56b4e9;
+      opacity: 0.5;
+    }
+    .round-slot:hover .round-bar {
+      opacity: 0.8;
+    }
+    .round-slot.selected .round-bar {
+      opacity: 1;
+    }
+    .round-slot {
+      cursor: pointer;
+    }
+    #tip {
+      position: fixed;
+      z-index: 10;
+      pointer-events: none;
+      background: #0f1218;
+      border: 1px solid #333b4c;
+      border-radius: 8px;
+      padding: 0.5rem 0.7rem;
+      font-size: 0.82rem;
+      box-shadow: 0 6px 18px #0009;
+      max-width: 280px;
+    }
+    #tip .tip-title {
+      color: #9aa3b5;
+      margin-bottom: 0.25rem;
+    }
+    #tip .tip-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    #tip .tip-row .name {
+      color: #9aa3b5;
+      margin-right: auto;
+    }
+    #tip .tip-row strong {
+      color: #ffffff;
+      font-variant-numeric: tabular-nums;
+      padding-left: 0.9rem;
+    }
+    /* The chosen round */
+    .round-nav {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    select,
+    button {
+      font: inherit;
+      font-size: 0.85rem;
+      color: #e8eaf0;
+      background: #232936;
+      border: 1px solid #394256;
+      border-radius: 6px;
+      padding: 0.25rem 0.6rem;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) {
+      background: #2b3344;
+    }
+    button:disabled {
+      color: #5e6678;
+      cursor: default;
+    }
+    .checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.9rem;
+      min-height: 2rem;
+    }
+    .game .checks {
+      margin: 0;
+    }
+    .check {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.45rem;
+      padding: 0.3rem 0.7rem;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      border: 1px solid #2b3242;
+      background: #1d222e;
+      color: #c9cfdb;
+    }
+    .check .icon {
+      font-weight: 800;
+    }
+    .check.ok .icon {
+      color: #00c48c;
+    }
+    .check.warn {
+      background: #3d2c0a;
+      border-color: #e69f00;
+      color: #ffd573;
+    }
+    .games {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr));
+      gap: 0.9rem;
+      margin-top: 1rem;
+    }
+    .game {
+      background: #1d222e;
+      border: 1px solid #2b3242;
+      border-radius: 9px;
+      padding: 0.8rem 0.95rem;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+    }
+    .game-top {
+      display: flex;
+      align-items: baseline;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+    .game-top .id {
+      color: #e8eaf0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700;
+    }
+    .game-top .result {
+      margin-left: auto;
+      color: #e8eaf0;
+      font-weight: 700;
+    }
+    .seats {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: minmax(0, max-content) minmax(48px, 1fr) max-content max-content;
+      gap: 0.3rem 0.6rem;
+      align-items: center;
+      font-size: 0.86rem;
+      color: #b4bccb;
+    }
+    .seats li {
+      display: contents;
+    }
+    .seats .who {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      min-width: 0;
+    }
+    .seats .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .seats .bar {
+      display: block;
+      height: 8px;
+      min-width: 2px;
+      border-radius: 0 4px 4px 0;
+      opacity: 0.5;
+    }
+    .seats .stash {
+      text-align: right;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .seats .pts {
+      color: #8c95a8;
+      font-size: 0.78rem;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    .seats li.own {
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .seats li.own .bar {
+      opacity: 1;
+    }
+    .seats li.own .pts {
+      font-weight: 400;
+    }
+    .game-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.9rem;
+      font-size: 0.82rem;
+    }
+
+    /* The team's own error messages, shown with its token */
+    .unlock {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.75rem;
+      padding: 0.7rem 1.15rem;
+      border-top: 1px solid #242a36;
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+    .unlock form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .unlock input {
+      font: inherit;
+      font-size: 0.85rem;
+      color: #e8eaf0;
+      background: #0f1218;
+      border: 1px solid #394256;
+      border-radius: 6px;
+      padding: 0.25rem 0.5rem;
+      width: 17rem;
+      max-width: 100%;
+    }
+    .unlock .problem {
+      color: #ffd573;
+    }
+    .errors summary {
+      cursor: pointer;
+      font-size: 0.85rem;
+      color: #b4bccb;
+    }
+    .errors ol {
+      list-style: none;
+      margin: 0.5rem 0 0;
+      padding: 0;
+      display: grid;
+      gap: 0.5rem;
+    }
+    .errors .when {
+      font-size: 0.8rem;
+      color: #9aa3b5;
+    }
+    .errors pre {
+      margin: 0.2rem 0 0;
+      padding: 0.5rem 0.65rem;
+      background: #0f1218;
+      border: 1px solid #242a36;
+      border-radius: 6px;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #d6dde8;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 11rem;
+      overflow-y: auto;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th,
+    td {
+      padding: 0.5rem 0.8rem;
+      text-align: right;
+      border-bottom: 1px solid #222733;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    th:first-child,
+    td:first-child,
+    th.left,
+    td.left {
+      text-align: left;
+    }
+    th {
+      font-size: 0.72rem;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: #7d8699;
+      font-weight: 650;
+    }
+    tr:last-child td {
+      border-bottom: 0;
+    }
+    tr.selected td {
+      background: #1d2533;
+    }
+    td .muted,
+    .muted {
+      color: #8c95a8;
+    }
+    td button {
+      min-width: 3.4rem;
+    }
+    details.all-rounds {
+      border-top: 1px solid #242a36;
+    }
+    details.all-rounds summary {
+      cursor: pointer;
+      padding: 0.7rem 1.15rem;
+      color: #b4bccb;
+      font-size: 0.88rem;
+    }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/">
+        <span class="gnome-badge" aria-hidden="true"></span>
+        <div>
+          <h1>Underpants Game</h1>
+          <p class="tagline">
+            Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit
+          </p>
+        </div>
+      </a>
+      <div class="clock">
+        <span id="round-pill" class="pill">Round 0</span>
+        <span id="status-pill" class="pill live"><span class="dot"></span>Live</span>
+        <span id="countdown">Waiting&hellip;</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="clan-head">
+        <div>
+          <a class="back" href="/">&larr; Ladder</a>
+          <p class="eyebrow">Clan page</p>
+          <h2 id="team-name"></h2>
+          <p id="clan-meta" class="clan-meta">Loading&hellip;</p>
+        </div>
+        <div id="standing" class="tiles"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Rounds</h2>
+          <span id="rounds-meta" class="meta"></span>
+        </div>
+        <div class="card-body">
+          <div
+            class="chart-cap">Points per round, out of 3 per game. Click a round to read it.</div>
+          <div id="rounds-chart" class="chart"></div>
+        </div>
+        <details class="all-rounds">
+          <summary>Every round as a table</summary>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Round</th>
+                  <th class="left">Version</th>
+                  <th>Points</th>
+                  <th>Avg stash</th>
+                  <th>Places in its games</th>
+                </tr>
+              </thead>
+              <tbody id="rounds-body"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 id="round-title">Round feedback</h2>
+          <div class="round-nav">
+            <button id="older" type="button">&lsaquo; Older</button>
+            <select id="round-select" aria-label="Choose round"></select>
+            <button id="newer" type="button">Newer &rsaquo;</button>
+            <button id="latest" type="button" hidden>Follow latest</button>
+          </div>
+        </div>
+        <div id="round-body" class="card-body">
+          <div class="empty">Loading&hellip;</div>
+        </div>
+        <div id="unlock" class="unlock"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Versions</h2>
+          <span class="meta">Averages over the rounds each version played</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Version</th>
+                <th>Rounds</th>
+                <th>Points / round</th>
+                <th>Avg stash</th>
+                <th>First places</th>
+              </tr>
+            </thead>
+            <tbody id="versions-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <div id="tip" hidden></div>
+
+    <script>
+    // The clan page: one team's standing, its rounds and how each game went.
+    // Everything shown is public API: /api/ladder, /api/teams/:team and
+    // /api/rounds/:round/teams/:team. The one exception is the clan's own error
+    // messages, which the last of these adds for a request with the team's token.
+
+    const TEAM = decodeURIComponent(location.pathname.split("/").filter(Boolean)[1] ?? "");
+    const SEAT_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
+    const SVG_NS = "http://www.w3.org/2000/svg";
+
+    const $ = (id) => document.getElementById(id);
+    const tip = $("tip");
+
+    let ladder = null;
+    let profile = null;
+    let selectedRound = null;
+    let followLatest = true;
+    let knownKey = "";
+    let roundRender = 0;
+    const roundDetails = new Map();
+
+    // The team's token, if its people have entered it here. It stays in this browser.
+    const TOKEN_KEY = `underpants-token:${TEAM}`;
+    let token = null;
+    try {
+      token = localStorage.getItem(TOKEN_KEY);
+    } catch {
+      // No storage: the token lasts until the page is closed.
+    }
+    let askingForToken = false;
+    let tokenProblem = "";
+
+    // --- small helpers ---
+
+    function setProps(node, props) {
+      for (const [key, value] of Object.entries(props)) {
+        if (value === null || value === undefined || value === false) continue;
+        if (key === "text") node.textContent = value;
+        else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+        else node.setAttribute(key, value === true ? "" : value);
+      }
+    }
+    function addKids(node, kids) {
+      for (const kid of kids.flat()) {
+        if (kid !== null && kid !== undefined && kid !== false) node.append(kid);
+      }
+      return node;
+    }
+    /** An HTML element. Text always goes in as text, never as markup. */
+    function el(tag, props = {}, ...kids) {
+      const node = document.createElement(tag);
+      setProps(node, props);
+      return addKids(node, kids);
+    }
+    /** An SVG element. */
+    function sv(tag, props = {}, ...kids) {
+      const node = document.createElementNS(SVG_NS, tag);
+      setProps(node, props);
+      return addKids(node, kids);
+    }
+
+    function fmt(n, digits = 1) {
+      if (typeof n !== "number" || !Number.isFinite(n)) return "–";
+      return n.toLocaleString("en", { maximumFractionDigits: digits });
+    }
+    const points = (n) => `${fmt(n)} ${n === 1 ? "pt" : "pts"}`;
+    function ordinal(n) {
+      if (n % 100 >= 11 && n % 100 <= 13) return `${n}th`;
+      return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+    }
+    const isHouse = (team) => team.startsWith("house-");
+
+    function ago(iso) {
+      const sec = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+      if (!Number.isFinite(sec)) return "";
+      if (sec < 60) return "just now";
+      if (sec < 3600) return `${Math.floor(sec / 60)} min ago`;
+      if (sec < 86400) return `${Math.floor(sec / 3600)} h ago`;
+      return `${Math.floor(sec / 86400)} d ago`;
+    }
+
+    // A game's place is 1 for the biggest stash. Clans level on stash share the best place among them.
+    const placeOf = (game) => 1 + game.stashes.filter((s) => s > game.stashes[game.seat]).length;
+    const placeShared = (game) => game.stashes.filter((s) => s === game.stashes[game.seat]).length > 1;
+    const placeText = (game) => `${placeShared(game) ? "shared " : ""}${ordinal(placeOf(game))}`;
+    const firstPlaces = (round) => round.games.filter((game) => placeOf(game) === 1).length;
+    const placesText = (round) => round.games.map((game) => ordinal(placeOf(game))).join(" · ");
+
+    const lostTurns = (turns) => turns.invalid + turns.timeout + turns.crash + turns.outOfTime;
+    const ignoredOrders = (ignored) => ignored.unknownGnome + ignored.invalidAction;
+
+    function showTip(kids, x, y) {
+      tip.replaceChildren(...kids);
+      tip.hidden = false;
+      const box = tip.getBoundingClientRect();
+      let left = x + 14;
+      let top = y + 14;
+      if (left + box.width > innerWidth - 8) left = x - box.width - 14;
+      if (top + box.height > innerHeight - 8) top = y - box.height - 14;
+      tip.style.left = `${Math.max(8, left)}px`;
+      tip.style.top = `${Math.max(8, top)}px`;
+    }
+    function hideTip() {
+      tip.hidden = true;
+    }
+    function tipRow(name, value) {
+      return el(
+        "div",
+        { class: "tip-row" },
+        el("span", { class: "name", text: name }),
+        el("strong", { text: value }),
+      );
+    }
+
+    // --- the clock, as on the lobby page ---
+
+    function updateCountdown() {
+      const countdown = $("countdown");
+      if (!ladder) return;
+      if (ladder.roundInProgress) {
+        countdown.textContent = "Playing round…";
+      } else if (!ladder.nextRoundAt) {
+        countdown.textContent = "Manual mode";
+      } else {
+        const sec = Math.max(0, Math.ceil((Date.parse(ladder.nextRoundAt) - Date.now()) / 1000));
+        countdown.textContent = `Next in ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+      }
+    }
+
+    function renderClock() {
+      $("round-pill").textContent = `Round ${ladder.currentRound}`;
+      const pill = $("status-pill");
+      const [cls, label] = ladder.frozen
+        ? ["frozen", "Burrows Sealed"]
+        : ladder.roundInProgress
+        ? ["running", "Running"]
+        : ["live", "Live"];
+      pill.className = `pill ${cls}`;
+      pill.replaceChildren(el("span", { class: "dot" }), label);
+      updateCountdown();
+    }
+
+    // --- who this is and where it stands ---
+
+    function tile(label, value, sub) {
+      return el(
+        "div",
+        { class: "tile" },
+        el("div", { class: "label", text: label }),
+        el("div", { class: "value" }, value),
+        sub ? el("div", { class: "sub" }, sub) : null,
+      );
+    }
+
+    function renderStanding() {
+      const row = ladder?.standings.find((entry) => entry.team === TEAM) ?? profile.ladder;
+      const teams = ladder?.standings.length ?? profile.teamsOnLadder;
+      const activeRounds = profile.rounds.filter((r) => r.version === profile.activeVersion);
+      const since = activeRounds.length
+        ? `playing since round ${activeRounds[activeRounds.length - 1].round}`
+        : ladder?.frozen
+        ? "has not played a round"
+        : "plays from the next round";
+      $("clan-meta").replaceChildren(
+        el("span", { class: "ver active", text: `v${profile.activeVersion}` }),
+        profile.activeVersion === 0
+          ? ` active, the starter clan, ${since}.`
+          : ` active, ${since}. Uploaded ${ago(profile.lastUploadAt)}.`,
+      );
+
+      const tiles = [];
+      if (row) {
+        let trend = el("span", { class: "delta flat", text: "no change" });
+        if (row.trend > 0) trend = el("span", { class: "delta good", text: `▲ up ${row.trend}` });
+        if (row.trend < 0) trend = el("span", { class: "delta bad", text: `▼ down ${-row.trend}` });
+        tiles.push(
+          tile(
+            "Ladder place",
+            [ordinal(row.rank), " ", el("small", { text: `of ${teams}` })],
+            row.gamesPlayed === 0
+              ? "no games played yet"
+              : row.trend === null
+              ? "first round on the ladder"
+              : [trend, " since the round before"],
+          ),
+          tile(
+            "Ladder points",
+            fmt(row.points),
+            `${row.gamesPlayed} games in the last ${ladder?.windowRounds ?? 5} rounds`,
+          ),
+          tile("Points per game", fmt(row.avgPointsPerGame, 2), "3 is a win, 0 is last"),
+          tile("Avg stash", fmt(row.avgStash), "underpants per game, same rounds"),
+        );
+      }
+      $("standing").replaceChildren(...tiles);
+    }
+
+    // --- every round at a glance ---
+
+    function selectRound(round, follow = false) {
+      selectedRound = round;
+      followLatest = follow;
+      renderRoundsChart();
+      renderRoundsTable();
+      renderRound();
+    }
+
+    function renderRoundsChart() {
+      const box = $("rounds-chart");
+      const rounds = [...profile.rounds].reverse();
+      $("rounds-meta").textContent = profile.roundsPlayed > rounds.length
+        ? `Latest ${rounds.length} of ${profile.roundsPlayed} rounds played`
+        : `${profile.roundsPlayed} played`;
+      if (rounds.length === 0) {
+        box.replaceChildren(el("div", { class: "empty", text: "No rounds played yet." }));
+        return;
+      }
+
+      const width = Math.max(280, box.clientWidth);
+      const height = 176;
+      const m = { left: 30, right: 10, top: 22, bottom: 26 };
+      const plotW = width - m.left - m.right;
+      const plotH = height - m.top - m.bottom;
+      const top = Math.max(...rounds.map((r) => r.gamesPlayed * 3), 3);
+      const step = Math.max(3, Math.ceil(top / 12) * 3);
+      const band = Math.min(40, plotW / rounds.length);
+      const barW = Math.max(2, Math.min(24, band - 2));
+      const y = (v) => m.top + plotH - (v / top) * plotH;
+      const base = y(0);
+
+      const svg = sv("svg", { width, height, role: "img" });
+      svg.setAttribute(
+        "aria-label",
+        `Points per round for ${TEAM}. The table under the chart holds the same figures.`,
+      );
+      for (let v = 0; v <= top; v += step) {
+        svg.append(
+          sv("line", {
+            class: v === 0 ? "axis" : "grid",
+            x1: m.left,
+            x2: width - m.right,
+            y1: y(v),
+            y2: y(v),
+          }),
+          sv("text", { x: m.left - 6, y: y(v) + 4, "text-anchor": "end", text: String(v) }),
+        );
+      }
+
+      // Where a new version first played, so a change in the bars has a cause.
+      rounds.forEach((r, i) => {
+        if (i > 0 && rounds[i - 1].version === r.version) return;
+        const x = m.left + i * band;
+        let run = 1;
+        while (i + run < rounds.length && rounds[i + run].version === r.version) run++;
+        if (i > 0) svg.append(sv("line", { class: "grid", x1: x, x2: x, y1: m.top - 14, y2: base }));
+        if (run * band >= 26) {
+          svg.append(sv("text", { x: x + 4, y: m.top - 6, text: `v${r.version}` }));
+        }
+      });
+
+      const labelEvery = Math.max(1, Math.ceil(34 / band));
+      const selectedIndex = rounds.findIndex((r) => r.round === selectedRound);
+      rounds.forEach((r, i) => {
+        const x = m.left + i * band;
+        const cx = x + band / 2;
+        const selected = i === selectedIndex;
+        const slot = sv("g", { class: selected ? "round-slot selected" : "round-slot" });
+        const h = base - y(r.points);
+        if (h >= 1) {
+          const left = cx - barW / 2;
+          const radius = Math.min(4, barW / 2, h);
+          slot.append(sv("path", {
+            class: "round-bar",
+            d: `M${left},${base} V${base - h + radius} Q${left},${base - h} ${left + radius},${
+              base - h
+            } ` +
+              `H${left + barW - radius} Q${left + barW},${base - h} ${left + barW},${
+                base - h + radius
+              } V${base} Z`,
+          }));
+        } else {
+          slot.append(
+            sv("rect", { x: cx - barW / 2, y: base - 2, width: barW, height: 2, fill: "#4a5368" }),
+          );
+        }
+        if (selected) {
+          slot.append(
+            sv("path", {
+              d: `M${cx - 4},${base + 8} L${cx},${base + 3} L${cx + 4},${base + 8} Z`,
+              fill: "#e8eaf0",
+            }),
+          );
+        }
+        const nearSelected = selectedIndex >= 0 && Math.abs(i - selectedIndex) * band < 30;
+        if (selected || ((rounds.length - 1 - i) % labelEvery === 0 && !nearSelected)) {
+          const label = sv("text", {
+            x: cx,
+            y: height - 4,
+            "text-anchor": "middle",
+            text: String(r.round),
+          });
+          if (selected) label.setAttribute("style", "fill:#ffffff;font-weight:700");
+          slot.append(label);
+        }
+        const hit = sv("rect", {
+          x,
+          y: m.top,
+          width: band,
+          height: plotH + m.bottom,
+          fill: "transparent",
+        });
+        hit.addEventListener("pointermove", (e) =>
+          showTip(
+            [
+              el("div", { class: "tip-title", text: `Round ${r.round} · v${r.version}` }),
+              tipRow("Points", `${fmt(r.points)} of ${r.gamesPlayed * 3}`),
+              tipRow("Avg stash", fmt(r.avgStash)),
+              tipRow("Places", placesText(r)),
+            ],
+            e.clientX,
+            e.clientY,
+          ));
+        hit.addEventListener("pointerleave", hideTip);
+        hit.addEventListener("click", () => selectRound(r.round, r.round === profile.rounds[0].round));
+        slot.append(hit);
+        svg.append(slot);
+      });
+      box.replaceChildren(svg);
+    }
+
+    function numberCell(value) {
+      return el("td", { text: value });
+    }
+
+    function renderRoundsTable() {
+      $("rounds-body").replaceChildren(...profile.rounds.map((r) =>
+        el(
+          "tr",
+          { class: r.round === selectedRound ? "selected" : null },
+          el(
+            "td",
+            {},
+            el("button", {
+              type: "button",
+              text: String(r.round),
+              "aria-label": `Read round ${r.round}`,
+              onclick: () => selectRound(r.round, r.round === profile.rounds[0].round),
+            }),
+          ),
+          el("td", { class: "left" }, el("span", { class: "ver", text: `v${r.version}` })),
+          numberCell(`${fmt(r.points)} / ${r.gamesPlayed * 3}`),
+          numberCell(fmt(r.avgStash)),
+          numberCell(placesText(r)),
+        )
+      ));
+    }
+
+    // --- one round, read closely ---
+
+    function delta(now, before) {
+      const change = now - before;
+      const size = fmt(Math.abs(change));
+      if (size === "0") return el("span", { class: "delta flat", text: "same" });
+      return el("span", {
+        class: `delta ${change > 0 ? "good" : "bad"}`,
+        text: `${change > 0 ? "▲" : "▼"} ${size}`,
+      });
+    }
+
+    function check(ok, text) {
+      return el(
+        "span",
+        { class: ok ? "check ok" : "check warn" },
+        el("span", { class: "icon", "aria-hidden": "true", text: ok ? "✓" : "!" }),
+        el("span", { text }),
+      );
+    }
+
+    /** What to look at first after an upload: turns the clan lost, and orders the engine ignored. */
+    function turnChecks(turns, ignored) {
+      const lost = lostTurns(turns);
+      const asked = turns.ok + lost;
+      const lostParts = [
+        [turns.timeout, "timed out"],
+        [turns.crash, "crashed"],
+        [turns.invalid, "gave no orders"],
+        [turns.outOfTime, "out of time"],
+      ].filter(([count]) => count > 0).map(([count, what]) => `${fmt(count)} ${what}`);
+      const ignoredParts = [
+        [ignored.unknownGnome, "for a gnome the clan does not have"],
+        [ignored.invalidAction, "with an action that does not exist"],
+      ].filter(([count]) => count > 0).map(([count, what]) => `${fmt(count)} ${what}`);
+      return [
+        check(
+          lost === 0,
+          lost === 0
+            ? `All ${fmt(asked)} turns answered`
+            : `Gnomes stood still on ${fmt(lost)} of ${fmt(asked)} turns: ${lostParts.join(", ")}`,
+        ),
+        check(
+          ignoredParts.length === 0,
+          ignoredParts.length === 0
+            ? "No ignored orders"
+            : `Ignored orders: ${ignoredParts.join(", ")}`,
+        ),
+      ];
+    }
+
+    function roundTiles(r, prev) {
+      const versus = prev
+        ? ` vs round ${prev.round}${prev.version === r.version ? "" : ` (v${prev.version})`}`
+        : null;
+      return el(
+        "div",
+        { class: "tiles round-tiles" },
+        tile(
+          "Points",
+          [fmt(r.points), " ", el("small", { text: `of ${r.gamesPlayed * 3}` })],
+          prev ? [delta(r.points, prev.points), versus] : null,
+        ),
+        tile("Avg stash", fmt(r.avgStash), prev ? [delta(r.avgStash, prev.avgStash), versus] : null),
+        tile(
+          "First places",
+          [String(firstPlaces(r)), " ", el("small", { text: `of ${r.games.length} games` })],
+          placesText(r),
+        ),
+      );
+    }
+
+    /** One game: every clan's final stash as a bar, this team's own picked out. */
+    function gameCard(r, game) {
+      const top = Math.max(1, ...game.stashes);
+      const status = el("div", { class: "checks" });
+      const errors = el("div", {});
+      const id = game.gameId;
+      const node = el(
+        "article",
+        { class: "game" },
+        el(
+          "div",
+          { class: "game-top" },
+          el("span", { class: "id", text: game.game ? `Game ${game.game}` : id }),
+          el("span", { text: `${game.game ? `${id} · ` : ""}seat ${game.seat + 1}` }),
+          el("span", {
+            class: "result",
+            text: `${placeText(game)} · ${points(game.points[game.seat])}`,
+          }),
+        ),
+        el(
+          "div",
+          {},
+          el("div", { class: "chart-cap", text: "Stash at the end" }),
+          el(
+            "ul",
+            { class: "seats" },
+            game.teams.map((team, seat) => {
+              const bar = el("span", { class: "bar" });
+              bar.style.width = `${(game.stashes[seat] / top) * 100}%`;
+              bar.style.background = SEAT_COLORS[seat % SEAT_COLORS.length];
+              return el(
+                "li",
+                { class: seat === game.seat ? "own" : null },
+                el(
+                  "span",
+                  { class: "who" },
+                  el("span", { class: "name", text: team }),
+                  el("span", {
+                    class: "ver",
+                    text: isHouse(team) ? "house" : `v${game.versions[seat]}`,
+                  }),
+                ),
+                el("span", { class: "track" }, bar),
+                el("span", { class: "stash", text: fmt(game.stashes[seat]) }),
+                el("span", { class: "pts", text: points(game.points[seat]) }),
+              );
+            }),
+          ),
+        ),
+        status,
+        errors,
+        el(
+          "div",
+          { class: "game-links" },
+          r.retained
+            ? [
+              el("a", {
+                href: `/games/${id}/?view=${game.seat + 1}`,
+                target: "_blank",
+                text: "Watch this clan's view ↗",
+              }),
+              el("a", { href: `/games/${id}/`, target: "_blank", text: "Whole map ↗" }),
+              el("a", { href: `/api/archive/games/${id}.ndjson`, target: "_blank", text: "Events" }),
+              el("a", { href: `/api/games/${id}/replay`, target: "_blank", text: "Replay" }),
+            ]
+            : el("span", {
+              class: "muted",
+              text: "Replay and events are gone: only the latest rounds are kept.",
+            }),
+        ),
+      );
+      return { node, status, errors, id };
+    }
+
+    async function loadRoundDetail(round) {
+      if (!roundDetails.has(round)) {
+        const res = await fetch(`/api/rounds/${round}/teams/${encodeURIComponent(TEAM)}`, {
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) return null;
+        const detail = await res.json();
+        if (token && !detail.errorsShown) {
+          // The token has been replaced since it was entered here.
+          setToken(null, "The token kept in this browser no longer opens this team's messages.");
+        }
+        roundDetails.set(round, detail);
+      }
+      return roundDetails.get(round);
+    }
+
+    // --- the team's own error messages ---
+
+    const ERROR_KINDS = {
+      "timeout": "timed out",
+      "crash": "crashed",
+      "invalid": "gave no orders",
+      "out-of-time": "out of time",
+      "unknown-gnome": "order for an unknown gnome",
+      "invalid-action": "order with an invalid action",
+    };
+
+    /** A game's error messages, as the server gives them to the team itself. */
+    function errorList(fb) {
+      if (!fb.errors || fb.errors.length === 0) return null;
+      const all = fb.errors.length + (fb.moreErrors ?? 0);
+      return el(
+        "details",
+        { class: "errors", open: fb.errors.length <= 6 },
+        el("summary", {
+          text: all > fb.errors.length
+            ? `The first ${fb.errors.length} of ${fmt(all)} error messages`
+            : `${all} error ${all === 1 ? "message" : "messages"}`,
+        }),
+        el(
+          "ol",
+          {},
+          fb.errors.map((error) =>
+            el(
+              "li",
+              {},
+              el("div", {
+                class: "when",
+                text: `Turn ${error.turn} · ${ERROR_KINDS[error.kind] ?? error.kind}`,
+              }),
+              el("pre", { text: error.message }),
+            )
+          ),
+        ),
+      );
+    }
+
+    function setToken(value, problem = "") {
+      token = value;
+      tokenProblem = problem;
+      askingForToken = false;
+      try {
+        if (value) localStorage.setItem(TOKEN_KEY, value);
+        else localStorage.removeItem(TOKEN_KEY);
+      } catch {
+        // No storage: the token lasts until the page is closed.
+      }
+      roundDetails.clear();
+      renderUnlock();
+    }
+
+    async function tryToken(value) {
+      try {
+        const res = await fetch("/api/me", { headers: { authorization: `Bearer ${value}` } });
+        if (res.status === 401) return "The server does not know that token.";
+        if (!res.ok) return "The server could not check the token. Try again.";
+        if ((await res.json()).team !== TEAM) return "That is another team's token.";
+        return "";
+      } catch {
+        return "The server could not be reached. Try again.";
+      }
+    }
+
+    function renderUnlock() {
+      const box = $("unlock");
+      const show = (...kids) => box.replaceChildren(...kids.filter((kid) => kid !== null));
+      const problem = tokenProblem ? el("span", { class: "problem", text: tokenProblem }) : null;
+      if (token) {
+        show(
+          el("span", { text: "Showing this team's own error messages." }),
+          el("button", {
+            type: "button",
+            text: "Forget the token",
+            onclick: () => {
+              setToken(null);
+              if (profile) renderRound();
+            },
+          }),
+        );
+      } else if (!askingForToken) {
+        show(
+          el("span", {
+            text: "What went wrong in the clan's code, message by message, is for the team only.",
+          }),
+          el("button", {
+            type: "button",
+            text: "Show ours",
+            onclick: () => {
+              askingForToken = true;
+              tokenProblem = "";
+              renderUnlock();
+              box.querySelector("input").focus();
+            },
+          }),
+          problem,
+        );
+      } else {
+        const input = el("input", {
+          type: "password",
+          name: "token",
+          autocomplete: "off",
+          "aria-label": "Team token",
+          placeholder: "Team token",
+        });
+        const form = el(
+          "form",
+          {
+            onsubmit: async (e) => {
+              e.preventDefault();
+              const value = input.value.trim();
+              if (!value) return;
+              const failed = await tryToken(value);
+              if (failed) {
+                tokenProblem = failed;
+                renderUnlock();
+                box.querySelector("input").focus();
+              } else {
+                setToken(value);
+                if (profile) renderRound();
+              }
+            },
+          },
+          input,
+          el("button", { type: "submit", text: "Show" }),
+          el("button", {
+            type: "button",
+            text: "Cancel",
+            onclick: () => {
+              askingForToken = false;
+              tokenProblem = "";
+              renderUnlock();
+            },
+          }),
+        );
+        show(
+          form,
+          problem ??
+            el("span", {
+              text:
+                "The token is in team.env, where your agent keeps it. It stays in this browser until you forget it.",
+            }),
+        );
+      }
+    }
+
+    function renderRoundNav() {
+      const rounds = profile.rounds;
+      const index = rounds.findIndex((r) => r.round === selectedRound);
+      $("round-select").replaceChildren(
+        ...rounds.map((r) =>
+          el("option", {
+            value: r.round,
+            text: `Round ${r.round} · v${r.version} · ${points(r.points)}`,
+          })
+        ),
+      );
+      $("round-select").value = String(selectedRound);
+      $("older").disabled = index < 0 || index >= rounds.length - 1;
+      $("newer").disabled = index <= 0;
+      $("latest").hidden = followLatest || rounds.length === 0;
+    }
+
+    async function renderRound() {
+      const mine = ++roundRender;
+      const body = $("round-body");
+      renderRoundNav();
+      const index = profile.rounds.findIndex((r) => r.round === selectedRound);
+      if (index < 0) {
+        $("round-title").textContent = "Round feedback";
+        body.replaceChildren(el("div", {
+          class: "empty",
+          text: ladder?.frozen
+            ? "This clan has not played a round."
+            : "No rounds played yet. The figures show up here when the next round is done.",
+        }));
+        return;
+      }
+      const r = profile.rounds[index];
+      const prev = profile.rounds[index + 1];
+      $("round-title").replaceChildren(
+        `Round ${r.round} `,
+        el("span", { class: "ver", text: `v${r.version}` }),
+      );
+
+      // The scores come with the profile. How the turns went is read per round, while the round is kept.
+      const status = el("div", { class: "checks" });
+      const cards = r.games.map((game) => gameCard(r, game));
+      body.replaceChildren(
+        status,
+        roundTiles(r, prev),
+        el("div", { class: "games" }, cards.map((c) => c.node)),
+      );
+      if (!r.retained) {
+        status.replaceChildren(el("span", {
+          class: "muted",
+          text:
+            `The server keeps turn figures, replays and events for the latest rounds only, and round ${r.round} is older. Its scores stay.`,
+        }));
+        return;
+      }
+
+      const detail = await loadRoundDetail(r.round).catch(() => null);
+      if (mine !== roundRender) return;
+      if (!detail) {
+        status.replaceChildren(
+          el("span", { class: "muted", text: "How the turns went could not be read." }),
+        );
+        return;
+      }
+      const turns = { ok: 0, invalid: 0, timeout: 0, crash: 0, outOfTime: 0 };
+      const ignored = { unknownGnome: 0, invalidAction: 0 };
+      for (const game of detail.games) {
+        for (const key of Object.keys(turns)) turns[key] += game.feedback.turns[key];
+        for (const key of Object.keys(ignored)) ignored[key] += game.feedback.ignoredOrders[key];
+        const card = cards.find((c) => c.id === game.gameId);
+        card?.status.replaceChildren(...turnChecks(game.feedback.turns, game.feedback.ignoredOrders));
+        const list = errorList(game.feedback);
+        if (card && list) card.errors.replaceChildren(list);
+      }
+      status.replaceChildren(...turnChecks(turns, ignored));
+    }
+
+    // --- version against version ---
+
+    function renderVersions() {
+      const byVersion = new Map();
+      for (const r of profile.rounds) {
+        if (!byVersion.has(r.version)) byVersion.set(r.version, []);
+        byVersion.get(r.version).push(r);
+      }
+      if (!byVersion.has(profile.activeVersion)) byVersion.set(profile.activeVersion, []);
+      const versions = [...byVersion.keys()].sort((a, b) => b - a);
+      const sum = (rounds, pick) => rounds.reduce((total, r) => total + pick(r), 0);
+
+      $("versions-body").replaceChildren(...versions.map((version) => {
+        const rounds = byVersion.get(version);
+        const active = version === profile.activeVersion;
+        const name = el(
+          "td",
+          {},
+          el("span", { class: active ? "ver active" : "ver", text: `v${version}` }),
+          active ? el("span", { class: "muted", text: " active" }) : null,
+        );
+        if (rounds.length === 0) {
+          return el("tr", {}, name, el("td", { class: "muted", colspan: "4", text: "No rounds yet" }));
+        }
+        const games = sum(rounds, (r) => r.gamesPlayed);
+        const first = rounds[rounds.length - 1].round;
+        const last = rounds[0].round;
+        return el(
+          "tr",
+          {},
+          name,
+          el(
+            "td",
+            {},
+            String(rounds.length),
+            el("span", {
+              class: "muted",
+              text: first === last ? ` (${first})` : ` (${first}–${last})`,
+            }),
+          ),
+          numberCell(fmt(sum(rounds, (r) => r.points) / rounds.length, 2)),
+          numberCell(fmt(sum(rounds, (r) => r.avgStash * r.gamesPlayed) / Math.max(1, games))),
+          numberCell(`${sum(rounds, firstPlaces)} of ${sum(rounds, (r) => r.games.length)}`),
+        );
+      }));
+    }
+
+    // --- keeping it fresh ---
+
+    function renderProfile() {
+      const rounds = profile.rounds;
+      const stillThere = rounds.some((r) => r.round === selectedRound);
+      if (followLatest || !stillThere) {
+        selectedRound = rounds.length ? rounds[0].round : null;
+        followLatest = true;
+      }
+      renderStanding();
+      renderRoundsChart();
+      renderRoundsTable();
+      renderVersions();
+      renderRound();
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch("/api/ladder");
+        if (!res.ok) return;
+        ladder = await res.json();
+        renderClock();
+
+        const row = ladder.standings.find((entry) => entry.team === TEAM);
+        const key = `${ladder.currentRound}/${row?.activeVersion}/${row?.lastUploadAt}`;
+        if (key !== knownKey || !profile) {
+          const profileRes = await fetch(`/api/teams/${encodeURIComponent(TEAM)}`);
+          if (profileRes.status === 404) {
+            $("clan-meta").textContent = "There is no team by this name on the server.";
+            return;
+          }
+          if (!profileRes.ok) return;
+          profile = await profileRes.json();
+          knownKey = key;
+          renderProfile();
+        } else {
+          renderStanding();
+        }
+      } catch {
+        // Retry on the next tick.
+      }
+    }
+
+    $("team-name").textContent = TEAM;
+    renderUnlock();
+    document.title = `${TEAM} — Underpants Game`;
+
+    $("round-select").addEventListener("change", (e) => {
+      const round = Number(e.target.value);
+      selectRound(round, round === profile.rounds[0].round);
+    });
+    $("older").addEventListener("click", () => {
+      const index = profile.rounds.findIndex((r) => r.round === selectedRound);
+      if (index >= 0 && index < profile.rounds.length - 1) selectRound(profile.rounds[index + 1].round);
+    });
+    $("newer").addEventListener("click", () => {
+      const index = profile.rounds.findIndex((r) => r.round === selectedRound);
+      if (index > 0) selectRound(profile.rounds[index - 1].round, index - 1 === 0);
+    });
+    $("latest").addEventListener("click", () => {
+      if (profile.rounds.length) selectRound(profile.rounds[0].round, true);
+    });
+
+    let resizeTimer = 0;
+    let lastWidth = innerWidth;
+    addEventListener("resize", () => {
+      if (innerWidth === lastWidth) return;
+      lastWidth = innerWidth;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (profile) renderRoundsChart();
+      }, 120);
+    });
+
+    refresh();
+    setInterval(refresh, 3000);
+    setInterval(updateCountdown, 1000);
+    </script>
+  </body>
+</html>

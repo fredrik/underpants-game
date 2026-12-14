@@ -12,7 +12,7 @@ Everything a team needs to build a clan of gnomes and send it out to haul underp
 
    > Read PROMPT.md and take charge of our clan. Our team is called my-team.
 
-Then tell it what kind of clan you want, and watch the ladder at <https://underpants.cocreate.run/>. The browser asks for a login, which the organizer gives out in the room.
+Then tell it what kind of clan you want, and watch the ladder at <https://underpants.cocreate.run/>. The browser asks for a login, which the organizer gives out in the room. Your team's name on the ladder leads to your clan page, which shows how the clan did in every round and links to its games.
 
 The agent registers your team with the server and gets a token back. The token is the key to your team, and the server shows it only once. The agent keeps it in `team.env`, which stays out of git. Keep that file, and keep it to yourselves.
 
