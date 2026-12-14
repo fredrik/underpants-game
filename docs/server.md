@@ -227,10 +227,11 @@ Stash over time, the economy breakdown, movement efficiency, knockouts, recruits
 
 **Decision:** `RoundCoordinator` takes `laundry: { kind: "plain" | "pattern", make: LaundryMaker }` and `map: (game, seed, config) => GameMap`, defaulting to plain random laundry and `generateMap(seed)`. Both are used for the backlog and every round. Each replay records `game` and `laundry`; a `pattern` replay can only be played back with the same maker, which the server passes to its viewer and archive (`coordinator.frames(replay)`). Local tools (`deno task view`) refuse such a replay with a clear error instead of playing it back with the wrong laundry. Replays from before these fields play back as game 0 with plain laundry.
 
-To switch the server to its own laundry, change the line at the top of `serve.ts`:
+`serve.ts` plays with the server's own laundry and random maps:
 
 ```ts
 const LAUNDRY = { kind: "pattern", make: patternLaundry } as const;
+const MAP = plainMap;
 ```
 
 ---
