@@ -167,6 +167,7 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 - Numbers are handed out in the order games are scheduled. A round reserves one block, so its games have consecutive numbers in schedule order (`r5-g1` is n, `r5-g2` is n + 1, ...), even though they finish in any order.
 - On first start, before any round, the server plays the **backlog**: `--backlog` games (default 8) between house clans with clearly different styles (`house-fighter`, `house-starter`, `house-insular`, `house-idle`), turned one seat per game. They take the first numbers, are round 0 with ids `r0-g1 ...`, use the same laundry and map makers as every other game, and are archived like any game. They never touch the ladder. `backlog.json` records that the backlog is done; a backlog cut short by a restart is thrown away and played again.
 - Every game's state also carries **team names** by clan (`state.teams`), in rounds, in the backlog and in the upload preflight (where the uploading team sits in seat 0).
+- Round numbers come from a counter in `counters.json` too, reserved when a round starts. A round cut short by a restart is thrown away on the next start: its archive entries, archive files, replays and feedback are deleted, and it never gets a summary. Its number is not used again, so the next round skips it. Its games may already have been fetched, and are served as immutable, so a game id must never come back with another game behind it.
 
 ---
 

@@ -3,6 +3,7 @@ import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "../engine/config.ts";
 import { createServerHandler } from "./http.ts";
 import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
+import type { GameSummary } from "./types.ts";
 
 const STARTER = new URL("../clans/starter.ts", import.meta.url).pathname;
 const IDLE = new URL("../clans/idle.ts", import.meta.url).pathname;
@@ -847,6 +848,49 @@ Deno.test("the backlog and every round's games get consecutive game numbers that
       assertEquals(round.games.map((g: { game: number }) => g.game), [7, 8, 9, 10]);
       const api = (await getJson(`${again.base}/api`)).body;
       assertEquals(api.status.nextGame, 11);
+    } finally {
+      await again.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a round cut short by a restart is not played again under the same game ids", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-crash-" });
+  try {
+    const srv = await startTestServer(undefined, dataDir);
+    try {
+      const first = await runRound(srv.base);
+      assertEquals(first.round, 1);
+      // Round 2 starts, archives one game, and the server is killed.
+      assertEquals(await srv.store.reserveRoundNumber(), 2);
+      const partial: GameSummary = { ...first.games[0], id: "r2-g1", round: 2, game: 99 };
+      // deno-lint-ignore no-explicit-any
+      await srv.store.saveGame(partial, {} as any, {} as any);
+      await srv.store.saveArchive(partial, `{"t":"game","g":99,"r":2}\n`, {});
+    } finally {
+      await srv.close();
+    }
+
+    const again = await startTestServer(undefined, dataDir);
+    try {
+      assertEquals((await getJson(`${again.base}/api/archive/games/r2-g1/roster`)).status, 404);
+      const up = await fetch(`${again.base}/api/clan`, {
+        method: "PUT",
+        headers: { authorization: "Bearer tok-gnomads" },
+        body: VALID_CLAN,
+      });
+      assertEquals((await up.json()).activeFromRound, 3);
+
+      const round = await runRound(again.base);
+      assertEquals(round.round, 3);
+      const all = await readArchive(again.base, 100);
+      const ids = all.games.map((g) => g.id);
+      assertEquals(new Set(ids).size, ids.length);
+      assertEquals(all.games.map((g) => g.round), [1, 1, 1, 1, 3, 3, 3, 3]);
+      const ladder = (await getJson(`${again.base}/api/ladder`)).body;
+      assertEquals(ladder.roundsIncluded, [1, 3]);
     } finally {
       await again.close();
     }

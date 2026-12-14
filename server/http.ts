@@ -406,7 +406,7 @@ export function createServerHandler(
       );
     }
 
-    const activeFromRound = store.currentRound + (coordinator.roundInProgress ? 2 : 1);
+    const activeFromRound = store.nextRoundNumber;
     return json(
       {
         team: name,
@@ -487,7 +487,7 @@ export function createServerHandler(
       }
 
       const submission = await store.saveSubmission(team, source, preflight);
-      const activeFromRound = store.currentRound + (coordinator.roundInProgress ? 2 : 1);
+      const activeFromRound = store.nextRoundNumber;
       return json({
         team,
         activeFromRound,

@@ -299,7 +299,9 @@ export class RoundCoordinator {
     const snapshots = store.snapshotActiveClans();
     if (snapshots.length === 0) return null;
 
-    const roundNumber = store.currentRound + 1;
+    // Taken right after the snapshot, with no wait between, so an upload is
+    // either in this round or told it plays from the next one.
+    const roundNumber = await store.reserveRoundNumber();
     const startedAt = new Date().toISOString();
     const roundStartMs = performance.now();
 
