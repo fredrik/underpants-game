@@ -40,6 +40,7 @@ export default async function fair(state: State): Promise<Orders> {
     ...state,
     clan: 0,
     burrows: fromSeat(state.burrows, seat).map(turn),
+    clans: fromSeat(state.clans, seat),
     teams: fromSeat(state.teams, seat),
     stashes: fromSeat(state.stashes, seat),
     gnomes: state.gnomes.map(turn),

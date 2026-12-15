@@ -15,6 +15,7 @@ function state(turn: number): State {
     carryCap: 1,
     burrows: [{ x: 5, y: 5 }, { x: 42, y: 5 }, { x: 42, y: 42 }, { x: 5, y: 42 }],
     game: 0,
+    clans: ["", "", "", ""].map((name) => ({ id: "", name })),
     teams: ["", "", "", ""],
     turn,
     stashes: [6, 6, 6, 6],

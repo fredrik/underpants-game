@@ -21,6 +21,7 @@ function realisticState(turn: number): State {
     carryCap: 1,
     burrows: [{ x: 5, y: 5 }, { x: 42, y: 5 }, { x: 42, y: 42 }, { x: 5, y: 42 }],
     game: 1,
+    clans: ["a", "b", "c", "d"].map((name) => ({ id: "", name })),
     teams: ["a", "b", "c", "d"],
     turn,
     stashes: [14, 9, 22, 6],

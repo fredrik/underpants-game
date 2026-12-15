@@ -38,6 +38,7 @@ export function replayGame(replay: Replay, options: PlaybackOptions = {}): Game 
     laundry: make(replay.map, replay.config, replay.seed, number),
     game: number,
     teams: replay.teams,
+    clans: replay.clans,
   });
 }
 

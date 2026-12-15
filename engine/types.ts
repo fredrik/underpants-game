@@ -15,6 +15,12 @@ export type ClanId = number;
 /** Gnome ids are counted per clan, so it takes both to name a gnome. */
 export type GnomeRef = { clan: ClanId; id: number };
 
+/**
+ * Who a clan in the game is: its permanent id, the same in every game it plays,
+ * and its name as it was when the game started.
+ */
+export type ClanName = { id: string; name: string };
+
 // ---------------------------------------------------------------------------
 // What a clan gets and gives each turn
 // ---------------------------------------------------------------------------
@@ -76,7 +82,9 @@ export type State = {
   burrows: Pos[];
   /** The game's number. Games are numbered in the order the server plays them. 0 in local games. */
   game: number;
-  /** Team names, by clan. */
+  /** Every clan's id and name, by clan. */
+  clans: ClanName[];
+  /** The name of the team that plays each clan, by clan. */
   teams: string[];
 
   /** The turn about to be played, counted from 1. */
@@ -264,6 +272,8 @@ export type Replay = {
   map: GameMap;
   /** Team names, by clan. */
   teams: string[];
+  /** Clan ids and names, by clan. Missing in replays from before them: no ids, team names. */
+  clans?: ClanName[];
   /** The game's number, which the clans see. Missing in replays from before it: 0. */
   game?: number;
   /**
