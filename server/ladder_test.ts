@@ -1,25 +1,28 @@
 import { assertEquals } from "@std/assert";
-import { computeLadder, type LadderTeamInfo } from "./ladder.ts";
-import type { RoundSummary, TeamRoundSummary } from "./types.ts";
+import { computeLadder, type LadderClanInfo } from "./ladder.ts";
+import type { ClanRoundSummary, RoundSummary } from "./types.ts";
 
-function makeTeamRound(
-  team: string,
+function makeClanRound(
+  clan: string,
   points: number,
   avgStash: number,
   isReference = false,
-): TeamRoundSummary {
+  gamesPlayed = 4,
+): ClanRoundSummary {
   return {
-    team,
+    clan,
+    name: clan,
+    team: `${clan}'s team`,
     version: 1,
     isReference,
-    gamesPlayed: 4,
+    gamesPlayed,
     points,
-    avgPoints: points / 4,
+    avgPoints: points / gamesPlayed,
     avgStash,
   };
 }
 
-function makeRound(round: number, teams: TeamRoundSummary[]): RoundSummary {
+function makeRound(round: number, clans: ClanRoundSummary[]): RoundSummary {
   return {
     round,
     carryCap: 1,
@@ -28,41 +31,51 @@ function makeRound(round: number, teams: TeamRoundSummary[]): RoundSummary {
     durationMs: 10_000,
     featuredGameId: `r${round}-g1`,
     games: [],
-    teams,
+    clans,
   };
 }
 
-const TEAMS: LadderTeamInfo[] = [
-  { name: "alpha", activeVersion: 2, lastUploadAt: "2026-01-01T00:00:00.000Z" },
-  { name: "beta", activeVersion: 1, lastUploadAt: "2026-01-01T00:00:00.000Z" },
-  { name: "gamma", activeVersion: 0, lastUploadAt: "2026-01-01T00:00:00.000Z" },
-];
+function info(id: string, activeVersion = 1): LadderClanInfo {
+  return {
+    id,
+    name: id,
+    slug: id,
+    team: `${id}'s team`,
+    activeVersion,
+    lastUploadAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+const CLANS: LadderClanInfo[] = [info("alpha", 2), info("beta"), info("gamma")];
 
 Deno.test("computeLadder rolls over the last W rounds and computes rank trends", () => {
   const rounds: RoundSummary[] = [
     makeRound(1, [
-      makeTeamRound("alpha", 10, 20),
-      makeTeamRound("beta", 4, 12),
-      makeTeamRound("gamma", 2, 8),
-      makeTeamRound("house-starter", 8, 15, true),
+      makeClanRound("alpha", 10, 20),
+      makeClanRound("beta", 4, 12),
+      makeClanRound("gamma", 2, 8),
+      makeClanRound("house-starter", 8, 15, true),
     ]),
     makeRound(2, [
-      makeTeamRound("alpha", 2, 10),
-      makeTeamRound("beta", 9, 18),
-      makeTeamRound("gamma", 6, 14),
+      makeClanRound("alpha", 2, 10),
+      makeClanRound("beta", 9, 18),
+      makeClanRound("gamma", 6, 14),
     ]),
     makeRound(3, [
-      makeTeamRound("alpha", 2, 10),
-      makeTeamRound("beta", 11, 22),
-      makeTeamRound("gamma", 7, 15),
+      makeClanRound("alpha", 2, 10),
+      makeClanRound("beta", 11, 22),
+      makeClanRound("gamma", 7, 15),
     ]),
   ];
 
   // Window of 2 includes only rounds 2 and 3 (drops round 1 where alpha dominated).
-  const { roundsIncluded, standings } = computeLadder(rounds, TEAMS, 2);
+  const { roundsIncluded, standings } = computeLadder(rounds, CLANS, 2);
   assertEquals(roundsIncluded, [2, 3]);
-  assertEquals(standings.map((s) => s.team), ["beta", "gamma", "alpha"]);
+  assertEquals(standings.map((s) => s.clan), ["beta", "gamma", "alpha"]);
+  assertEquals(standings.map((s) => s.name), ["beta", "gamma", "alpha"]);
+  assertEquals(standings.map((s) => s.team), ["beta's team", "gamma's team", "alpha's team"]);
   assertEquals(standings.map((s) => s.points), [20, 13, 4]);
+  assertEquals(standings.map((s) => s.avgPointsPerGame), [2.5, 1.63, 0.5]);
   assertEquals(standings.map((s) => s.rank), [1, 2, 3]);
   assertEquals(standings[0].roundPoints, [9, 11]);
   // Previous 2-round window (rounds 1..2): beta 13 (#1), alpha 12 (#2), gamma 8 (#3).
@@ -70,16 +83,46 @@ Deno.test("computeLadder rolls over the last W rounds and computes rank trends",
   assertEquals(standings.map((s) => s.trend), [0, 1, -1]);
 });
 
-Deno.test("computeLadder shares rank on equal points and breaks display order by stash", () => {
+Deno.test("computeLadder shares rank on equal points per game and breaks display order by stash", () => {
   const rounds = [
     makeRound(1, [
-      makeTeamRound("alpha", 8, 15),
-      makeTeamRound("beta", 8, 22),
-      makeTeamRound("gamma", 4, 10),
+      makeClanRound("alpha", 8, 15),
+      makeClanRound("beta", 8, 22),
+      makeClanRound("gamma", 4, 10),
     ]),
   ];
-  const { standings } = computeLadder(rounds, TEAMS, 5);
-  assertEquals(standings.map((s) => s.team), ["beta", "alpha", "gamma"]);
+  const { standings } = computeLadder(rounds, CLANS, 5);
+  assertEquals(standings.map((s) => s.clan), ["beta", "alpha", "gamma"]);
   assertEquals(standings.map((s) => s.rank), [1, 1, 3]);
   assertEquals(standings.map((s) => s.trend), [null, null, null]);
+});
+
+Deno.test("computeLadder ranks a clan with one round as fairly as one with all of them", () => {
+  // alpha has played three rounds at 2 points a game; beta, created after round 2,
+  // one round at 2.5. Points per game puts beta first, though alpha has more points.
+  const rounds = [
+    makeRound(1, [makeClanRound("alpha", 8, 15)]),
+    makeRound(2, [makeClanRound("alpha", 8, 15)]),
+    makeRound(3, [makeClanRound("alpha", 8, 15), makeClanRound("beta", 10, 20)]),
+  ];
+  const { standings } = computeLadder(rounds, [info("alpha"), info("beta"), info("gamma")], 5);
+  assertEquals(standings.map((s) => s.clan), ["beta", "alpha", "gamma"]);
+  assertEquals(standings.map((s) => s.points), [10, 24, 0]);
+  assertEquals(standings.map((s) => s.roundPoints), [[null, null, 10], [8, 8, 8], [
+    null,
+    null,
+    null,
+  ]]);
+  // A clan with no games yet comes last, apart from the others.
+  assertEquals(standings.map((s) => s.rank), [1, 2, 3]);
+  assertEquals(standings[2].gamesPlayed, 0);
+});
+
+Deno.test("computeLadder lists only the clans it is given: retired ones are left out", () => {
+  const rounds = [
+    makeRound(1, [makeClanRound("alpha", 8, 15), makeClanRound("beta", 4, 10)]),
+  ];
+  const { standings } = computeLadder(rounds, [info("beta")], 5);
+  assertEquals(standings.map((s) => s.clan), ["beta"]);
+  assertEquals(standings[0].rank, 1);
 });

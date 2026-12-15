@@ -207,6 +207,11 @@
       font-size: 1.05rem;
       color: #f3f5fa;
     }
+    .team-of {
+      flex-basis: 100%;
+      font-size: 0.78rem;
+      color: #8c95a8;
+    }
     .ver {
       font-size: 0.72rem;
       padding: 0.08rem 0.42rem;
@@ -440,10 +445,12 @@
           <thead>
             <tr>
               <th>#</th>
-              <th>Team</th>
-              <th class="num" title="Points in each round of the window, oldest on the left. The scale runs from 0 to 12, the most a round can give: 3, 2, 1, 0 in each of 4 games, ties sharing.">Trend</th>
+              <th>Clan</th>
+              <th class="num"
+                title="Points in each round of the window, oldest on the left. The scale runs from 0 to 12, the most a round can give: 3, 2, 1, 0 in each of 4 games, ties sharing.">Trend</th>
               <th class="num">Avg Stash</th>
-              <th class="num">Points</th>
+              <th class="num"
+                title="Points per game over the window: what the ladder ranks by. A win is 3, last is 0.">Pts/Game</th>
             </tr>
           </thead>
           <tbody id="ladder-body">
@@ -488,7 +495,7 @@
     </details>
     <p class="newcomer">
       New here? Read <a href="/about">about the game</a>, start with
-      <a href="/welcome">the welcome page</a>, or find <a href="/clan">your clan</a>.
+      <a href="/welcome">the welcome page</a>, or find <a href="/team">your team</a>.
     </p>
 
     <script>
@@ -506,45 +513,39 @@
     const curlHelp = document.getElementById("curl-help");
 
     const origin = location.origin;
-    // The register step is shown only on a server where teams register
-    // themselves, which GET /api tells.
-    function renderCurlHelp(registration) {
+    // The team's token is on the Your Team page. The steps start from it.
+    function renderCurlHelp() {
       const steps = [
         [`Discover endpoints and rules`, `curl -s ${origin}/api | jq`],
+        [
+          `Your team, with the token from the Your Team page: its members and its clan`,
+          `curl -s ${origin}/api/team -H "Authorization: Bearer $TOKEN" | jq`,
+        ],
       ];
-      if (registration && registration.maxTeams !== null) {
-        const body = registration.joinCodeRequired
-          ? `{"name": "your-team", "code": "<join code>"}`
-          : `{"name": "your-team"}`;
-        steps.push([
-          `Register your team. The reply holds your token, shown once: keep it as $TOKEN`,
-          `curl -s -X POST ${origin}/api/teams -d '${body}' | jq`,
-        ]);
-      }
       steps.push(
         [
           `Dry-run check your clan before activating it`,
           `curl -s -X POST ${origin}/api/clan/check -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
         ],
         [
-          `Upload & activate your clan (runs a sandboxed turn-1 preflight first)`,
-          `curl -s -X PUT ${origin}/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
+          `Create your clan, once: a name and the first version`,
+          `jq -n --arg name "Our Clan" --rawfile source clan.ts '{name: $name, source: $source}' | curl -s -X POST ${origin}/api/clan -H "Authorization: Bearer $TOKEN" -d @- | jq`,
+        ],
+        [
+          `Upload a new version (runs a sandboxed turn-1 preflight first)`,
+          `curl -s -X PUT ${origin}/api/clan -H "Authorization: Bearer $TOKEN" -H "X-Models: <model>" --data-binary @clan.ts | jq`,
         ],
         [
           `Read the rolling ladder & your latest round feedback`,
           `curl -s ${origin}/api/ladder | jq`,
-          `curl -s ${origin}/api/rounds/latest/teams/$TEAM | jq`,
+          `curl -s ${origin}/api/rounds/latest/clans/$CLAN -H "Authorization: Bearer $TOKEN" | jq`,
         ],
       );
       curlHelp.textContent = steps
         .map(([title, ...commands], i) => [`# ${i + 1}. ${title}`, ...commands].join("\n"))
         .join("\n\n");
     }
-    renderCurlHelp(null);
-    fetch("/api")
-      .then((res) => res.json())
-      .then((api) => renderCurlHelp(api.status.registration))
-      .catch(() => {});
+    renderCurlHelp();
 
     let nextRoundAt = null;
     let roundInProgress = false;
@@ -553,7 +554,7 @@
     let knownLatestRound = 0;
 
     // Points per round as a small line, on a fixed 0 to 12 scale (the most a
-    // round can give) so rows compare. A round the team missed breaks the line.
+    // round can give) so rows compare. A round the clan missed breaks the line.
     function sparkline(points, rounds) {
       if (points.every((p) => p === null)) return '<span class="spark-empty">&ndash;</span>';
       const W = 120, H = 30, PAD = 3, MAX = 12;
@@ -575,10 +576,13 @@
         .map((seg) => `<polyline class="line" points="${seg.join(" ")}"/>`).join("");
       const dots = points.map((p, i) => {
         const half = step / 2 || W / 2;
-        const label = p === null ? `Round ${rounds[i]}: did not play` : `Round ${rounds[i]}: ${p} points`;
-        const dot = p === null ? "" :
-          `<circle class="pt" cx="${x(i)}" cy="${y(p)}" r="2"/>`;
-        return `<g><title>${label}</title><rect class="hit" x="${x(i) - half}" y="0" width="${half * 2}" height="${H}"/>${dot}</g>`;
+        const label = p === null
+          ? `Round ${rounds[i]}: did not play`
+          : `Round ${rounds[i]}: ${p} points`;
+        const dot = p === null ? "" : `<circle class="pt" cx="${x(i)}" cy="${y(p)}" r="2"/>`;
+        return `<g><title>${label}</title><rect class="hit" x="${x(i) - half}" y="0" width="${
+          half * 2
+        }" height="${H}"/>${dot}</g>`;
       }).join("");
       return `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Points per round">` +
         `<line class="floor" x1="0" y1="${H - PAD}" x2="${W}" y2="${H - PAD}"/>${lines}${dots}</svg>`;
@@ -639,7 +643,7 @@
 
       if (data.standings.length === 0) {
         ladderBody.innerHTML =
-          '<tr><td colspan="5" style="color:#8c95a8;padding:1.5rem">No teams registered yet.</td></tr>';
+          '<tr><td colspan="5" style="color:#8c95a8;padding:1.5rem">No clans yet.</td></tr>';
       } else {
         ladderBody.innerHTML = data.standings.map((row) => {
           const rankClass = row.rank <= 3 ? `rank rank-${row.rank}` : "rank";
@@ -654,16 +658,19 @@
             <td class="${rankClass}">${row.rank}</td>
             <td>
               <div class="team-cell">
-                <a class="team-name" href="/teams/${esc(row.team)}" title="Clan page">${
-            esc(row.team)
+                <a class="team-name" href="/clans/${esc(row.slug)}" title="Clan page">${
+            esc(row.name)
           }</a>
                 <span class="ver">v${row.activeVersion}</span>
                 ${trendHtml}
+                <span class="team-of">${esc(row.team)}</span>
               </div>
             </td>
             <td class="num">${trendLine}</td>
             <td class="num">${row.avgStash}</td>
-            <td class="num points-big">${row.points}</td>
+            <td class="num points-big" title="${row.points} points in ${row.gamesPlayed} games">${
+            row.gamesPlayed > 0 ? row.avgPointsPerGame.toFixed(2) : "&ndash;"
+          }</td>
           </tr>`;
         }).join("");
       }
@@ -673,10 +680,9 @@
         viewerWrap.innerHTML = `<iframe src="/games/${esc(shownFeaturedId)}/" title="Featured game ${
           esc(shownFeaturedId)
         }"></iframe>`;
-        featuredLinks.innerHTML =
-          `<a href="/games/${
-            esc(shownFeaturedId)
-          }/" target="_blank">Full screen &#8599;</a>`;
+        featuredLinks.innerHTML = `<a href="/games/${
+          esc(shownFeaturedId)
+        }/" target="_blank">Full screen &#8599;</a>`;
       }
       updateCountdown();
     }
@@ -688,11 +694,11 @@
       }
       gamesGrid.innerHTML = round.games.map((g) => {
         const isFeatured = g.id === round.featuredGameId;
-        const seats = g.teams.map((team, seat) => {
+        const seats = (g.clans ?? g.teams.map((name) => ({ name }))).map((clan, seat) => {
           const ver = g.referenceSeats[seat] ? "house" : `v${g.versions[seat]}`;
           return `<li>
             <span class="swatch" style="background:${CLAN_COLORS[seat % CLAN_COLORS.length]}"></span>
-            <span>${esc(team)} <span class="ver">${ver}</span></span>
+            <span title="${esc(g.teams[seat])}">${esc(clan.name)} <span class="ver">${ver}</span></span>
             <span class="seat-score">${g.stashes[seat]}</span>
             <span class="seat-pts">${g.points[seat]}pt</span>
           </li>`;

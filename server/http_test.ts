@@ -1,15 +1,17 @@
 import { assert, assertEquals, assertNotEquals, assertStringIncludes } from "@std/assert";
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "../engine/config.ts";
 import { generateMap } from "../engine/map.ts";
-import type { Replay } from "../engine/types.ts";
+import type { Config, Replay } from "../engine/types.ts";
 import { replayFrames } from "../play/replay.ts";
 import { createServerHandler } from "./http.ts";
+import { Players } from "./players.ts";
 import { greetingName } from "./welcome.ts";
 import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
-import type { GameSummary } from "./types.ts";
+import type { GameSummary, TeamConfig } from "./types.ts";
 
 const STARTER = new URL("../clans/starter.ts", import.meta.url).pathname;
+const STARTER_SOURCE = await Deno.readTextFile(STARTER);
 const IDLE = new URL("../clans/idle.ts", import.meta.url).pathname;
 const FAST_CONFIG = { ...DEFAULT_CONFIG, turns: 12 };
 
@@ -38,6 +40,16 @@ import { something } from "./other-local-file.ts";
 export default function () { return { actions: something }; }
 `;
 
+const DEFAULT_TEAMS: TeamConfig[] = [
+  { name: "gnomads", token: "tok-gnomads" },
+  { name: "bandits", token: "tok-bandits" },
+  { name: "lords", token: "tok-lords" },
+  { name: "goblins", token: "tok-goblins" },
+];
+
+/** The organizer's token, as the test server is started with it. */
+const ADMIN = { authorization: "Bearer admin-secret" };
+
 type TestHarness = {
   base: string;
   dataDir: string;
@@ -46,25 +58,27 @@ type TestHarness = {
   close: () => Promise<void>;
 };
 
-async function startTestServer(
-  teams = [
-    { name: "gnomads", token: "tok-gnomads" },
-    { name: "bandits", token: "tok-bandits" },
-    { name: "lords", token: "tok-lords" },
-    { name: "goblins", token: "tok-goblins" },
-  ],
-  existingDir?: string,
-  config = FAST_CONFIG,
-  selfRegistration?: { maxTeams: number; joinCode?: string },
-  extra: {
-    retainRounds?: number;
-    backlogGames?: number;
-    showJoinCode?: boolean;
-  } = {},
-): Promise<TestHarness> {
-  const dataDir = existingDir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
-  const store = await ServerStore.open(dataDir, teams, STARTER, {
-    retainRounds: extra.retainRounds,
+type ServerOptions = {
+  teams?: TeamConfig[];
+  /** A data directory to reuse, kept after close. */
+  dir?: string;
+  config?: Config;
+  selfRegistration?: boolean;
+  behindProxy?: boolean;
+  players?: Players;
+  retainRounds?: number;
+  backlogGames?: number;
+  /** Whether each team given creates a clan named after it, with the starter clan. Yes by default. */
+  clans?: boolean;
+};
+
+async function startTestServer(options: ServerOptions = {}): Promise<TestHarness> {
+  const teams = options.teams ?? DEFAULT_TEAMS;
+  const config = options.config ?? FAST_CONFIG;
+  const dataDir = options.dir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
+  const store = await ServerStore.open(dataDir, teams, {
+    retainRounds: options.retainRounds,
+    players: options.players,
   });
   const coordinator = new RoundCoordinator({
     store,
@@ -75,7 +89,7 @@ async function startTestServer(
     intervalMs: 0,
     seedBase: 101,
     backlog: {
-      games: extra.backlogGames ?? 0,
+      games: options.backlogGames ?? 0,
       clans: [{ name: "house-starter", file: STARTER }, { name: "house-idle", file: IDLE }],
     },
   });
@@ -88,16 +102,25 @@ async function startTestServer(
     budget: DEFAULT_BUDGET,
     windowRounds: 5,
     adminToken: "admin-secret",
-    selfRegistration,
+    selfRegistration: options.selfRegistration ?? false,
+    behindProxy: options.behindProxy ?? false,
     signal: stop.signal,
-    showJoinCode: extra.showJoinCode,
   });
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", signal: stop.signal, onListen() {} },
     handler,
   );
+  const base = `http://127.0.0.1:${server.addr.port}`;
+  if (options.clans !== false) {
+    await Promise.all(teams.map(async (team) => {
+      const res = await createClan(base, team.token, team.name);
+      // 409: it has its clan from an earlier start on the same data directory.
+      assert(res.status === 201 || res.status === 409, `${team.name}: ${res.status}`);
+      await res.body?.cancel();
+    }));
+  }
   return {
-    base: `http://127.0.0.1:${server.addr.port}`,
+    base,
     dataDir,
     store,
     coordinator,
@@ -105,789 +128,41 @@ async function startTestServer(
       stop.abort();
       await coordinator.stop();
       await server.finished;
-      if (!existingDir) {
+      if (!options.dir) {
         await Deno.remove(dataDir, { recursive: true }).catch(() => {});
       }
     },
   };
 }
 
-Deno.test("discovery, lobby HTML, playful headers, and public rules privacy", async () => {
-  const srv = await startTestServer();
-  try {
-    const htmlRes = await fetch(`${srv.base}/`);
-    assertEquals(htmlRes.status, 200);
-    assertEquals(htmlRes.headers.get("x-underpants-phase"), "2");
-    assert(htmlRes.headers.get("x-gnome-wisdom"));
-    assertStringIncludes(htmlRes.headers.get("content-type")!, "text/html");
-    const html = await htmlRes.text();
-    assertStringIncludes(html, "Underpants Game");
-
-    const apiRes = await fetch(`${srv.base}/api`);
-    assertEquals(apiRes.status, 200);
-    const api = await apiRes.json();
-    assertEquals(api.phase, 2);
-    assertEquals(api.rules.size, FAST_CONFIG.size);
-    // Internal laundry tuning stays a server detail, never leaked to contestants.
-    assertEquals("laundry" in api.rules, false);
-
-    // Accept: application/json on / returns the API index directly.
-    const jsonRoot = await fetch(`${srv.base}/`, { headers: { accept: "application/json" } });
-    assertEquals(jsonRoot.status, 200);
-    assertEquals((await jsonRoot.json()).phase, 2);
-
-    const health = await fetch(`${srv.base}/api/health`);
-    assertEquals((await health.json()).ok, true);
-  } finally {
-    await srv.close();
-  }
-});
-
-Deno.test("upload preflight validates clans, rejects broken ones without clobbering, and keeps source private", async () => {
-  const srv = await startTestServer();
-  try {
-    // Missing and invalid auth.
-    assertEquals((await fetch(`${srv.base}/api/me`)).status, 401);
-    const badAuth = await fetch(`${srv.base}/api/me`, {
-      headers: { authorization: "Bearer nope" },
-    });
-    assertEquals(badAuth.status, 401);
-    await badAuth.body?.cancel();
-
-    const auth = { authorization: "Bearer tok-gnomads" };
-
-    // Dry-run check passes without changing active version (still v0).
-    const dryRes = await fetch(`${srv.base}/api/clan/check`, {
-      method: "POST",
-      headers: auth,
-      body: VALID_CLAN,
-    });
-    assertEquals(dryRes.status, 200);
-    const dryBody = await dryRes.json();
-    assertEquals(dryBody.ok, true);
-    assertEquals(dryBody.saved, false);
-
-    const meBefore = await (await fetch(`${srv.base}/api/me`, { headers: auth })).json();
-    assertEquals(meBefore.submission.version, 0);
-
-    // Real upload passes preflight (including `import type` from nonexistent file) and activates v1.
-    const upRes = await fetch(`${srv.base}/api/clan`, {
-      method: "PUT",
-      headers: auth,
-      body: VALID_CLAN,
-    });
-    assertEquals(upRes.status, 200);
-    const upBody = await upRes.json();
-    assertEquals(upBody.submission.version, 1);
-    assertEquals(upBody.submission.preflight.ok, true);
-    assertEquals(upBody.activeFromRound, 1);
-
-    // Broken uploads are rejected with 422 and keep v1 active.
-    for (const badCode of [THROWING_CLAN, BAD_EXPORT_CLAN, BAD_IMPORT_CLAN]) {
-      const res = await fetch(`${srv.base}/api/clan`, {
-        method: "PUT",
-        headers: auth,
-        body: badCode,
-      });
-      assertEquals(res.status, 422);
-      const body = await res.json();
-      assertEquals(body.keptVersion, 1);
-      assert(typeof body.hint === "string" && body.hint.length > 0);
-    }
-
-    // Empty body -> 400; huge body -> 413.
-    const emptyRes = await fetch(`${srv.base}/api/clan`, {
-      method: "PUT",
-      headers: auth,
-      body: "   ",
-    });
-    assertEquals(emptyRes.status, 400);
-    await emptyRes.body?.cancel();
-
-    const hugeRes = await fetch(`${srv.base}/api/clan`, {
-      method: "PUT",
-      headers: auth,
-      body: "a".repeat(300 * 1024),
-    });
-    assertEquals(hugeRes.status, 413);
-    await hugeRes.body?.cancel();
-
-    // Own source is readable by the owning team; another team only gets its own source.
-    const ownSource = await (await fetch(`${srv.base}/api/clan?source=1`, { headers: auth }))
-      .text();
-    assertStringIncludes(ownSource, "does-not-exist-at-runtime.ts");
-    const otherSource = await (await fetch(`${srv.base}/api/clan?source=1`, {
-      headers: { authorization: "Bearer tok-bandits" },
-    })).text();
-    assert(!otherSource.includes("does-not-exist-at-runtime.ts"));
-
-    // Freeze blocks uploads with 423 Locked, unfreeze re-enables them.
-    const freezeRes = await fetch(`${srv.base}/api/admin/freeze`, {
-      method: "POST",
-      headers: { authorization: "Bearer admin-secret", "content-type": "application/json" },
-      body: JSON.stringify({ frozen: true }),
-    });
-    assertEquals(freezeRes.status, 200);
-    await freezeRes.body?.cancel();
-
-    const lockedRes = await fetch(`${srv.base}/api/clan`, {
-      method: "PUT",
-      headers: auth,
-      body: VALID_CLAN,
-    });
-    assertEquals(lockedRes.status, 423);
-    await lockedRes.body?.cancel();
-  } finally {
-    await srv.close();
-  }
-});
-
-Deno.test("running a round updates ladder, serves feedback & replays, streams viewer SSE, and survives restart", async () => {
-  const dataDir = await Deno.makeTempDir({ prefix: "underpants-persist-" });
-  try {
-    const srv = await startTestServer(undefined, dataDir);
-    let gameId = "";
-    try {
-      // Upload v1 for gnomads before round 1.
-      const up = await fetch(`${srv.base}/api/clan`, {
-        method: "PUT",
-        headers: { authorization: "Bearer tok-gnomads" },
-        body: VALID_CLAN,
-      });
-      assertEquals(up.status, 200);
-      await up.body?.cancel();
-
-      // Trigger round 1.
-      const roundRes = await fetch(`${srv.base}/api/admin/round`, {
-        method: "POST",
-        headers: { authorization: "Bearer admin-secret" },
-      });
-      assertEquals(roundRes.status, 200);
-      const round = await roundRes.json();
-      assertEquals(round.round, 1);
-      assertEquals(round.games.length, 4);
-      assert(round.featuredGameId);
-      gameId = round.featuredGameId;
-
-      // Ladder reflects round 1.
-      const ladder = await (await fetch(`${srv.base}/api/ladder`)).json();
-      assertEquals(ladder.currentRound, 1);
-      assertEquals(ladder.standings.length, 4);
-      const gnomadsRow = ladder.standings.find((s: { team: string }) => s.team === "gnomads");
-      assertEquals(gnomadsRow.activeVersion, 1);
-      assertEquals(gnomadsRow.gamesPlayed, 4);
-
-      // Per-team round feedback works with `latest`, and is thin.
-      const teamDetail = await (await fetch(`${srv.base}/api/rounds/latest/teams/gnomads`)).json();
-      assertEquals(teamDetail.round, 1);
-      assertEquals(teamDetail.games.length, 4);
-      assertEquals(
-        Object.keys(teamDetail.games[0].feedback).sort(),
-        ["clan", "ignoredOrders", "points", "rank", "stash", "team", "turns"],
-      );
-
-      // The replay is the organizer's: no team, and no caller without a token, gets it.
-      for (const headers of [{}, { authorization: "Bearer tok-gnomads" }] as HeadersInit[]) {
-        const denied = await getJson(`${srv.base}/api/games/${gameId}/replay`, { headers });
-        assertEquals(denied.status, 403);
-        assertStringIncludes(denied.body.hint, "/api/archive/games/");
-      }
-      const replayRes = await fetch(`${srv.base}/api/games/${gameId}/replay`, { headers: ADMIN });
-      assertEquals(replayRes.status, 200);
-      assertStringIncludes(replayRes.headers.get("cache-control")!, "private");
-      assertEquals(teamDetail.games[0].replayUrl, undefined);
-      const replay = await replayRes.json();
-      assertEquals(replay.version, 1);
-      assertEquals(replay.turns.length, FAST_CONFIG.turns);
-
-      const fbRes = await fetch(`${srv.base}/api/games/${gameId}/feedback`);
-      assertEquals(fbRes.status, 200);
-      const fbDoc = await fbRes.json();
-      assertEquals(fbDoc.clans.length, 4);
-
-      // Embedded browser viewer mounts cleanly at /games/:id/ and streams SSE at /games/:id/events.
-      const redir = await fetch(`${srv.base}/games/${gameId}?turn=5`, { redirect: "manual" });
-      assertEquals(redir.status, 302);
-      assertEquals(redir.headers.get("location"), `/games/${gameId}/?turn=5`);
-      await redir.body?.cancel();
-
-      const viewerHtml = await fetch(`${srv.base}/games/${gameId}/`);
-      assertEquals(viewerHtml.status, 200);
-      const html = await viewerHtml.text();
-      assertStringIncludes(html, 'src="viewer.js"');
-
-      const sseRes = await fetch(`${srv.base}/games/${gameId}/events?ticket=${pageTicket(html)}`);
-      assertEquals(sseRes.status, 200);
-      assertEquals(sseRes.headers.get("content-type"), "text/event-stream");
-      const sseText = await sseRes.text();
-      assertStringIncludes(sseText, "event: start\n");
-      assertStringIncludes(sseText, "event: frame\n");
-      assertStringIncludes(sseText, `event: end\ndata: {"frames":${FAST_CONFIG.turns + 1}}`);
-    } finally {
-      await srv.close();
-    }
-
-    // Restart server on the same dataDir: round 1, games, and v1 submission survive intact.
-    const restarted = await startTestServer(undefined, dataDir);
-    try {
-      const ladder = await (await fetch(`${restarted.base}/api/ladder`)).json();
-      assertEquals(ladder.currentRound, 1);
-      const gnomadsRow = ladder.standings.find((s: { team: string }) => s.team === "gnomads");
-      assertEquals(gnomadsRow.activeVersion, 1);
-      const replayRes = await fetch(`${restarted.base}/api/games/${gameId}/replay`, {
-        headers: ADMIN,
-      });
-      assertEquals(replayRes.status, 200);
-      await replayRes.body?.cancel();
-    } finally {
-      await restarted.close();
-    }
-  } finally {
-    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
-  }
-});
-
-Deno.test("a team has a clan page and a public profile of its rounds, and nobody else does", async () => {
-  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined, {
-    retainRounds: 1,
+/** Creates a team's clan through the API, as its agent does. */
+function createClan(
+  base: string,
+  token: string,
+  name: unknown,
+  source: unknown = STARTER_SOURCE,
+  models?: unknown,
+): Promise<Response> {
+  return fetch(`${base}/api/clan`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ name, source, ...(models === undefined ? {} : { models }) }),
   });
-  try {
-    // The page is there for a team, with or without a trailing slash, and the lobby links to it.
-    for (const path of ["/teams/gnomads", "/teams/gnomads/"]) {
-      const page = await fetch(`${srv.base}${path}`);
-      assertEquals(page.status, 200);
-      assertStringIncludes(page.headers.get("content-type")!, "text/html");
-      assertStringIncludes(await page.text(), "Clan page");
-    }
-    assertStringIncludes(await (await fetch(`${srv.base}/live`)).text(), 'href="/teams/${');
-
-    // Before any round the profile is the team on the starter clan, with no rounds.
-    const fresh = (await getJson(`${srv.base}/api/teams/gnomads`)).body;
-    assertEquals(fresh.team, "gnomads");
-    assertEquals(fresh.activeVersion, 0);
-    assertEquals(fresh.roundsPlayed, 0);
-    assertEquals(fresh.rounds, []);
-    assertEquals(fresh.ladder.team, "gnomads");
-    assertEquals(fresh.teamsOnLadder, 4);
-
-    await runRound(srv.base);
-    const up = await fetch(`${srv.base}/api/clan`, {
-      method: "PUT",
-      headers: { authorization: "Bearer tok-gnomads" },
-      body: VALID_CLAN,
-    });
-    assertEquals(up.status, 200);
-    await up.body?.cancel();
-    const second = await runRound(srv.base);
-
-    // Rounds come newest first, each with the version that played, and the scores of a
-    // round stay when its game files are gone.
-    const profile = (await getJson(`${srv.base}/api/teams/gnomads`)).body;
-    assertEquals(profile.activeVersion, 1);
-    assertEquals(profile.currentRound, 2);
-    assertEquals(profile.roundsPlayed, 2);
-    assertEquals(
-      profile.rounds.map((r: { round: number; version: number; retained: boolean }) => [
-        r.round,
-        r.version,
-        r.retained,
-      ]),
-      [[2, 1, true], [1, 0, false]],
-    );
-    assertEquals(profile.ladder.gamesPlayed, 8);
-
-    // Each round lists the team's four games, as the round itself has them.
-    for (const round of profile.rounds) {
-      assertEquals(round.games.length, 4);
-      assertEquals(round.gamesPlayed, 4);
-      let points = 0;
-      for (const game of round.games) {
-        assertEquals(game.teams[game.seat], "gnomads");
-        assertEquals(game.stashes.length, 4);
-        points += game.points[game.seat];
-      }
-      assertEquals(points, round.points);
-    }
-    const latest = profile.rounds[0].games[0];
-    const played = second.games.find((g: { id: string }) => g.id === latest.gameId);
-    assertEquals(latest.game, played.game);
-    assertEquals(latest.stashes, played.stashes);
-    assertEquals(latest.versions[latest.seat], 1);
-
-    // It says nothing the public API does not say elsewhere: no token, no source, no paths,
-    // and none of the figures that are left for the teams to work out from the archive.
-    const text = JSON.stringify(profile);
-    assert(!text.includes("tok-gnomads"));
-    assert(!text.includes(srv.dataDir));
-    assert(!text.includes("does-not-exist-at-runtime"));
-    for (const removed of ["stashOverTime", "economy", "movement", "fights", "timing", "errors"]) {
-      assert(!text.includes(`"${removed}"`), removed);
-    }
-
-    // No page and no profile for a name that is not a team, a house clan included.
-    for (const path of ["/teams/nobody", "/api/teams/nobody", "/api/teams/house-starter"]) {
-      const res = await getJson(`${srv.base}${path}`);
-      assertEquals(res.status, 404);
-      assert(res.body.hint);
-    }
-    const post = await fetch(`${srv.base}/api/teams/gnomads`, { method: "POST" });
-    assertEquals(post.status, 405);
-    await post.body?.cancel();
-  } finally {
-    await srv.close();
-  }
-});
-
-Deno.test("a team added through the admin API is remembered across a restart, with its clan", async () => {
-  const dataDir = await Deno.makeTempDir({ prefix: "underpants-teams-" });
-  const admin = { authorization: "Bearer admin-secret" };
-  const me = (base: string, token: string) =>
-    fetch(`${base}/api/me`, { headers: { authorization: `Bearer ${token}` } });
-  try {
-    // "lords" is given at startup; "latecomers" is added while the server runs.
-    const srv = await startTestServer([{ name: "lords", token: "tok-lords" }], dataDir);
-    try {
-      const added = await fetch(`${srv.base}/api/admin/teams`, {
-        method: "POST",
-        headers: admin,
-        body: JSON.stringify({ name: "latecomers", token: "tok-late" }),
-      });
-      assertEquals(added.status, 201);
-      await added.body?.cancel();
-
-      const up = await fetch(`${srv.base}/api/clan`, {
-        method: "PUT",
-        headers: { authorization: "Bearer tok-late" },
-        body: VALID_CLAN,
-      });
-      assertEquals(up.status, 200);
-      await up.body?.cancel();
-    } finally {
-      await srv.close();
-    }
-
-    // The token is kept as a hash, never as it was given.
-    const kept = await Deno.readTextFile(`${dataDir}/registered-teams.json`);
-    assert(!kept.includes("tok-late"));
-    assertEquals(Object.keys(JSON.parse(kept).teams), ["latecomers"]);
-
-    // Restarted with no teams given at all: the added team is back, on the
-    // clan it uploaded, and the startup team is gone because nothing names it.
-    const restarted = await startTestServer([], dataDir);
-    try {
-      const late = await me(restarted.base, "tok-late");
-      assertEquals(late.status, 200);
-      const profile = await late.json();
-      assertEquals(profile.team, "latecomers");
-      assertEquals(profile.submission.version, 1);
-
-      const lords = await me(restarted.base, "tok-lords");
-      assertEquals(lords.status, 401);
-      await lords.body?.cancel();
-
-      // A new token for the same team replaces the old one, and is remembered too.
-      const changed = await fetch(`${restarted.base}/api/admin/teams`, {
-        method: "POST",
-        headers: admin,
-        body: JSON.stringify({ name: "latecomers", token: "tok-later" }),
-      });
-      assertEquals(changed.status, 200);
-      await changed.body?.cancel();
-    } finally {
-      await restarted.close();
-    }
-
-    // A team given at startup under a remembered name takes the startup token.
-    const again = await startTestServer([{ name: "latecomers", token: "tok-config" }], dataDir);
-    try {
-      const old = await me(again.base, "tok-later");
-      assertEquals(old.status, 401);
-      await old.body?.cancel();
-      const configured = await me(again.base, "tok-config");
-      assertEquals(configured.status, 200);
-      assertEquals((await configured.json()).submission.version, 1);
-    } finally {
-      await again.close();
-    }
-  } finally {
-    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
-  }
-});
-
-function register(base: string, body: unknown): Promise<Response> {
-  return fetch(`${base}/api/teams`, { method: "POST", body: JSON.stringify(body) });
 }
 
-Deno.test("a team registers itself, gets a token once, and is remembered across a restart", async () => {
-  const dataDir = await Deno.makeTempDir({ prefix: "underpants-self-" });
-  const me = (base: string, token: string) =>
-    fetch(`${base}/api/me`, { headers: { authorization: `Bearer ${token}` } });
-  try {
-    let token: string;
-    const srv = await startTestServer([], dataDir, FAST_CONFIG, { maxTeams: 10 });
-    try {
-      const api = await (await fetch(`${srv.base}/api`)).json();
-      assertEquals(api.status.registration, {
-        open: true,
-        joinCodeRequired: false,
-        maxTeams: 10,
-      });
-      assertStringIncludes(api.endpoints.registerTeam, "POST /api/teams");
-
-      const res = await register(srv.base, { name: "newcomers" });
-      assertEquals(res.status, 201);
-      assertEquals(res.headers.get("cache-control"), "no-store");
-      const joined = await res.json();
-      assertEquals(joined.team, "newcomers");
-      assertEquals(joined.activeVersion, 0);
-      assertEquals(joined.activeFromRound, 1);
-      token = joined.token;
-      assert(/^[0-9a-f]{32}$/.test(token));
-
-      // The token works at once: the team is on the starter clan and can upload.
-      const profile = await me(srv.base, token);
-      assertEquals(profile.status, 200);
-      assertEquals((await profile.json()).team, "newcomers");
-      const up = await fetch(`${srv.base}/api/clan`, {
-        method: "PUT",
-        headers: { authorization: `Bearer ${token}` },
-        body: VALID_CLAN,
-      });
-      assertEquals(up.status, 200);
-      await up.body?.cancel();
-
-      const ladder = await (await fetch(`${srv.base}/api/ladder`)).json();
-      assertEquals(ladder.standings.map((s: { team: string }) => s.team), ["newcomers"]);
-
-      // The name is taken now, and asking again gives nobody a second token.
-      const again = await register(srv.base, { name: "newcomers" });
-      assertEquals(again.status, 409);
-      const taken = await again.json();
-      assertStringIncludes(taken.error, "taken");
-      assertEquals("token" in taken, false);
-      assertEquals((await me(srv.base, token)).status, 200);
-
-      // Names that cannot be team names, and the house clans' names.
-      for (const name of ["Has Spaces", "", "-dash", "x".repeat(33), 7, undefined]) {
-        const bad = await register(srv.base, { name });
-        assertEquals(bad.status, 400);
-        await bad.body?.cancel();
-      }
-      const house = await register(srv.base, { name: "house-starter" });
-      assertEquals(house.status, 400);
-      assertStringIncludes((await house.json()).error, "reserved");
-
-      const notJson = await fetch(`${srv.base}/api/teams`, { method: "POST", body: "newcomers" });
-      assertEquals(notJson.status, 400);
-      await notJson.body?.cancel();
-      const huge = await register(srv.base, { name: "big", padding: "x".repeat(8 * 1024) });
-      assertEquals(huge.status, 413);
-      await huge.body?.cancel();
-      const get = await fetch(`${srv.base}/api/teams`);
-      assertEquals(get.status, 405);
-      await get.body?.cancel();
-    } finally {
-      await srv.close();
-    }
-
-    // Kept as a hash, never as the token.
-    const kept = await Deno.readTextFile(`${dataDir}/registered-teams.json`);
-    assert(!kept.includes(token));
-    assertEquals(Object.keys(JSON.parse(kept).teams), ["newcomers"]);
-
-    const restarted = await startTestServer([], dataDir, FAST_CONFIG, { maxTeams: 10 });
-    try {
-      const profile = await me(restarted.base, token);
-      assertEquals(profile.status, 200);
-      assertEquals((await profile.json()).submission.version, 1);
-    } finally {
-      await restarted.close();
-    }
-  } finally {
-    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
-  }
-});
-
-Deno.test("self-registration is off unless asked for, closes for the final, and stops at the team limit", async () => {
-  // The default test server does not offer it.
-  const closed = await startTestServer();
-  try {
-    const res = await register(closed.base, { name: "newcomers" });
-    assertEquals(res.status, 403);
-    assertStringIncludes((await res.json()).hint, "organizer");
-    const api = await (await fetch(`${closed.base}/api`)).json();
-    assertEquals(api.status.registration, { open: false, joinCodeRequired: false, maxTeams: null });
-    assertEquals(closed.store.hasTeam("newcomers"), false);
-  } finally {
-    await closed.close();
-  }
-
-  // One team given at startup and room for two: one more gets in.
-  const srv = await startTestServer(
-    [{ name: "lords", token: "tok-lords" }],
-    undefined,
-    FAST_CONFIG,
-    { maxTeams: 2 },
-  );
-  try {
-    const admin = { authorization: "Bearer admin-secret" };
-    const freeze = (frozen: boolean) =>
-      fetch(`${srv.base}/api/admin/freeze`, {
-        method: "POST",
-        headers: admin,
-        body: JSON.stringify({ frozen }),
-      }).then((res) => res.body?.cancel());
-
-    await freeze(true);
-    const sealed = await register(srv.base, { name: "second" });
-    assertEquals(sealed.status, 423);
-    await sealed.body?.cancel();
-    assertEquals((await (await fetch(`${srv.base}/api`)).json()).status.registration.open, false);
-    await freeze(false);
-
-    const second = await register(srv.base, { name: "second" });
-    assertEquals(second.status, 201);
-    await second.body?.cancel();
-
-    const third = await register(srv.base, { name: "third" });
-    assertEquals(third.status, 403);
-    assertStringIncludes((await third.json()).error, "full");
-    assertEquals((await (await fetch(`${srv.base}/api`)).json()).status.registration.open, false);
-    assertEquals(srv.store.teamNames(), ["lords", "second"]);
-
-    // The organizer is not held to the limit.
-    const byAdmin = await fetch(`${srv.base}/api/admin/teams`, {
-      method: "POST",
-      headers: admin,
-      body: JSON.stringify({ name: "third", token: "tok-third" }),
-    });
-    assertEquals(byAdmin.status, 201);
-    await byAdmin.body?.cancel();
-  } finally {
-    await srv.close();
-  }
-});
-
-Deno.test("with a join code, only a request that carries it registers a team", async () => {
-  const srv = await startTestServer([], undefined, FAST_CONFIG, {
-    maxTeams: 10,
-    joinCode: "laundry-day",
+function upload(base: string, token: string, source: string, models?: string) {
+  return fetch(`${base}/api/clan`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(models === undefined ? {} : { "x-models": models }),
+    },
+    body: source,
   });
-  try {
-    const api = await (await fetch(`${srv.base}/api`)).json();
-    assertEquals(api.status.registration.joinCodeRequired, true);
-    assertStringIncludes(api.endpoints.registerTeam, '"code"');
-    assert(!JSON.stringify(api).includes("laundry-day"));
-
-    for (const body of [{ name: "newcomers" }, { name: "newcomers", code: "wash-day" }]) {
-      const res = await register(srv.base, body);
-      assertEquals(res.status, 403);
-      assertStringIncludes((await res.json()).error, "join code");
-    }
-    assertEquals(srv.store.teamNames(), []);
-
-    const res = await register(srv.base, { name: "newcomers", code: "laundry-day" });
-    assertEquals(res.status, 201);
-    await res.body?.cancel();
-  } finally {
-    await srv.close();
-  }
-});
-
-Deno.test("a name asked for many times at once goes to one team, and every team is remembered", async () => {
-  const dataDir = await Deno.makeTempDir({ prefix: "underpants-race-" });
-  try {
-    const srv = await startTestServer([], dataDir, FAST_CONFIG, { maxTeams: 6 });
-    try {
-      const same = await Promise.all(
-        Array.from({ length: 8 }, () => register(srv.base, { name: "wanted" })),
-      );
-      const statuses = same.map((res) => res.status).sort();
-      assertEquals(statuses, [201, 409, 409, 409, 409, 409, 409, 409]);
-      const winner = await same.find((res) => res.status === 201)!.json();
-      for (const res of same) if (!res.bodyUsed) await res.body?.cancel();
-      const profile = await fetch(`${srv.base}/api/me`, {
-        headers: { authorization: `Bearer ${winner.token}` },
-      });
-      assertEquals(profile.status, 200);
-      await profile.body?.cancel();
-
-      // Eight different names at once, with room for five more: five get in.
-      const others = await Promise.all(
-        Array.from({ length: 8 }, (_, i) => register(srv.base, { name: `team-${i}` })),
-      );
-      for (const res of others) await res.body?.cancel();
-      assertEquals(others.filter((res) => res.status === 201).length, 5);
-      assertEquals(others.filter((res) => res.status === 403).length, 3);
-      assertEquals(srv.store.teamNames().length, 6);
-    } finally {
-      await srv.close();
-    }
-    const kept = JSON.parse(await Deno.readTextFile(`${dataDir}/registered-teams.json`));
-    assertEquals(Object.keys(kept.teams).length, 6);
-  } finally {
-    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
-  }
-});
-
-Deno.test("a name whose uploads are still in the data directory cannot be registered by a newcomer", async () => {
-  const dataDir = await Deno.makeTempDir({ prefix: "underpants-stale-" });
-  try {
-    // "lords" uploads a clan, then the server restarts without them.
-    const first = await startTestServer([{ name: "lords", token: "tok-lords" }], dataDir);
-    try {
-      const up = await fetch(`${first.base}/api/clan`, {
-        method: "PUT",
-        headers: { authorization: "Bearer tok-lords" },
-        body: VALID_CLAN,
-      });
-      assertEquals(up.status, 200);
-      await up.body?.cancel();
-    } finally {
-      await first.close();
-    }
-
-    const srv = await startTestServer([], dataDir, FAST_CONFIG, { maxTeams: 10 });
-    try {
-      const res = await register(srv.base, { name: "lords" });
-      assertEquals(res.status, 409);
-      await res.body?.cancel();
-      assertEquals(srv.store.hasTeam("lords"), false);
-    } finally {
-      await srv.close();
-    }
-  } finally {
-    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
-  }
-});
-
-Deno.test("a registered-teams.json that cannot be read stops the server from starting", async () => {
-  const dataDir = await Deno.makeTempDir({ prefix: "underpants-teams-bad-" });
-  try {
-    await Deno.writeTextFile(`${dataDir}/registered-teams.json`, "{ not json");
-    let message = "";
-    try {
-      await ServerStore.open(dataDir, [], STARTER);
-    } catch (e) {
-      message = String(e);
-    }
-    assertStringIncludes(message, "registered-teams.json is not valid JSON");
-
-    await Deno.writeTextFile(
-      `${dataDir}/registered-teams.json`,
-      JSON.stringify({ version: 1, teams: { gnomads: { tokenHash: "tok-plain" } } }),
-    );
-    message = "";
-    try {
-      await ServerStore.open(dataDir, [], STARTER);
-    } catch (e) {
-      message = String(e);
-    }
-    assertStringIncludes(message, 'invalid entry for team "gnomads"');
-  } finally {
-    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
-  }
-});
-
-Deno.test("fewer than 4 teams uses house clans for seats and keeps them off the ladder", async () => {
-  const srv = await startTestServer([{ name: "solo-gnomes", token: "tok-solo" }]);
-  try {
-    const roundRes = await fetch(`${srv.base}/api/admin/round`, {
-      method: "POST",
-      headers: { authorization: "Bearer admin-secret" },
-    });
-    assertEquals(roundRes.status, 200);
-    const round = await roundRes.json();
-    assertEquals(round.games.length, 4);
-    assertEquals(round.games[0].referenceSeats.filter(Boolean).length, 3);
-
-    const ladder = await (await fetch(`${srv.base}/api/ladder`)).json();
-    assertEquals(ladder.standings.map((s: { team: string }) => s.team), ["solo-gnomes"]);
-
-    // Admin can register a second team on the fly, seeded at v0.
-    const addRes = await fetch(`${srv.base}/api/admin/teams`, {
-      method: "POST",
-      headers: { authorization: "Bearer admin-secret", "content-type": "application/json" },
-      body: JSON.stringify({ name: "latecomers", token: "tok-late" }),
-    });
-    assertEquals(addRes.status, 201);
-    assertEquals((await addRes.json()).activeVersion, 0);
-
-    const meRes = await fetch(`${srv.base}/api/me`, {
-      headers: { authorization: "Bearer tok-late" },
-    });
-    assertEquals(meRes.status, 200);
-    assertEquals((await meRes.json()).team, "latecomers");
-  } finally {
-    await srv.close();
-  }
-});
-
-Deno.test("carryCap flows through API discovery, preflight, rounds, games, feedback, and replays", async () => {
-  const customConfig = { ...FAST_CONFIG, carryCap: 3 };
-  const srv = await startTestServer(undefined, undefined, customConfig);
-  try {
-    const auth = { authorization: "Bearer tok-gnomads" };
-
-    const api = await (await fetch(`${srv.base}/api`)).json();
-    assertEquals(api.rules.carryCap, 3);
-
-    const health = await (await fetch(`${srv.base}/api/health`)).json();
-    assertEquals(health.carryCap, 3);
-
-    const ladderBefore = await (await fetch(`${srv.base}/api/ladder`)).json();
-    assertEquals(ladderBefore.carryCap, 3);
-
-    const me = await (await fetch(`${srv.base}/api/me`, { headers: auth })).json();
-    assertEquals(me.carryCap, 3);
-
-    // A clan that verifies state.carryCap and gnome.carried during preflight & play.
-    const carryAwareClan = `
-      export default function (state) {
-        if (state.carryCap !== 3) throw new Error("expected carryCap 3, got " + state.carryCap);
-        if (typeof state.gnomes[0]?.carried !== "number") throw new Error("missing carried count");
-        return { actions: {}, recruit: false };
-      }
-    `;
-    const upRes = await fetch(`${srv.base}/api/clan`, {
-      method: "PUT",
-      headers: auth,
-      body: carryAwareClan,
-    });
-    assertEquals(upRes.status, 200);
-    const upBody = await upRes.json();
-    assertEquals(upBody.submission.preflight.carryCap, 3);
-
-    const round = await (await fetch(`${srv.base}/api/admin/round`, {
-      method: "POST",
-      headers: { authorization: "Bearer admin-secret" },
-    })).json();
-    assertEquals(round.carryCap, 3);
-    assertEquals(round.games[0].carryCap, 3);
-
-    const roundsList = await (await fetch(`${srv.base}/api/rounds`)).json();
-    assertEquals(roundsList.rounds[0].carryCap, 3);
-
-    const gameId = round.games[0].id;
-    const game = await (await fetch(`${srv.base}/api/games/${gameId}`)).json();
-    assertEquals(game.carryCap, 3);
-
-    const fb = await (await fetch(`${srv.base}/api/games/${gameId}/feedback`)).json();
-    assertEquals(fb.carryCap, 3);
-
-    const replay = await (await fetch(`${srv.base}/api/games/${gameId}/replay`, { headers: ADMIN }))
-      .json();
-    assertEquals(replay.config.carryCap, 3);
-  } finally {
-    await srv.close();
-  }
-});
+}
 
 async function runRound(base: string) {
-  const res = await fetch(`${base}/api/admin/round`, {
-    method: "POST",
-    headers: { authorization: "Bearer admin-secret" },
-  });
+  const res = await fetch(`${base}/api/admin/round`, { method: "POST", headers: ADMIN });
   assertEquals(res.status, 200);
   return await res.json();
 }
@@ -899,12 +174,23 @@ function pageTicket(html: string): string {
   return match[1];
 }
 
-/** The organizer's token, as the test server is started with it. */
-const ADMIN = { authorization: "Bearer admin-secret" };
-
 async function getJson(url: string, init?: RequestInit) {
   const res = await fetch(url, init);
   return { status: res.status, body: await res.json() };
+}
+
+/** The team a token belongs to, as `GET /api/team` gives it. */
+async function teamOf(base: string, token: string) {
+  const res = await getJson(`${base}/api/team`, { headers: { authorization: `Bearer ${token}` } });
+  assertEquals(res.status, 200);
+  return res.body;
+}
+
+type LadderRow = { clan: string; name: string; slug: string; team: string };
+
+async function ladderRow(base: string, name: string) {
+  const ladder = (await getJson(`${base}/api/ladder`)).body;
+  return ladder.standings.find((s: LadderRow) => s.name === name);
 }
 
 /** Every archive entry, read page by page from the start. */
@@ -925,23 +211,964 @@ async function readArchive(base: string, limit: number) {
   return { games, pages, next: after };
 }
 
+/** Sends a form on the Your Team page as a logged-in person. */
+function teamForm(base: string, email: string | null, fields: Record<string, string>) {
+  return fetch(`${base}/team`, {
+    method: "POST",
+    redirect: "manual",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      ...(email === null ? {} : { "x-auth-request-email": email }),
+    },
+    body: new URLSearchParams(fields),
+  });
+}
+
+async function teamPage(base: string, email: string | null): Promise<string> {
+  const res = await fetch(`${base}/team`, {
+    headers: email === null ? {} : { "x-auth-request-email": email },
+  });
+  assertEquals(res.status, 200);
+  return await res.text();
+}
+
+/** The token the Your Team page shows a member, or null. */
+async function shownToken(base: string, email: string): Promise<string | null> {
+  return /class="token">([0-9a-f]+)</.exec(await teamPage(base, email))?.[1] ?? null;
+}
+
+Deno.test("discovery, lobby HTML, playful headers, and public rules privacy", async () => {
+  const srv = await startTestServer({ clans: false });
+  try {
+    const htmlRes = await fetch(`${srv.base}/`);
+    assertEquals(htmlRes.status, 200);
+    assertEquals(htmlRes.headers.get("x-underpants-phase"), "2");
+    assert(htmlRes.headers.get("x-gnome-wisdom"));
+    assertStringIncludes(htmlRes.headers.get("content-type")!, "text/html");
+    const html = await htmlRes.text();
+    assertStringIncludes(html, "Underpants Game");
+
+    const apiRes = await fetch(`${srv.base}/api`);
+    assertEquals(apiRes.status, 200);
+    const api = await apiRes.json();
+    assertEquals(api.phase, 2);
+    assertEquals(api.rules.size, FAST_CONFIG.size);
+    // Internal laundry tuning stays a server detail, never leaked to contestants.
+    assertEquals("laundry" in api.rules, false);
+    for (
+      const endpoint of [
+        "myTeam",
+        "members",
+        "inviteMember",
+        "removeMember",
+        "createClan",
+        "uploadClan",
+        "renameClan",
+        "retireClan",
+        "clanProfile",
+        "clanRoundFeedback",
+        "yourTeamPage",
+      ]
+    ) {
+      assert(api.endpoints[endpoint], endpoint);
+    }
+    assertStringIncludes(api.endpoints.createClan, "POST /api/clan");
+    assertStringIncludes(api.endpoints.clanPage, "/clans/:clan");
+
+    // Accept: application/json on / returns the API index directly.
+    const jsonRoot = await fetch(`${srv.base}/`, { headers: { accept: "application/json" } });
+    assertEquals(jsonRoot.status, 200);
+    assertEquals((await jsonRoot.json()).phase, 2);
+
+    const health = await fetch(`${srv.base}/api/health`);
+    assertEquals((await health.json()).ok, true);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("upload preflight validates clans, rejects broken ones without clobbering, and keeps source private", async () => {
+  const srv = await startTestServer();
+  try {
+    // Missing and invalid auth.
+    const noAuth = await fetch(`${srv.base}/api/team`);
+    assertEquals(noAuth.status, 401);
+    await noAuth.body?.cancel();
+    const badAuth = await fetch(`${srv.base}/api/team`, {
+      headers: { authorization: "Bearer nope" },
+    });
+    assertEquals(badAuth.status, 401);
+    await badAuth.body?.cancel();
+
+    const auth = { authorization: "Bearer tok-gnomads" };
+
+    // Dry-run check passes without changing the active version (still v1, the starter clan).
+    const dryRes = await fetch(`${srv.base}/api/clan/check`, {
+      method: "POST",
+      headers: auth,
+      body: VALID_CLAN,
+    });
+    assertEquals(dryRes.status, 200);
+    const dryBody = await dryRes.json();
+    assertEquals(dryBody.ok, true);
+    assertEquals(dryBody.saved, false);
+
+    const before = (await getJson(`${srv.base}/api/clan`, { headers: auth })).body;
+    assertEquals(before.active.version, 1);
+    assertEquals(before.clan.name, "gnomads");
+
+    // Real upload passes preflight (including `import type` from nonexistent file) and activates v2.
+    const upRes = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(upRes.status, 200);
+    const upBody = await upRes.json();
+    assertEquals(upBody.submission.version, 2);
+    assertEquals(upBody.submission.preflight.ok, true);
+    assertEquals(upBody.activeFromRound, 1);
+    assertEquals(upBody.clan.slug, "gnomads");
+
+    // Broken uploads are rejected with 422 and keep v2 active.
+    for (const badCode of [THROWING_CLAN, BAD_EXPORT_CLAN, BAD_IMPORT_CLAN]) {
+      const res = await upload(srv.base, "tok-gnomads", badCode);
+      assertEquals(res.status, 422);
+      const body = await res.json();
+      assertEquals(body.keptVersion, 2);
+      assert(typeof body.hint === "string" && body.hint.length > 0);
+    }
+
+    // Empty body -> 400; huge body -> 413.
+    const emptyRes = await upload(srv.base, "tok-gnomads", "   ");
+    assertEquals(emptyRes.status, 400);
+    await emptyRes.body?.cancel();
+
+    const hugeRes = await upload(srv.base, "tok-gnomads", "a".repeat(300 * 1024));
+    assertEquals(hugeRes.status, 413);
+    await hugeRes.body?.cancel();
+
+    // Own source is readable by the owning team; another team only gets its own source.
+    const ownSource = await (await fetch(`${srv.base}/api/clan?source=1`, { headers: auth }))
+      .text();
+    assertStringIncludes(ownSource, "does-not-exist-at-runtime.ts");
+    const otherSource = await (await fetch(`${srv.base}/api/clan?source=1`, {
+      headers: { authorization: "Bearer tok-bandits" },
+    })).text();
+    assert(!otherSource.includes("does-not-exist-at-runtime.ts"));
+
+    // Freeze blocks uploads with 423 Locked.
+    const freezeRes = await fetch(`${srv.base}/api/admin/freeze`, {
+      method: "POST",
+      headers: { ...ADMIN, "content-type": "application/json" },
+      body: JSON.stringify({ frozen: true }),
+    });
+    assertEquals(freezeRes.status, 200);
+    await freezeRes.body?.cancel();
+
+    const lockedRes = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(lockedRes.status, 423);
+    await lockedRes.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a team creates its clan once: names, conflicts and a failed preflight", async () => {
+  const srv = await startTestServer({ clans: false });
+  try {
+    // Names that cannot be a clan's: 400, and nothing is made.
+    for (const name of ["", "   ", "!!!", "x".repeat(33), 7, null, "House Starter", "house"]) {
+      const res = await createClan(srv.base, "tok-gnomads", name);
+      assertEquals(res.status, 400, JSON.stringify(name));
+      assert((await res.json()).hint);
+    }
+    // No source, bad models, not JSON.
+    const noSource = await createClan(srv.base, "tok-gnomads", "Fine Name", 7);
+    assertEquals(noSource.status, 400);
+    await noSource.body?.cancel();
+    const badModels = await createClan(srv.base, "tok-gnomads", "Fine Name", STARTER_SOURCE, [7]);
+    assertEquals(badModels.status, 400);
+    await badModels.body?.cancel();
+    const notJson = await fetch(`${srv.base}/api/clan`, {
+      method: "POST",
+      headers: { authorization: "Bearer tok-gnomads" },
+      body: "clan",
+    });
+    assertEquals(notJson.status, 400);
+    await notJson.body?.cancel();
+
+    // A source that fails preflight: 422, and the team still has no clan and the name is free.
+    const broken = await createClan(srv.base, "tok-gnomads", "Laundry Lords!", THROWING_CLAN);
+    assertEquals(broken.status, 422);
+    assertEquals("keptVersion" in await broken.json(), false);
+    assertEquals((await teamOf(srv.base, "tok-gnomads")).clan, null);
+    assertEquals(srv.store.slugFree("laundry-lords"), true);
+
+    // Without an active clan, nothing else on /api/clan finds anything.
+    for (const method of ["GET", "PUT", "PATCH", "DELETE"]) {
+      const res = await fetch(`${srv.base}/api/clan`, {
+        method,
+        headers: { authorization: "Bearer tok-gnomads" },
+        body: method === "PUT" ? VALID_CLAN : method === "PATCH" ? '{"name":"X"}' : undefined,
+      });
+      assertEquals(res.status, 404, method);
+      assertStringIncludes((await res.json()).hint, "POST /api/clan");
+    }
+
+    // Created: 201, with the clan's names and its first version.
+    const made = await createClan(srv.base, "tok-gnomads", "  Laundry   Lords! ", STARTER_SOURCE, [
+      "model-a",
+      "model-b",
+    ]);
+    assertEquals(made.status, 201);
+    const body = await made.json();
+    assertEquals(body.clan.name, "Laundry Lords!");
+    assertEquals(body.clan.slug, "laundry-lords");
+    assert(/^[0-9a-f-]{36}$/.test(body.clan.id));
+    assertEquals(body.clanPage, "/clans/laundry-lords");
+    assertEquals(body.submission.version, 1);
+    assertEquals(body.submission.models, ["model-a", "model-b"]);
+    assertEquals(body.activeFromRound, 1);
+
+    // A team has one active clan.
+    const second = await createClan(srv.base, "tok-gnomads", "Another One");
+    assertEquals(second.status, 409);
+    assertStringIncludes((await second.json()).error, "already has an active clan");
+    // Another team cannot take the dashed name, however it is spelled.
+    const taken = await createClan(srv.base, "tok-bandits", "LAUNDRY lords");
+    assertEquals(taken.status, 409);
+    assertStringIncludes((await taken.json()).error, "taken");
+    // Accents and odd letters make plain dashed names.
+    const accented = await createClan(srv.base, "tok-bandits", "Åsa's Gnömes");
+    assertEquals(accented.status, 201);
+    assertEquals((await accented.json()).clan.slug, "asas-gnomes");
+
+    // GET /api/clan answers now.
+    const meta = (await getJson(`${srv.base}/api/clan`, {
+      headers: { authorization: "Bearer tok-gnomads" },
+    })).body;
+    assertEquals(meta.clan.slug, "laundry-lords");
+    assertEquals(meta.history.length, 1);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("an upload names its models, kept per version and shown on the clan's profile", async () => {
+  const srv = await startTestServer({ teams: [DEFAULT_TEAMS[0]] });
+  try {
+    const up = await upload(srv.base, "tok-gnomads", VALID_CLAN, " model-a ,model-b, model-a ");
+    assertEquals(up.status, 200);
+    assertEquals((await up.json()).submission.models, ["model-a", "model-b"]);
+    const none = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals((await none.json()).submission.models, []);
+    const bad = await upload(srv.base, "tok-gnomads", VALID_CLAN, "x".repeat(65));
+    assertEquals(bad.status, 400);
+    await bad.body?.cancel();
+
+    const profile = (await getJson(`${srv.base}/api/clans/gnomads`)).body;
+    assertEquals(
+      profile.versions.map((v: { version: number; models: string[] }) => [v.version, v.models]),
+      [[1, []], [2, ["model-a", "model-b"]], [3, []]],
+    );
+    assertEquals(profile.activeVersion, 3);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("running a round updates ladder, serves feedback & replays, streams viewer SSE, and survives restart", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-persist-" });
+  try {
+    const srv = await startTestServer({ dir: dataDir });
+    let gameId = "";
+    try {
+      const up = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+      assertEquals(up.status, 200);
+      await up.body?.cancel();
+
+      const round = await runRound(srv.base);
+      assertEquals(round.round, 1);
+      assertEquals(round.games.length, 4);
+      assert(round.featuredGameId);
+      gameId = round.featuredGameId;
+      // Games carry clan ids and names, and team names, by seat.
+      const game = round.games[0];
+      assertEquals(game.clans.length, 4);
+      assertEquals(game.teams.length, 4);
+      for (const clan of game.clans) assert(/^[0-9a-f-]{36}$/.test(clan.id));
+
+      const ladder = await (await fetch(`${srv.base}/api/ladder`)).json();
+      assertEquals(ladder.currentRound, 1);
+      assertEquals(ladder.standings.length, 4);
+      const gnomadsRow = ladder.standings.find((s: LadderRow) => s.name === "gnomads");
+      assertEquals(gnomadsRow.activeVersion, 2);
+      assertEquals(gnomadsRow.gamesPlayed, 4);
+      assertEquals(gnomadsRow.team, "gnomads");
+      assertEquals(gnomadsRow.slug, "gnomads");
+
+      // Per-clan round feedback works with `latest`, by dashed name or id, and is thin.
+      const detail = await (await fetch(`${srv.base}/api/rounds/latest/clans/gnomads`)).json();
+      assertEquals(detail.round, 1);
+      assertEquals(detail.games.length, 4);
+      assertEquals(
+        Object.keys(detail.games[0].feedback).sort(),
+        ["clan", "ignoredOrders", "name", "points", "rank", "stash", "team", "turns"],
+      );
+      const byId = await getJson(`${srv.base}/api/rounds/1/clans/${gnomadsRow.clan}`);
+      assertEquals(byId.body.summary.clan, gnomadsRow.clan);
+
+      // The replay is the organizer's: no team, and no caller without a token, gets it.
+      for (const headers of [{}, { authorization: "Bearer tok-gnomads" }] as HeadersInit[]) {
+        const denied = await getJson(`${srv.base}/api/games/${gameId}/replay`, { headers });
+        assertEquals(denied.status, 403);
+        assertStringIncludes(denied.body.hint, "/api/archive/games/");
+      }
+      const replayRes = await fetch(`${srv.base}/api/games/${gameId}/replay`, { headers: ADMIN });
+      assertEquals(replayRes.status, 200);
+      assertStringIncludes(replayRes.headers.get("cache-control")!, "private");
+      const replay = await replayRes.json();
+      assertEquals(replay.version, 1);
+      assertEquals(replay.turns.length, FAST_CONFIG.turns);
+      assertEquals(replay.clans.length, 4);
+
+      const fbRes = await fetch(`${srv.base}/api/games/${gameId}/feedback`);
+      assertEquals(fbRes.status, 200);
+      const fbDoc = await fbRes.json();
+      assertEquals(fbDoc.feedback.length, 4);
+      assertEquals(fbDoc.clans.length, 4);
+
+      // Embedded browser viewer mounts cleanly at /games/:id/ and streams SSE at /games/:id/events.
+      const redir = await fetch(`${srv.base}/games/${gameId}?turn=5`, { redirect: "manual" });
+      assertEquals(redir.status, 302);
+      assertEquals(redir.headers.get("location"), `/games/${gameId}/?turn=5`);
+      await redir.body?.cancel();
+
+      const viewerHtml = await fetch(`${srv.base}/games/${gameId}/`);
+      assertEquals(viewerHtml.status, 200);
+      const html = await viewerHtml.text();
+      assertStringIncludes(html, 'src="viewer.js"');
+
+      const sseRes = await fetch(`${srv.base}/games/${gameId}/events?ticket=${pageTicket(html)}`);
+      assertEquals(sseRes.status, 200);
+      assertEquals(sseRes.headers.get("content-type"), "text/event-stream");
+      const sseText = await sseRes.text();
+      assertStringIncludes(sseText, "event: start\n");
+      assertStringIncludes(sseText, '"clans":[{"id":');
+      assertStringIncludes(sseText, "event: frame\n");
+      assertStringIncludes(sseText, `event: end\ndata: {"frames":${FAST_CONFIG.turns + 1}}`);
+    } finally {
+      await srv.close();
+    }
+
+    // Restart on the same data directory: round 1, games, and the v2 upload survive intact.
+    const restarted = await startTestServer({ dir: dataDir });
+    try {
+      const gnomadsRow = await ladderRow(restarted.base, "gnomads");
+      assertEquals(gnomadsRow.activeVersion, 2);
+      assertEquals((await getJson(`${restarted.base}/api/ladder`)).body.currentRound, 1);
+      const replayRes = await fetch(`${restarted.base}/api/games/${gameId}/replay`, {
+        headers: ADMIN,
+      });
+      assertEquals(replayRes.status, 200);
+      await replayRes.body?.cancel();
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a clan has a page and a public profile of its rounds, and nothing else does", async () => {
+  const srv = await startTestServer({ retainRounds: 1 });
+  try {
+    // The page is there for a clan, with or without a trailing slash, and the lobby links to it.
+    for (const path of ["/clans/gnomads", "/clans/gnomads/"]) {
+      const page = await fetch(`${srv.base}${path}`);
+      assertEquals(page.status, 200);
+      assertStringIncludes(page.headers.get("content-type")!, "text/html");
+      const html = await page.text();
+      assertStringIncludes(html, "Clan page");
+      assertStringIncludes(html, 'href="/team"');
+    }
+    assertStringIncludes(await (await fetch(`${srv.base}/live`)).text(), 'href="/clans/${');
+
+    // Before any round the profile is the clan on its first version, with no rounds.
+    const fresh = (await getJson(`${srv.base}/api/clans/gnomads`)).body;
+    assertEquals(fresh.name, "gnomads");
+    assertEquals(fresh.slug, "gnomads");
+    assertEquals(fresh.team, "gnomads");
+    assertEquals(fresh.status, "active");
+    assertEquals(fresh.activeVersion, 1);
+    assertEquals(fresh.roundsPlayed, 0);
+    assertEquals(fresh.rounds, []);
+    assertEquals(fresh.ladder.name, "gnomads");
+    assertEquals(fresh.clansOnLadder, 4);
+    assertEquals(fresh.loginProxy, false);
+    assertEquals(fresh.member, false);
+    // The id finds it too.
+    assertEquals((await getJson(`${srv.base}/api/clans/${fresh.id}`)).body.slug, "gnomads");
+
+    await runRound(srv.base);
+    const up = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(up.status, 200);
+    await up.body?.cancel();
+    const second = await runRound(srv.base);
+
+    // Rounds come newest first, each with the version that played, and the scores of a
+    // round stay when its game files are gone.
+    const profile = (await getJson(`${srv.base}/api/clans/gnomads`)).body;
+    assertEquals(profile.activeVersion, 2);
+    assertEquals(profile.currentRound, 2);
+    assertEquals(profile.roundsPlayed, 2);
+    assertEquals(
+      profile.rounds.map((r: { round: number; version: number; retained: boolean }) => [
+        r.round,
+        r.version,
+        r.retained,
+      ]),
+      [[2, 2, true], [1, 1, false]],
+    );
+    assertEquals(profile.ladder.gamesPlayed, 8);
+
+    // Each round lists the clan's four games, as the round itself has them.
+    for (const round of profile.rounds) {
+      assertEquals(round.games.length, 4);
+      assertEquals(round.gamesPlayed, 4);
+      let points = 0;
+      for (const game of round.games) {
+        assertEquals(game.clans[game.seat].id, profile.id);
+        assertEquals(game.teams[game.seat], "gnomads");
+        assertEquals(game.stashes.length, 4);
+        points += game.points[game.seat];
+      }
+      assertEquals(points, round.points);
+    }
+    const latest = profile.rounds[0].games[0];
+    const played = second.games.find((g: { id: string }) => g.id === latest.gameId);
+    assertEquals(latest.game, played.game);
+    assertEquals(latest.stashes, played.stashes);
+    assertEquals(latest.versions[latest.seat], 2);
+
+    // It says nothing the public API does not say elsewhere: no token, no source, no paths,
+    // and none of the figures that are left for the teams to work out from the archive.
+    const text = JSON.stringify(profile);
+    assert(!text.includes("tok-gnomads"));
+    assert(!text.includes(srv.dataDir));
+    assert(!text.includes("does-not-exist-at-runtime"));
+    for (const removed of ["stashOverTime", "economy", "movement", "fights", "timing", "errors"]) {
+      assert(!text.includes(`"${removed}"`), removed);
+    }
+
+    // No page and no profile for a name that is not a clan, a house clan included,
+    // and the old team pages are gone.
+    for (
+      const path of [
+        "/clans/nobody",
+        "/api/clans/nobody",
+        "/api/clans/house-starter",
+        "/teams/gnomads",
+        "/api/teams/gnomads",
+      ]
+    ) {
+      const res = await getJson(`${srv.base}${path}`);
+      assertEquals(res.status, 404, path);
+      assert(res.body.hint);
+    }
+    const post = await fetch(`${srv.base}/api/clans/gnomads`, { method: "POST" });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a renamed clan keeps its old dashed name, which leads to its page, and games keep the old name", async () => {
+  const srv = await startTestServer();
+  try {
+    const before = await runRound(srv.base);
+    const rename = (token: string, name: unknown) =>
+      fetch(`${srv.base}/api/clan`, {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name }),
+      });
+
+    // Names that cannot be, and names another clan has.
+    const bad = await rename("tok-gnomads", "!!");
+    assertEquals(bad.status, 400);
+    await bad.body?.cancel();
+    const clash = await rename("tok-gnomads", "Bandits");
+    assertEquals(clash.status, 409);
+    await clash.body?.cancel();
+
+    const res = await rename("tok-gnomads", "Gnome Sweet Gnome");
+    assertEquals(res.status, 200);
+    const body = await res.json();
+    assertEquals(body.clan.name, "Gnome Sweet Gnome");
+    assertEquals(body.clan.slug, "gnome-sweet-gnome");
+    assertEquals(body.oldSlugs, ["gnomads"]);
+
+    // The old dashed name, and the id, send a browser on to the page under the new one.
+    const old = await fetch(`${srv.base}/clans/gnomads?x=1`, { redirect: "manual" });
+    assertEquals(old.status, 301);
+    assertEquals(old.headers.get("location"), "/clans/gnome-sweet-gnome?x=1");
+    await old.body?.cancel();
+    const byId = await fetch(`${srv.base}/clans/${body.clan.id}`, { redirect: "manual" });
+    assertEquals(byId.headers.get("location"), "/clans/gnome-sweet-gnome");
+    await byId.body?.cancel();
+    const page = await fetch(`${srv.base}/clans/gnome-sweet-gnome`);
+    assertEquals(page.status, 200);
+    await page.body?.cancel();
+    // The API answers under the old name too.
+    const profile = (await getJson(`${srv.base}/api/clans/gnomads`)).body;
+    assertEquals(profile.slug, "gnome-sweet-gnome");
+    assertEquals(profile.oldSlugs, ["gnomads"]);
+
+    // The old name stays the clan's: nobody else can take it.
+    const retired = await fetch(`${srv.base}/api/clan`, {
+      method: "DELETE",
+      headers: { authorization: "Bearer tok-bandits" },
+    });
+    assertEquals(retired.status, 200);
+    await retired.body?.cancel();
+    const grab = await createClan(srv.base, "tok-bandits", "Gnomads");
+    assertEquals(grab.status, 409);
+    await grab.body?.cancel();
+    // But the clan itself can go back to it.
+    const back = await rename("tok-gnomads", "GNOMADS");
+    assertEquals((await back.json()).clan.slug, "gnomads");
+    const forward = await rename("tok-gnomads", "Gnome Sweet Gnome");
+    assertEquals((await forward.json()).oldSlugs, ["gnomads"]);
+
+    // Games played before the rename keep the name they started with; later games have the new one.
+    const round1 = (await getJson(`${srv.base}/api/rounds/1`)).body;
+    const names = round1.games.flatMap((g: GameSummary) => g.clans.map((c) => c.name));
+    assert(names.includes("gnomads"));
+    assert(!names.includes("Gnome Sweet Gnome"));
+    assertEquals(before.round, 1);
+    const after = await runRound(srv.base);
+    const later = after.games.flatMap((g: GameSummary) => g.clans.map((c) => c.name));
+    assert(later.includes("Gnome Sweet Gnome"));
+    const roster = (await getJson(`${srv.base}/api/archive/games/${round1.games[0].id}/roster`))
+      .body;
+    assert(!JSON.stringify(roster).includes("Gnome Sweet Gnome"));
+
+    // The organizer renames a clan through the admin API.
+    const denied = await fetch(`${srv.base}/api/admin/clans/lords`, {
+      method: "PATCH",
+      headers: { authorization: "Bearer tok-lords" },
+      body: JSON.stringify({ name: "Lords of Laundry" }),
+    });
+    assertEquals(denied.status, 403);
+    await denied.body?.cancel();
+    const byAdmin = await fetch(`${srv.base}/api/admin/clans/lords`, {
+      method: "PATCH",
+      headers: ADMIN,
+      body: JSON.stringify({ name: "Lords of Laundry" }),
+    });
+    assertEquals(byAdmin.status, 200);
+    assertEquals((await byAdmin.json()).clan.slug, "lords-of-laundry");
+    const missing = await fetch(`${srv.base}/api/admin/clans/nobody`, {
+      method: "PATCH",
+      headers: ADMIN,
+      body: JSON.stringify({ name: "Whatever" }),
+    });
+    assertEquals(missing.status, 404);
+    await missing.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a retired clan stops playing and leaves the ladder, keeps its page, and its team can make a new one", async () => {
+  const srv = await startTestServer();
+  try {
+    await runRound(srv.base);
+    const auth = { authorization: "Bearer tok-gnomads" };
+    const res = await fetch(`${srv.base}/api/clan`, { method: "DELETE", headers: auth });
+    assertEquals(res.status, 200);
+    const body = await res.json();
+    assertEquals(body.retired, true);
+    assertEquals(body.clan.slug, "gnomads");
+    assertStringIncludes(body.message, "round 2");
+
+    // Off the ladder at once, and not in the next round.
+    assertEquals(await ladderRow(srv.base, "gnomads"), undefined);
+    const next = await runRound(srv.base);
+    const ids = next.games.flatMap((g: GameSummary) => g.clans.map((c) => c.id));
+    assert(!ids.includes(body.clan.id));
+    assertEquals(next.games.length, 4);
+
+    // Its page and profile stay, with its games, and it says it was retired.
+    const page = await fetch(`${srv.base}/clans/gnomads`);
+    assertEquals(page.status, 200);
+    await page.body?.cancel();
+    const profile = (await getJson(`${srv.base}/api/clans/gnomads`)).body;
+    assertEquals(profile.status, "retired");
+    assert(profile.endedAt);
+    assertEquals(profile.ladder, null);
+    assertEquals(profile.roundsPlayed, 1);
+    assertEquals((await getJson(`${srv.base}/api/rounds/1/clans/gnomads`)).status, 200);
+
+    // The team has no active clan, and says so.
+    const team = await teamOf(srv.base, "tok-gnomads");
+    assertEquals(team.clan, null);
+    assertEquals(team.clans.map((c: { status: string }) => c.status), ["retired"]);
+    assertStringIncludes(team.hint, "POST /api/clan");
+    const again = await fetch(`${srv.base}/api/clan`, { method: "DELETE", headers: auth });
+    assertEquals(again.status, 404);
+    await again.body?.cancel();
+
+    // Its name stays taken; a new clan starts a history of its own.
+    const sameName = await createClan(srv.base, "tok-gnomads", "Gnomads");
+    assertEquals(sameName.status, 409);
+    await sameName.body?.cancel();
+    const fresh = await createClan(srv.base, "tok-gnomads", "Gnomads Reborn");
+    assertEquals(fresh.status, 201);
+    const made = await fresh.json();
+    assertNotEquals(made.clan.id, body.clan.id);
+    assertEquals(made.submission.version, 1);
+    const reborn = (await getJson(`${srv.base}/api/clans/gnomads-reborn`)).body;
+    assertEquals(reborn.roundsPlayed, 0);
+    assertEquals((await teamOf(srv.base, "tok-gnomads")).clans.length, 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("GET /api/team tells the agent its team, members, invitations and active clan", async () => {
+  const srv = await startTestServer({ teams: [DEFAULT_TEAMS[0]] });
+  try {
+    const team = await teamOf(srv.base, "tok-gnomads");
+    assertEquals(team.team.name, "gnomads");
+    assert(team.team.id);
+    assertEquals(team.members, []);
+    assertEquals(team.invitations, []);
+    assertEquals(team.clan.slug, "gnomads");
+    assertEquals(team.clanPage, "/clans/gnomads");
+    assertEquals(team.teamPage, "/team");
+    assertEquals("hint" in team, false);
+    // Never the token.
+    assert(!JSON.stringify(team).includes("tok-gnomads"));
+    const post = await fetch(`${srv.base}/api/team`, {
+      method: "POST",
+      headers: { authorization: "Bearer tok-gnomads" },
+    });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("teams given at startup and by the organizer come back after a restart, with their clans", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-teams-" });
+  try {
+    let lateToken = "";
+    let lateId = "";
+    // "lords" is given at startup; "latecomers" is added while the server runs.
+    const srv = await startTestServer({ teams: [DEFAULT_TEAMS[2]], dir: dataDir });
+    try {
+      const denied = await fetch(`${srv.base}/api/admin/teams`, {
+        method: "POST",
+        headers: { authorization: "Bearer tok-lords" },
+        body: JSON.stringify({ name: "latecomers" }),
+      });
+      assertEquals(denied.status, 403);
+      await denied.body?.cancel();
+
+      const added = await fetch(`${srv.base}/api/admin/teams`, {
+        method: "POST",
+        headers: ADMIN,
+        body: JSON.stringify({ name: "latecomers" }),
+      });
+      assertEquals(added.status, 201);
+      const body = await added.json();
+      assertEquals(body.team.name, "latecomers");
+      lateToken = body.token;
+      lateId = body.team.id;
+      assert(/^[0-9a-f]{32}$/.test(lateToken));
+      const twice = await fetch(`${srv.base}/api/admin/teams`, {
+        method: "POST",
+        headers: ADMIN,
+        body: JSON.stringify({ name: "Latecomers" }),
+      });
+      assertEquals(twice.status, 409);
+      await twice.body?.cancel();
+
+      const made = await createClan(srv.base, lateToken, "Late Gnomes");
+      assertEquals(made.status, 201);
+      await made.body?.cancel();
+
+      // The organizer sees every team, with its clan.
+      const list = (await getJson(`${srv.base}/api/admin/teams`, { headers: ADMIN })).body;
+      assertEquals(list.teams.map((t: { name: string }) => t.name), ["lords", "latecomers"]);
+      assertEquals(list.teams[1].clan.slug, "late-gnomes");
+    } finally {
+      await srv.close();
+    }
+
+    // Nothing in the data directory holds a token.
+    for (const file of ["teams.json"]) {
+      const kept = await Deno.readTextFile(`${dataDir}/${file}`);
+      assert(!kept.includes(lateToken) && !kept.includes("tok-lords"), file);
+    }
+
+    // Restarted with no teams given: the added team is back, with the same token and its clan;
+    // the startup team is still a team, but its given token is not known.
+    const restarted = await startTestServer({ teams: [], dir: dataDir });
+    try {
+      const late = await teamOf(restarted.base, lateToken);
+      assertEquals(late.clan.slug, "late-gnomes");
+      const lords = await fetch(`${restarted.base}/api/team`, {
+        headers: { authorization: "Bearer tok-lords" },
+      });
+      assertEquals(lords.status, 401);
+      await lords.body?.cancel();
+
+      // The organizer replaces a lost token: the old one stops working.
+      const replaced = await fetch(`${restarted.base}/api/admin/teams/${lateId}/token`, {
+        method: "POST",
+        headers: ADMIN,
+      });
+      assertEquals(replaced.status, 200);
+      const fresh = (await replaced.json()).token;
+      assertNotEquals(fresh, lateToken);
+      const old = await fetch(`${restarted.base}/api/team`, {
+        headers: { authorization: `Bearer ${lateToken}` },
+      });
+      assertEquals(old.status, 401);
+      await old.body?.cancel();
+      assertEquals((await teamOf(restarted.base, fresh)).team.id, lateId);
+      const unknown = await fetch(`${restarted.base}/api/admin/teams/nobody/token`, {
+        method: "POST",
+        headers: ADMIN,
+      });
+      assertEquals(unknown.status, 404);
+      await unknown.body?.cancel();
+    } finally {
+      await restarted.close();
+    }
+
+    // Given again under its name, the startup team is the same team, with its clan.
+    const again = await startTestServer({ teams: [DEFAULT_TEAMS[2]], dir: dataDir });
+    try {
+      assertEquals((await teamOf(again.base, "tok-lords")).clan.slug, "lords");
+    } finally {
+      await again.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+function register(base: string, body: unknown): Promise<Response> {
+  return fetch(`${base}/api/teams`, { method: "POST", body: JSON.stringify(body) });
+}
+
+Deno.test("without the login proxy a team registers through the API, and then creates its clan", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-self-" });
+  try {
+    let token: string;
+    const srv = await startTestServer({ teams: [], dir: dataDir, selfRegistration: true });
+    try {
+      const api = await (await fetch(`${srv.base}/api`)).json();
+      assertStringIncludes(api.endpoints.registerTeam, "POST /api/teams");
+
+      const res = await register(srv.base, { name: "newcomers" });
+      assertEquals(res.status, 201);
+      assertEquals(res.headers.get("cache-control"), "no-store");
+      const joined = await res.json();
+      assertEquals(joined.team.name, "newcomers");
+      token = joined.token;
+      assert(/^[0-9a-f]{32}$/.test(token));
+
+      // The token works at once, and the team has no clan until it creates one.
+      const team = await teamOf(srv.base, token);
+      assertEquals(team.team.name, "newcomers");
+      assertEquals(team.clan, null);
+      assertEquals((await getJson(`${srv.base}/api/ladder`)).body.standings, []);
+      const made = await createClan(srv.base, token, "Newcomers");
+      assertEquals(made.status, 201);
+      await made.body?.cancel();
+      const ladder = (await getJson(`${srv.base}/api/ladder`)).body;
+      assertEquals(ladder.standings.map((s: LadderRow) => [s.name, s.team]), [[
+        "Newcomers",
+        "newcomers",
+      ]]);
+
+      // The name is taken now, and asking again gives nobody a second token.
+      const again = await register(srv.base, { name: "Newcomers" });
+      assertEquals(again.status, 409);
+      assertEquals("token" in await again.json(), false);
+
+      for (const name of ["", "!!", "x".repeat(33), 7, undefined]) {
+        const bad = await register(srv.base, { name });
+        assertEquals(bad.status, 400);
+        await bad.body?.cancel();
+      }
+      const notJson = await fetch(`${srv.base}/api/teams`, { method: "POST", body: "newcomers" });
+      assertEquals(notJson.status, 400);
+      await notJson.body?.cancel();
+      const huge = await register(srv.base, { name: "big", padding: "x".repeat(8 * 1024) });
+      assertEquals(huge.status, 413);
+      await huge.body?.cancel();
+      const get = await fetch(`${srv.base}/api/teams`);
+      assertEquals(get.status, 405);
+      await get.body?.cancel();
+
+      // It closes for the final.
+      const freeze = await fetch(`${srv.base}/api/admin/freeze`, {
+        method: "POST",
+        headers: ADMIN,
+        body: JSON.stringify({ frozen: true }),
+      });
+      await freeze.body?.cancel();
+      const sealed = await register(srv.base, { name: "second" });
+      assertEquals(sealed.status, 423);
+      await sealed.body?.cancel();
+    } finally {
+      await srv.close();
+    }
+
+    const restarted = await startTestServer({ teams: [], dir: dataDir, selfRegistration: true });
+    try {
+      assertEquals((await teamOf(restarted.base, token)).clan.name, "Newcomers");
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("registering through the API is off when not asked for, and always behind the login proxy", async () => {
+  for (
+    const options of [{ selfRegistration: false }, { selfRegistration: true, behindProxy: true }]
+  ) {
+    const srv = await startTestServer({ teams: [], ...options });
+    try {
+      const res = await register(srv.base, { name: "newcomers" });
+      assertEquals(res.status, 403);
+      const body = await res.json();
+      assertStringIncludes(body.hint, options.behindProxy ? "Your Team" : "organizer");
+      assertEquals(srv.store.liveTeamIds(), []);
+      const api = await (await fetch(`${srv.base}/api`)).json();
+      assertEquals(api.endpoints.registerTeam, undefined);
+    } finally {
+      await srv.close();
+    }
+  }
+});
+
+Deno.test("a teams.json that cannot be read stops the server from starting", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-teams-bad-" });
+  try {
+    await Deno.writeTextFile(`${dataDir}/teams.json`, "{ not json");
+    let message = "";
+    try {
+      await ServerStore.open(dataDir, []);
+    } catch (e) {
+      message = String(e);
+    }
+    assertStringIncludes(message, "teams.json is not valid JSON");
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("fewer than 4 clans uses house clans for seats and keeps them off the ladder", async () => {
+  const srv = await startTestServer({ teams: [{ name: "solo-gnomes", token: "tok-solo" }] });
+  try {
+    const round = await runRound(srv.base);
+    assertEquals(round.games.length, 4);
+    assertEquals(round.games[0].referenceSeats.filter(Boolean).length, 3);
+    const house = round.games[0].clans.filter((_: unknown, s: number) =>
+      round.games[0].referenceSeats[s]
+    );
+    for (const clan of house) assert(clan.id.startsWith("house-"), clan.id);
+
+    const ladder = await (await fetch(`${srv.base}/api/ladder`)).json();
+    assertEquals(ladder.standings.map((s: LadderRow) => s.name), ["solo-gnomes"]);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("no round is played without an active clan", async () => {
+  const srv = await startTestServer({ clans: false });
+  try {
+    const res = await fetch(`${srv.base}/api/admin/round`, { method: "POST", headers: ADMIN });
+    assertEquals(res.status, 409);
+    assertStringIncludes((await res.json()).hint, "POST /api/clan");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("carryCap flows through API discovery, preflight, rounds, games, feedback, and replays", async () => {
+  const customConfig = { ...FAST_CONFIG, carryCap: 3 };
+  const srv = await startTestServer({ config: customConfig });
+  try {
+    const api = await (await fetch(`${srv.base}/api`)).json();
+    assertEquals(api.rules.carryCap, 3);
+
+    const health = await (await fetch(`${srv.base}/api/health`)).json();
+    assertEquals(health.carryCap, 3);
+
+    const ladderBefore = await (await fetch(`${srv.base}/api/ladder`)).json();
+    assertEquals(ladderBefore.carryCap, 3);
+
+    // A clan that verifies state.carryCap and gnome.carried during preflight & play.
+    const carryAwareClan = `
+      export default function (state) {
+        if (state.carryCap !== 3) throw new Error("expected carryCap 3, got " + state.carryCap);
+        if (typeof state.gnomes[0]?.carried !== "number") throw new Error("missing carried count");
+        return { actions: {}, recruit: false };
+      }
+    `;
+    const upRes = await upload(srv.base, "tok-gnomads", carryAwareClan);
+    assertEquals(upRes.status, 200);
+    const upBody = await upRes.json();
+    assertEquals(upBody.submission.preflight.carryCap, 3);
+
+    const round = await runRound(srv.base);
+    assertEquals(round.carryCap, 3);
+    assertEquals(round.games[0].carryCap, 3);
+
+    const roundsList = await (await fetch(`${srv.base}/api/rounds`)).json();
+    assertEquals(roundsList.rounds[0].carryCap, 3);
+    assert(roundsList.rounds[0].leader.name);
+
+    const gameId = round.games[0].id;
+    const game = await (await fetch(`${srv.base}/api/games/${gameId}`)).json();
+    assertEquals(game.carryCap, 3);
+
+    const fb = await (await fetch(`${srv.base}/api/games/${gameId}/feedback`)).json();
+    assertEquals(fb.carryCap, 3);
+
+    const replay = await (await fetch(`${srv.base}/api/games/${gameId}/replay`, { headers: ADMIN }))
+      .json();
+    assertEquals(replay.config.carryCap, 3);
+  } finally {
+    await srv.close();
+  }
+});
+
 Deno.test("the backlog and every round's games get consecutive game numbers that survive a restart", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-numbers-" });
   try {
-    const srv = await startTestServer(undefined, dataDir, FAST_CONFIG, undefined, {
-      backlogGames: 2,
-    });
+    const srv = await startTestServer({ dir: dataDir, backlogGames: 2 });
     try {
       const backlog = srv.store.backlogGames();
       assertEquals(backlog.map((g) => [g.id, g.round, g.game]), [["r0-g1", 0, 1], ["r0-g2", 0, 2]]);
       // House clans only, turned one seat per game.
-      assertEquals(backlog[0].teams, [
+      assertEquals(backlog[0].clans.map((c) => c.name), [
         "house-starter",
         "house-idle",
         "house-starter-2",
         "house-idle-2",
       ]);
-      assertEquals(backlog[1].teams, [
+      assertEquals(backlog[1].clans.map((c) => c.name), [
         "house-idle",
         "house-starter",
         "house-idle-2",
@@ -956,14 +1183,13 @@ Deno.test("the backlog and every round's games get consecutive game numbers that
       assertEquals(replay.game, 5);
       assertEquals(replay.laundry, "plain");
       assertEquals(replay.teams, round.games[2].teams);
+      assertEquals(replay.clans, round.games[2].clans);
     } finally {
       await srv.close();
     }
 
     // A restart neither plays the backlog again nor reuses a number.
-    const again = await startTestServer(undefined, dataDir, FAST_CONFIG, undefined, {
-      backlogGames: 2,
-    });
+    const again = await startTestServer({ dir: dataDir, backlogGames: 2 });
     try {
       assertEquals(again.store.backlogGames().length, 2);
       const round = await runRound(again.base);
@@ -981,7 +1207,7 @@ Deno.test("the backlog and every round's games get consecutive game numbers that
 Deno.test("a round cut short by a restart is not played again under the same game ids", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-crash-" });
   try {
-    const srv = await startTestServer(undefined, dataDir);
+    const srv = await startTestServer({ dir: dataDir });
     try {
       const first = await runRound(srv.base);
       assertEquals(first.round, 1);
@@ -995,14 +1221,10 @@ Deno.test("a round cut short by a restart is not played again under the same gam
       await srv.close();
     }
 
-    const again = await startTestServer(undefined, dataDir);
+    const again = await startTestServer({ dir: dataDir });
     try {
       assertEquals((await getJson(`${again.base}/api/archive/games/r2-g1/roster`)).status, 404);
-      const up = await fetch(`${again.base}/api/clan`, {
-        method: "PUT",
-        headers: { authorization: "Bearer tok-gnomads" },
-        body: VALID_CLAN,
-      });
+      const up = await upload(again.base, "tok-gnomads", VALID_CLAN);
       assertEquals((await up.json()).activeFromRound, 3);
 
       const round = await runRound(again.base);
@@ -1022,9 +1244,7 @@ Deno.test("a round cut short by a restart is not played again under the same gam
 });
 
 Deno.test("the laundry has a seed of its own, which no response gives away", async () => {
-  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined, {
-    backlogGames: 1,
-  });
+  const srv = await startTestServer({ backlogGames: 1 });
   try {
     const round = await runRound(srv.base);
     const ids = ["r0-g1", ...round.games.map((g: { id: string }) => g.id)];
@@ -1053,9 +1273,10 @@ Deno.test("the laundry has a seed of its own, which no response gives away", asy
           `/api/archive/games/${id}/roster`,
           `/games/${id}/events`,
           `/api/rounds/${summary.round || 1}`,
-          `/api/rounds/${summary.round || 1}/teams/gnomads`,
+          `/api/rounds/${summary.round || 1}/clans/gnomads`,
           `/api/archive?limit=200`,
           `/api/ladder`,
+          `/api/clans/gnomads`,
         ]
       ) {
         // The replay and the viewer stream hold every clan: read them as the organizer.
@@ -1074,34 +1295,53 @@ Deno.test("the laundry has a seed of its own, which no response gives away", asy
   }
 });
 
-Deno.test("clans see their game number and the team names, in preflight and in rounds", async () => {
+Deno.test("clans see their game number, every clan's id and name and the team names, in preflight and in rounds", async () => {
   const srv = await startTestServer();
   try {
+    const { clan } = await teamOf(srv.base, "tok-gnomads");
     const namesClan = `
       export default function (state) {
         if (state.teams.length !== 4) throw new Error("expected 4 team names");
-        if (state.teams[state.clan] !== "gnomads") throw new Error("not my name: " + state.teams[state.clan]);
+        if (state.clans.length !== 4) throw new Error("expected 4 clans");
+        const me = state.clans[state.clan];
+        if (me.name !== "gnomads") throw new Error("not my name: " + me.name);
+        if (me.id !== "${clan.id}") throw new Error("not my id: " + me.id);
+        if (state.teams[state.clan] !== "gnomads") throw new Error("not my team: " + state.teams[state.clan]);
         if (typeof state.game !== "number") throw new Error("no game number");
         return { actions: {}, recruit: false };
       }
     `;
-    const up = await fetch(`${srv.base}/api/clan`, {
-      method: "PUT",
-      headers: { authorization: "Bearer tok-gnomads" },
-      body: namesClan,
-    });
+    const up = await upload(srv.base, "tok-gnomads", namesClan);
     assertEquals(up.status, 200);
     await up.body?.cancel();
 
     const round = await runRound(srv.base);
-    const detail = (await getJson(`${srv.base}/api/rounds/${round.round}/teams/gnomads`)).body;
+    const detail = (await getJson(`${srv.base}/api/rounds/${round.round}/clans/gnomads`)).body;
     assertEquals(detail.games.length, 4);
     for (const game of detail.games) {
       assertEquals(game.feedback.turns.crash, 0);
       assertEquals(game.feedback.turns.ok, FAST_CONFIG.turns);
       assertEquals(game.teams[game.seat], "gnomads");
+      assertEquals(game.clans[game.seat], { id: clan.id, name: "gnomads" });
+      assertEquals(game.feedback.name, "gnomads");
       assert(game.game >= 1);
     }
+
+    // A clan being created sees its name in preflight, before it has an id.
+    const creating = `
+      export default function (state) {
+        if (state.clans[state.clan].name !== "Brand New") throw new Error("not my name");
+        return { actions: {}, recruit: false };
+      }
+    `;
+    const retire = await fetch(`${srv.base}/api/clan`, {
+      method: "DELETE",
+      headers: { authorization: "Bearer tok-bandits" },
+    });
+    await retire.body?.cancel();
+    const made = await createClan(srv.base, "tok-bandits", "Brand New", creating);
+    assertEquals(made.status, 201);
+    await made.body?.cancel();
   } finally {
     await srv.close();
   }
@@ -1117,25 +1357,31 @@ Deno.test("feedback is thin: points, rank, stash and a team's own errors, with m
         return { actions: {}, recruit: false };
       }
     `;
-    const up = await fetch(`${srv.base}/api/clan`, {
-      method: "PUT",
-      headers: { authorization: "Bearer tok-gnomads" },
-      body: shakyClan,
-    });
+    const up = await upload(srv.base, "tok-gnomads", shakyClan);
     assertEquals(up.status, 200);
     await up.body?.cancel();
     const round = await runRound(srv.base);
 
-    // The round summary has only what the ladder needs per team.
+    // The round summary has only what the ladder needs per clan.
     const summary = (await getJson(`${srv.base}/api/rounds/${round.round}`)).body;
     assertEquals(summary.retained, true);
     assertEquals(
-      Object.keys(summary.teams[0]).sort(),
-      ["avgPoints", "avgStash", "gamesPlayed", "isReference", "points", "team", "version"],
+      Object.keys(summary.clans[0]).sort(),
+      [
+        "avgPoints",
+        "avgStash",
+        "clan",
+        "gamesPlayed",
+        "isReference",
+        "name",
+        "points",
+        "team",
+        "version",
+      ],
     );
 
     // Without the team's token: counts, no messages.
-    const open = (await getJson(`${srv.base}/api/rounds/latest/teams/gnomads`)).body;
+    const open = (await getJson(`${srv.base}/api/rounds/latest/clans/gnomads`)).body;
     assertEquals(open.errorsShown, false);
     const fb = open.games[0].feedback;
     assertEquals(fb.turns.crash, 1);
@@ -1147,7 +1393,7 @@ Deno.test("feedback is thin: points, rank, stash and a team's own errors, with m
     }
 
     // With it: the messages, in turn order, with no disk paths.
-    const own = (await getJson(`${srv.base}/api/rounds/latest/teams/gnomads`, {
+    const own = (await getJson(`${srv.base}/api/rounds/latest/clans/gnomads`, {
       headers: { authorization: "Bearer tok-gnomads" },
     })).body;
     assertEquals(own.errorsShown, true);
@@ -1159,36 +1405,27 @@ Deno.test("feedback is thin: points, rank, stash and a team's own errors, with m
       [4, "unknown-gnome"],
     ]);
     assertStringIncludes(errors[0].message, "gnome tripped on turn 3");
-    assert(!errors[0].message.includes("submissions"), errors[0].message);
+    assert(!errors[0].message.includes("clans/"), errors[0].message);
     assertStringIncludes(errors[0].message, "clan.ts");
     assertStringIncludes(errors[1].message, '"up"');
 
-    // Another team's token does not show gnomads' messages.
-    const other = (await getJson(`${srv.base}/api/rounds/latest/teams/gnomads`, {
+    // Another team's token does not show gnomads' messages, nor does a login without the proxy.
+    const other = (await getJson(`${srv.base}/api/rounds/latest/clans/gnomads`, {
       headers: { authorization: "Bearer tok-bandits" },
     })).body;
     assertEquals(other.errorsShown, false);
 
     // Game feedback is public and has no messages either.
     const gameFb = (await getJson(`${srv.base}/api/games/${round.games[0].id}/feedback`)).body;
-    assertEquals(gameFb.clans.length, 4);
-    for (const clan of gameFb.clans) assertEquals("errors" in clan, false);
-
-    // /api/me carries the thin round summary.
-    const me = (await getJson(`${srv.base}/api/me`, {
-      headers: { authorization: "Bearer tok-gnomads" },
-    })).body;
-    assertEquals(me.latestRound.round, round.round);
-    assertEquals("economy" in me.latestRound, false);
+    assertEquals(gameFb.feedback.length, 4);
+    for (const clan of gameFb.feedback) assertEquals("errors" in clan, false);
   } finally {
     await srv.close();
   }
 });
 
 Deno.test("the archive lists every finished game page by page and serves its events and roster", async () => {
-  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined, {
-    backlogGames: 2,
-  });
+  const srv = await startTestServer({ backlogGames: 2 });
   try {
     const round = await runRound(srv.base);
     const all = await readArchive(srv.base, 3);
@@ -1231,9 +1468,10 @@ Deno.test("the archive lists every finished game page by page and serves its eve
     assertEquals(header.size, FAST_CONFIG.size);
     assertEquals(header.burrows.length, 4);
     assertEquals(header.map.length, FAST_CONFIG.size);
-    // No team names anywhere in the file.
+    // No clan or team names, nor clan ids, anywhere in the file.
     const text = JSON.stringify(lines);
     for (const team of game.teams) assert(!text.includes(`"${team}"`), team);
+    for (const clan of game.clans) assert(!text.includes(clan.id), clan.id);
 
     const orders = lines.filter((l) => l.t === "orders");
     assertEquals(orders.length, FAST_CONFIG.turns * 4);
@@ -1244,10 +1482,18 @@ Deno.test("the archive lists every finished game page by page and serves its eve
     assert(lastTurn.length >= 4);
     assert(lines.some((l) => l.t === "laundry" && l.n === 0 && l.u > 0));
 
-    // The roster maps clan numbers to team names.
+    // The roster maps clan numbers to clan ids, clan names and team names.
     const roster = (await getJson(`${srv.base}/api/archive/games/${game.id}/roster`)).body;
     assertEquals(roster.game, game.game);
-    assertEquals(roster.clans, game.teams.map((team: string, c: number) => ({ c, team })));
+    assertEquals(
+      roster.clans,
+      game.clans.map((clan: { id: string; name: string }, c: number) => ({
+        c,
+        id: clan.id,
+        name: clan.name,
+        team: game.teams[c],
+      })),
+    );
 
     assertEquals((await getJson(`${srv.base}/api/archive/games/r99-g1/roster`)).status, 404);
   } finally {
@@ -1258,10 +1504,7 @@ Deno.test("the archive lists every finished game page by page and serves its eve
 Deno.test("only the last rounds are kept: older games answer 410, the backlog and the ladder stay", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-retention-" });
   try {
-    const srv = await startTestServer(undefined, dataDir, FAST_CONFIG, undefined, {
-      backlogGames: 1,
-      retainRounds: 1,
-    });
+    const srv = await startTestServer({ dir: dataDir, backlogGames: 1, retainRounds: 1 });
     try {
       const first = await runRound(srv.base);
       const before = await readArchive(srv.base, 100);
@@ -1277,7 +1520,7 @@ Deno.test("only the last rounds are kept: older games answer 410, the backlog an
           `/api/archive/games/${old}.ndjson`,
           `/api/archive/games/${old}/roster`,
           `/games/${old}/events`,
-          `/api/rounds/1/teams/gnomads`,
+          `/api/rounds/1/clans/gnomads`,
         ]
       ) {
         const { status, body } = await getJson(`${srv.base}${path}`);
@@ -1317,10 +1560,7 @@ Deno.test("only the last rounds are kept: older games answer 410, the backlog an
     }
 
     // After a restart the expired games stay gone.
-    const again = await startTestServer(undefined, dataDir, FAST_CONFIG, undefined, {
-      backlogGames: 1,
-      retainRounds: 1,
-    });
+    const again = await startTestServer({ dir: dataDir, backlogGames: 1, retainRounds: 1 });
     try {
       assertEquals(again.store.archiveSize, 5);
       assertEquals((await getJson(`${again.base}/api/games/r1-g1/replay`)).status, 410);
@@ -1333,7 +1573,7 @@ Deno.test("only the last rounds are kept: older games answer 410, the backlog an
 });
 
 Deno.test("the welcome page greets by the login's email, or neutrally without one", async () => {
-  const srv = await startTestServer();
+  const srv = await startTestServer({ clans: false });
   try {
     const plain = await fetch(`${srv.base}/welcome`);
     assertEquals(plain.status, 200);
@@ -1363,7 +1603,7 @@ Deno.test("the welcome page greets by the login's email, or neutrally without on
 });
 
 Deno.test("the welcome page escapes a hostile email header", async () => {
-  const srv = await startTestServer();
+  const srv = await startTestServer({ clans: false });
   try {
     const hostile = `"><script>alert('x')</script>@evil.example`;
     const html = await (await fetch(`${srv.base}/welcome`, {
@@ -1381,11 +1621,11 @@ Deno.test("the welcome page escapes a hostile email header", async () => {
 
     // A $ pattern in the value is not read by String.replace.
     const dollars = await (await fetch(`${srv.base}/welcome`, {
-      headers: { "x-auth-request-email": "$&$'{{register}}@example.com" },
+      headers: { "x-auth-request-email": "$&$'{{team}}@example.com" },
     })).text();
     assertStringIncludes(
       dollars,
-      "Logged in as <strong>$&amp;$&#39;{{register}}@example.com</strong>",
+      "Logged in as <strong>$&amp;$&#39;{{team}}@example.com</strong>",
     );
   } finally {
     await srv.close();
@@ -1403,50 +1643,51 @@ Deno.test("a name to greet by comes from the email's first part, or not at all",
   assertEquals(greetingName("<b>@example.com"), null);
 });
 
-Deno.test("the welcome page says how a team registers on this server, never with the code", async () => {
-  const withCode = await startTestServer([], undefined, undefined, {
-    maxTeams: 10,
-    joinCode: "secret-join-code",
-  });
+Deno.test("the welcome page says how a team gets going on this server", async () => {
+  const LOGIN = { "x-auth-request-email": "anna.svensson@example.com" };
+  const proxied = await startTestServer({ teams: [], behindProxy: true });
   try {
-    const html = await (await fetch(`${withCode.base}/welcome`)).text();
-    assertStringIncludes(html, "Registering needs a join code, and the organizer has it");
-    assertEquals(html.includes("secret-join-code"), false);
+    const before = await (await fetch(`${proxied.base}/welcome`, { headers: LOGIN })).text();
+    assertStringIncludes(before, "Create your team, or join it");
+    const made = await teamForm(proxied.base, "anna.svensson@example.com", { action: "create" });
+    await made.body?.cancel();
+    const after = await (await fetch(`${proxied.base}/welcome`, { headers: LOGIN })).text();
+    assertStringIncludes(after, "Your team is ready");
   } finally {
-    await withCode.close();
+    await proxied.close();
   }
 
-  const open = await startTestServer([], undefined, undefined, { maxTeams: 10 });
+  const open = await startTestServer({ teams: [], selfRegistration: true });
   try {
-    const html = await (await fetch(`${open.base}/welcome`)).text();
-    assertStringIncludes(html, "This server needs no join code.");
+    const html = await (await fetch(`${open.base}/welcome`, { headers: LOGIN })).text();
+    assertStringIncludes(html, "your agent registers the team itself");
   } finally {
     await open.close();
   }
 
-  const closed = await startTestServer();
+  const closed = await startTestServer({ clans: false });
   try {
     const html = await (await fetch(`${closed.base}/welcome`)).text();
-    assertStringIncludes(html, "the organizer hands out team names and tokens");
+    assertStringIncludes(html, "the organizer hands out the tokens");
   } finally {
     await closed.close();
   }
 });
 
-Deno.test("the lobby points newcomers at the about page, the welcome page and their clan", async () => {
-  const srv = await startTestServer();
+Deno.test("the lobby points newcomers at the about page, the welcome page and their team", async () => {
+  const srv = await startTestServer({ clans: false });
   try {
     const html = await (await fetch(`${srv.base}/live`)).text();
     assertStringIncludes(html, 'href="/welcome"');
     assertStringIncludes(html, 'href="/about"');
-    assertStringIncludes(html, 'href="/clan"');
+    assertStringIncludes(html, 'href="/team"');
   } finally {
     await srv.close();
   }
 });
 
 Deno.test("the root page is at / and lists the pages in the menu's order, the lobby is at /live", async () => {
-  const srv = await startTestServer();
+  const srv = await startTestServer({ clans: false });
   try {
     const rootRes = await fetch(`${srv.base}/`);
     assertEquals(rootRes.status, 200);
@@ -1454,7 +1695,7 @@ Deno.test("the root page is at / and lists the pages in the menu's order, the lo
     const root = await rootRes.text();
     assertEquals(
       [...root.matchAll(/<li>\s*<a href="([^"]+)">/g)].map((m) => m[1]),
-      ["/about", "/welcome", "/clan", "/live", "/api"],
+      ["/about", "/welcome", "/team", "/live", "/api"],
     );
     // It is a list of links and no more: the ladder is not on it.
     assertEquals(root.includes("Rolling Ladder"), false);
@@ -1484,7 +1725,7 @@ Deno.test("the root page is at / and lists the pages in the menu's order, the lo
 });
 
 Deno.test("every page's gnome links to the root, and the menus keep one order", async () => {
-  const srv = await startTestServer();
+  const srv = await startTestServer({ teams: [DEFAULT_TEAMS[0]] });
   try {
     const page = async (path: string) => await (await fetch(`${srv.base}${path}`)).text();
     const pages = {
@@ -1492,8 +1733,8 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
       lobby: await page("/live"),
       about: await page("/about"),
       welcome: await page("/welcome"),
-      yourClan: await page("/clan"),
-      clan: await page("/teams/gnomads"),
+      yourTeam: await page("/team"),
+      clan: await page("/clans/gnomads"),
     };
     for (const [name, html] of Object.entries(pages)) {
       // The gnome in the top left is the way back to the root.
@@ -1507,23 +1748,23 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
       assertEquals(/href="\/"[^>]*>[^<]*ladder/i.test(html), false, `${name}: ladder at /live`);
     }
 
-    // The menu: About, Welcome, Your Clan, Live, API, with the page itself marked.
+    // The menu: About, Welcome, Your Team, Live, API, with the page itself marked.
     const menu = (html: string) =>
       [...html.matchAll(/<a class="pill" href="([^"]+)"( aria-current="page")?>([^<]+)<\/a>/g)]
         .map((m) => `${m[3]} ${m[1]}${m[2] ? " *" : ""}`);
-    const order = ["About /about", "Welcome /welcome", "Your Clan /clan", "Live /live", "API /api"];
+    const order = ["About /about", "Welcome /welcome", "Your Team /team", "Live /live", "API /api"];
     const marked = (current: number) => order.map((item, i) => i === current ? `${item} *` : item);
     assertEquals(menu(pages.about), marked(0));
     assertEquals(menu(pages.welcome), marked(1));
-    assertEquals(menu(pages.yourClan), marked(2));
+    assertEquals(menu(pages.yourTeam), marked(2));
 
     // The cards at the foot of a page come in the same order.
     const cards = (html: string) => {
       const onward = html.slice(html.indexOf('<section class="onward"'));
       return [...onward.matchAll(/<a href="([^"]+)">/g)].map((m) => m[1]);
     };
-    assertEquals(cards(pages.about), ["/welcome", "/clan", "/live", "/api"]);
-    assertEquals(cards(pages.welcome), ["/about", "/clan", "/live", "/api"]);
+    assertEquals(cards(pages.about), ["/welcome", "/team", "/live", "/api"]);
+    assertEquals(cards(pages.welcome), ["/about", "/team", "/live", "/api"]);
 
     // The clan page's way back to the ladder.
     assertStringIncludes(pages.clan, '<a class="back" href="/live">');
@@ -1532,103 +1773,234 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
   }
 });
 
-Deno.test("Your Clan sends a member to their clan page, and a token joins a team", async () => {
-  const dataDir = await Deno.makeTempDir({ prefix: "underpants-members-" });
-  const anna = { "x-auth-request-email": "Anna.Svensson@Example.com" };
-  const join = (srv: TestHarness, token: string, headers: Record<string, string>) =>
-    fetch(`${srv.base}/clan`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
-      body: new URLSearchParams({ token }),
-    });
+Deno.test("without the login proxy the Your Team page explains and changes nothing", async () => {
+  const srv = await startTestServer({ clans: false });
   try {
-    const srv = await startTestServer(undefined, dataDir);
-    try {
-      // Without a login the server cannot tell who is asking, and says so.
-      const anonymous = await fetch(`${srv.base}/clan`);
-      assertEquals(anonymous.status, 200);
-      assertEquals(anonymous.headers.get("cache-control"), "no-store");
-      assertStringIncludes(anonymous.headers.get("content-security-policy")!, "form-action 'self'");
-      const noLogin = await anonymous.text();
-      assertStringIncludes(noLogin, "no login in front of it");
-      assertEquals(noLogin.includes("<form"), false);
-      assertEquals(noLogin.includes("{{"), false);
+    const login = "anna.svensson@example.com";
+    const res = await fetch(`${srv.base}/team`, { headers: { "x-auth-request-email": login } });
+    assertEquals(res.status, 200);
+    assertEquals(res.headers.get("cache-control"), "no-store");
+    assertStringIncludes(res.headers.get("content-security-policy")!, "form-action 'self'");
+    const html = await res.text();
+    assertStringIncludes(html, "no login in front of it");
+    assertEquals(html.includes("<form"), false);
+    assertEquals(html.includes("{{"), false);
+    assertEquals(html.includes("tok-"), false);
 
-      // Logged in and on no team: the form, and how to get the token.
-      const fresh = (await (await fetch(`${srv.base}/clan`, { headers: anna })).text())
-        .replace(/\s+/g, " ");
+    const post = await teamForm(srv.base, login, { action: "create" });
+    assertEquals(post.status, 403);
+    await post.body?.cancel();
+    assertEquals(srv.store.teamOfMember(login), null);
+
+    // The old address sends the browser on.
+    const old = await fetch(`${srv.base}/clan`, { redirect: "manual" });
+    assertEquals(old.status, 301);
+    assertEquals(old.headers.get("location"), "/team");
+    await old.body?.cancel();
+    const put = await fetch(`${srv.base}/team`, { method: "PUT" });
+    assertEquals(put.status, 405);
+    await put.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+const PLAYERS = new Players([
+  { name: "Anna Svensson", email: "anna.svensson@example.com" },
+  { name: "Anna Berg", email: "anna.berg@example.com" },
+  { name: "Erik Öberg", email: "erik.oberg@example.com" },
+  { name: "Åsa Lind", email: "asa.lind@example.com" },
+]);
+
+Deno.test("behind the login proxy a person creates a team on Your Team and invites teammates, who join", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-yourteam-" });
+  const anna = "anna.svensson@example.com";
+  const erik = "erik.oberg@example.com";
+  try {
+    const srv = await startTestServer({
+      teams: [],
+      dir: dataDir,
+      behindProxy: true,
+      players: PLAYERS,
+    });
+    try {
+      // No login reached the server: it says so.
+      assertStringIncludes(await teamPage(srv.base, null), "did not get your login");
+
+      // On no team: the forms to create or join one.
+      const fresh = (await teamPage(srv.base, "Anna.Svensson@Example.com")).replace(/\s+/g, " ");
       assertStringIncludes(fresh, "anna.svensson@example.com");
       assertStringIncludes(fresh, "not on a team yet");
-      assertStringIncludes(fresh, '<form class="join" method="post" action="/clan">');
-      assertStringIncludes(fresh, "team.env");
-      assertStringIncludes(fresh, "ask the team's agent");
+      assertStringIncludes(fresh, 'value="create"');
+      assertStringIncludes(fresh, 'value="join-token"');
 
-      // A token the server does not know joins nothing.
-      const wrong = await join(srv, "not-a-token", anna);
-      assertEquals(wrong.status, 403);
-      assertStringIncludes(await wrong.text(), "does not know that token");
-      // Nor does a form sent from another site, or one sent without a login.
-      const foreign = await join(srv, "tok-gnomads", { ...anna, "sec-fetch-site": "cross-site" });
+      // A form sent from another site does nothing, nor one without a login.
+      const foreign = await fetch(`${srv.base}/team`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-auth-request-email": anna,
+          "sec-fetch-site": "cross-site",
+        },
+        body: "action=create",
+      });
       assertEquals(foreign.status, 403);
       await foreign.body?.cancel();
-      const nobody = await join(srv, "tok-gnomads", {});
+      const nobody = await teamForm(srv.base, null, { action: "create" });
       assertEquals(nobody.status, 403);
       await nobody.body?.cancel();
-      assertEquals(srv.store.membersOf("gnomads"), []);
+      assertEquals(srv.store.liveTeamIds(), []);
 
-      // The team's token puts the person on the team and sends them to its page.
-      const joined = await join(srv, "tok-gnomads", { ...anna, "sec-fetch-site": "same-origin" });
-      assertEquals(joined.status, 303);
-      assertEquals(joined.headers.get("location"), "/teams/gnomads");
-      await joined.body?.cancel();
-      assertEquals(srv.store.membersOf("gnomads"), ["anna.svensson@example.com"]);
-
-      // From then on Your Clan goes straight there, however the email is spelled.
-      const mine = await fetch(`${srv.base}/clan`, {
-        redirect: "manual",
-        headers: { "x-auth-request-email": "anna.svensson@example.com" },
+      // Create: the person is its first member, and the page shows the token.
+      const made = await teamForm(srv.base, anna, { action: "create" });
+      assertEquals(made.status, 303);
+      assertEquals(made.headers.get("location"), "/team?done=created");
+      await made.body?.cancel();
+      const page = await teamPage(srv.base, anna);
+      assertStringIncludes(page, "Anna&#39;s team");
+      const created = await fetch(`${srv.base}/team?done=created`, {
+        headers: { "x-auth-request-email": anna },
       });
-      assertEquals(mine.status, 302);
-      assertEquals(mine.headers.get("location"), "/teams/gnomads");
-      assertEquals(mine.headers.get("cache-control"), "no-store");
-      await mine.body?.cancel();
+      assertStringIncludes(await created.text(), "Your team is created");
+      assertStringIncludes(page, "Give this to your agent");
+      const token = (await shownToken(srv.base, anna))!;
+      assert(/^[0-9a-f]{32}$/.test(token));
+      const team = await teamOf(srv.base, token);
+      assertEquals(team.team.name, "Anna's team");
+      assertEquals(team.members.map((m: { email: string }) => m.email), [anna]);
+      // The list of people is offered for the invite field, saying who is on a team.
+      assertStringIncludes(page, '<datalist id="people">');
+      assertStringIncludes(page, "Anna Svensson, on your team");
+      // A person on a team cannot create another.
+      const twice = await teamForm(srv.base, anna, { action: "create" });
+      assertEquals(twice.status, 409);
+      await twice.body?.cancel();
 
-      // `?join` still shows the form, and a second token moves the person.
-      const again = await (await fetch(`${srv.base}/clan?join`, { headers: anna })).text();
-      assertStringIncludes(again, 'href="/teams/gnomads"');
-      assertStringIncludes(again, "<form");
-      const moved = await join(srv, "tok-bandits", anna);
-      assertEquals(moved.headers.get("location"), "/teams/bandits");
-      await moved.body?.cancel();
-      assertEquals(srv.store.membersOf("gnomads"), []);
-      assertEquals(srv.store.membersOf("bandits"), ["anna.svensson@example.com"]);
+      // Invite by a name from the list, ignoring case and accents, and by any address.
+      const ambiguous = await teamForm(srv.base, anna, { action: "invite", who: "anna" });
+      assertEquals(ambiguous.status, 400);
+      assertStringIncludes(await ambiguous.text(), "matches 2 people");
+      const nobodyNamed = await teamForm(srv.base, anna, { action: "invite", who: "zelda" });
+      assertEquals(nobodyNamed.status, 400);
+      await nobodyNamed.body?.cancel();
+      for (const who of ["OBERG", "asa", "Bo.Ek@Example.com"]) {
+        const res = await teamForm(srv.base, anna, { action: "invite", who });
+        assertEquals(res.status, 303, who);
+        assertEquals(res.headers.get("location"), "/team?done=invited");
+        await res.body?.cancel();
+      }
+      assertEquals(
+        (await teamOf(srv.base, token)).invitations.map((i: { email: string }) => i.email),
+        [erik, "asa.lind@example.com", "bo.ek@example.com"],
+      );
+      // An invited person is not on the team yet: the name is the same.
+      assertEquals((await teamOf(srv.base, token)).team.name, "Anna's team");
 
-      // A hostile email header is shown as text, or not taken as an email at all.
-      const hostile = await (await fetch(`${srv.base}/clan`, {
-        headers: { "x-auth-request-email": "<script>alert(1)</script>@evil.example" },
-      })).text();
+      // Withdraw.
+      const withdrawn = await teamForm(srv.base, anna, {
+        action: "withdraw",
+        email: "asa.lind@example.com",
+      });
+      assertEquals(withdrawn.headers.get("location"), "/team?done=withdrawn");
+      await withdrawn.body?.cancel();
+      assertEquals(srv.store.invitationsFor("asa.lind@example.com"), []);
+
+      // The invited person sees the invitation on their own page and joins.
+      const invited = (await teamPage(srv.base, erik)).replace(/\s+/g, " ");
+      assertStringIncludes(invited, "An invitation");
+      assertStringIncludes(invited, "Anna&#39;s team");
+      assertStringIncludes(invited, 'value="accept"');
+      // Someone who was not invited cannot accept.
+      const uninvited = await teamForm(srv.base, "anna.berg@example.com", {
+        action: "accept",
+        team: team.team.id,
+      });
+      assertEquals(uninvited.status, 404);
+      await uninvited.body?.cancel();
+      const accepted = await teamForm(srv.base, erik, { action: "accept", team: team.team.id });
+      assertEquals(accepted.status, 303);
+      assertEquals(accepted.headers.get("location"), "/team?done=joined");
+      await accepted.body?.cancel();
+      assertEquals((await teamOf(srv.base, token)).team.name, "Anna, Erik's team");
+      assertEquals(await shownToken(srv.base, erik), token);
+
+      // Joining by the team's token; a second Anna gets the first letter of her last name.
+      const wrong = await teamForm(srv.base, "anna.berg@example.com", {
+        action: "join-token",
+        token: "not-a-token",
+      });
+      assertEquals(wrong.status, 403);
+      assertStringIncludes(await wrong.text(), "does not know that token");
+      const byToken = await teamForm(srv.base, "anna.berg@example.com", {
+        action: "join-token",
+        token,
+      });
+      assertEquals(byToken.status, 303);
+      await byToken.body?.cancel();
+      assertEquals((await teamOf(srv.base, token)).team.name, "Anna S, Erik, Anna B's team");
+
+      // One team at a time: someone on a team can be invited elsewhere, but joins only after leaving.
+      const other = await teamForm(srv.base, "asa.lind@example.com", { action: "create" });
+      await other.body?.cancel();
+      const otherToken = (await shownToken(srv.base, "asa.lind@example.com"))!;
+      const invite = await fetch(`${srv.base}/api/team/members`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${otherToken}` },
+        body: JSON.stringify({ email: erik }),
+      });
+      assertEquals(invite.status, 200);
+      await invite.body?.cancel();
+      const otherId = (await teamOf(srv.base, otherToken)).team.id;
+      assertStringIncludes(await teamPage(srv.base, erik), "Leave your team to join this one");
+      const refused = await teamForm(srv.base, erik, { action: "accept", team: otherId });
+      assertEquals(refused.status, 409);
+      await refused.body?.cancel();
+      const refusedToken = await teamForm(srv.base, erik, {
+        action: "join-token",
+        token: otherToken,
+      });
+      assertEquals(refusedToken.status, 409);
+      await refusedToken.body?.cancel();
+
+      // Leaving: the token stays, and the page suggests replacing it.
+      const left = await teamForm(srv.base, erik, { action: "leave" });
+      assertEquals(left.headers.get("location"), "/team?done=left");
+      await left.body?.cancel();
+      assertEquals((await teamOf(srv.base, token)).team.name, "Anna S, Anna B's team");
+      assertStringIncludes(await teamPage(srv.base, anna), "Someone has left the team");
+      // Now Erik can take the other invitation.
+      const joinedOther = await teamForm(srv.base, erik, { action: "accept", team: otherId });
+      assertEquals(joinedOther.status, 303);
+      await joinedOther.body?.cancel();
+      assertEquals(srv.store.teamOfMember(erik), otherId);
+
+      // A hostile email header is shown as text.
+      const hostile = await teamPage(srv.base, "<script>alert(1)</script>@evil.example");
       assertEquals(hostile.includes("<script>alert"), false);
 
-      // The clan page says how to join, and nobody's email is on any public page.
-      const clanPage = await (await fetch(`${srv.base}/teams/bandits`)).text();
-      assertStringIncludes(clanPage, 'href="/clan?join"');
-      assertEquals(clanPage.includes("anna.svensson"), false);
-      const profile = await (await fetch(`${srv.base}/api/teams/bandits`)).text();
-      assertEquals(profile.includes("anna.svensson"), false);
-
-      const put = await fetch(`${srv.base}/clan`, { method: "PUT" });
-      assertEquals(put.status, 405);
-      await put.body?.cancel();
+      // Nobody's email is on any public page.
+      const made2 = await createClan(srv.base, token, "Anna Gnomes");
+      await made2.body?.cancel();
+      const profile = await (await fetch(`${srv.base}/api/clans/anna-gnomes`)).text();
+      assertEquals(profile.includes("example.com"), false);
+      const ladder = await (await fetch(`${srv.base}/api/ladder`)).text();
+      assertEquals(ladder.includes("example.com"), false);
     } finally {
       await srv.close();
     }
 
-    // Who is on which team survives a restart.
-    const restarted = await startTestServer(undefined, dataDir);
+    // Who is on which team, and the invitations, survive a restart.
+    const restarted = await startTestServer({
+      teams: [],
+      dir: dataDir,
+      behindProxy: true,
+      players: PLAYERS,
+    });
     try {
-      assertEquals(restarted.store.membersOf("bandits"), ["anna.svensson@example.com"]);
-      assertEquals(restarted.store.teamOfMember("anna.svensson@example.com"), "bandits");
+      assertEquals(restarted.store.teamOfMember(erik) !== null, true);
+      const token = (await shownToken(restarted.base, anna))!;
+      assertEquals((await teamOf(restarted.base, token)).team.name, "Anna S, Anna B's team");
+      assertEquals(restarted.store.invitationsFor("bo.ek@example.com").length, 1);
     } finally {
       await restarted.close();
     }
@@ -1637,34 +2009,138 @@ Deno.test("Your Clan sends a member to their clan page, and a token joins a team
   }
 });
 
-Deno.test("a team's agent lists, adds and removes its members with the team's token", async () => {
-  const srv = await startTestServer();
+Deno.test("a member replaces a leaked token, and the last member leaving ends the team and abandons its clan", async () => {
+  const srv = await startTestServer({ teams: [], behindProxy: true });
+  const anna = "anna.svensson@example.com";
+  try {
+    await (await teamForm(srv.base, anna, { action: "create" })).body?.cancel();
+    const old = (await shownToken(srv.base, anna))!;
+    const made = await createClan(srv.base, old, "Lonely Gnomes");
+    assertEquals(made.status, 201);
+    await made.body?.cancel();
+
+    const replaced = await teamForm(srv.base, anna, { action: "replace-token" });
+    assertEquals(replaced.headers.get("location"), "/team?done=token-replaced");
+    await replaced.body?.cancel();
+    const fresh = (await shownToken(srv.base, anna))!;
+    assertNotEquals(fresh, old);
+    const stale = await fetch(`${srv.base}/api/team`, {
+      headers: { authorization: `Bearer ${old}` },
+    });
+    assertEquals(stale.status, 401);
+    await stale.body?.cancel();
+    assertEquals((await teamOf(srv.base, fresh)).clan.name, "Lonely Gnomes");
+
+    // The last member is warned: leaving without confirming does nothing.
+    const page = await teamPage(srv.base, anna);
+    assertStringIncludes(page, "I am the last member");
+    const unconfirmed = await teamForm(srv.base, anna, { action: "leave" });
+    assertEquals(unconfirmed.status, 400);
+    await unconfirmed.body?.cancel();
+    assertNotEquals(srv.store.teamOfMember(anna), null);
+
+    const ended = await teamForm(srv.base, anna, { action: "leave", confirm: "end" });
+    assertEquals(ended.headers.get("location"), "/team?done=ended");
+    await ended.body?.cancel();
+    const note = await fetch(`${srv.base}/team?done=ended`, {
+      headers: { "x-auth-request-email": anna },
+    });
+    assertStringIncludes(await note.text(), "the team has ended");
+
+    // The token stops working, and the clan is abandoned: off the ladder, its page stays.
+    const gone = await fetch(`${srv.base}/api/team`, {
+      headers: { authorization: `Bearer ${fresh}` },
+    });
+    assertEquals(gone.status, 401);
+    await gone.body?.cancel();
+    assertEquals((await getJson(`${srv.base}/api/ladder`)).body.standings, []);
+    const profile = (await getJson(`${srv.base}/api/clans/lonely-gnomes`)).body;
+    assertEquals(profile.status, "abandoned");
+    assertEquals(profile.team, "Anna's team");
+    const clanPage = await fetch(`${srv.base}/clans/lonely-gnomes`);
+    assertEquals(clanPage.status, 200);
+    await clanPage.body?.cancel();
+    // Its name stays taken, and the person can start again.
+    assertEquals(srv.store.slugFree("lonely-gnomes"), false);
+    await (await teamForm(srv.base, anna, { action: "create" })).body?.cancel();
+    assertNotEquals(srv.store.teamOfMember(anna), null);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("behind the login proxy a member's login shows the team's error messages on the clan's page, and only there", async () => {
+  const anna = "anna.svensson@example.com";
+  for (const behindProxy of [true, false]) {
+    const srv = await startTestServer({ teams: [DEFAULT_TEAMS[0]], behindProxy });
+    try {
+      // Anna joins gnomads with its token (behind the proxy; without it she cannot).
+      if (behindProxy) {
+        const joined = await teamForm(srv.base, anna, {
+          action: "join-token",
+          token: "tok-gnomads",
+        });
+        assertEquals(joined.status, 303);
+        await joined.body?.cancel();
+      }
+      await runRound(srv.base);
+      const asked = async (path: string, email: string) =>
+        (await getJson(`${srv.base}${path}`, { headers: { "x-auth-request-email": email } }))
+          .body;
+      // The clan page's twins, outside /api, trust the login behind the proxy.
+      assertEquals((await asked("/clans/gnomads/rounds/1", anna)).errorsShown, behindProxy);
+      assertEquals((await asked("/clans/gnomads/rounds/latest", anna)).errorsShown, behindProxy);
+      assertEquals(
+        (await asked("/clans/gnomads/rounds/1", "someone.else@example.com")).errorsShown,
+        false,
+      );
+      const profile = await asked("/clans/gnomads/profile", anna);
+      assertEquals(profile.name, "gnomads");
+      assertEquals(profile.loginProxy, behindProxy);
+      assertEquals(profile.member, behindProxy);
+
+      // /api never trusts the header, not even behind the proxy: a forged login shows nothing.
+      assertEquals((await asked("/api/rounds/1/clans/gnomads", anna)).errorsShown, false);
+      assertEquals((await asked("/api/clans/gnomads", anna)).member, false);
+      // The token works on both.
+      const byToken = await getJson(`${srv.base}/clans/gnomads/rounds/1`, {
+        headers: { authorization: "Bearer tok-gnomads" },
+      });
+      assertEquals(byToken.body.errorsShown, true);
+    } finally {
+      await srv.close();
+    }
+  }
+});
+
+Deno.test("a team's agent lists and invites people, withdraws invitations, and never removes the last member", async () => {
+  const srv = await startTestServer({
+    teams: [DEFAULT_TEAMS[0], DEFAULT_TEAMS[1]],
+    behindProxy: true,
+  });
   try {
     const members = (token: string, method = "GET", email?: unknown) =>
-      fetch(`${srv.base}/api/clan/members`, {
+      fetch(`${srv.base}/api/team/members`, {
         method,
         headers: { authorization: `Bearer ${token}` },
         body: email === undefined ? undefined : JSON.stringify({ email }),
       });
 
-    const noToken = await fetch(`${srv.base}/api/clan/members`);
+    const noToken = await fetch(`${srv.base}/api/team/members`);
     assertEquals(noToken.status, 401);
     await noToken.body?.cancel();
 
     const empty = await (await members("tok-gnomads")).json();
-    assertEquals(empty.team, "gnomads");
+    assertEquals(empty.team.name, "gnomads");
     assertEquals(empty.members, []);
+    assertEquals(empty.invitations, []);
 
-    const added = await members("tok-gnomads", "POST", " Bo.Ek@Example.com ");
-    assertEquals(added.status, 200);
-    const addedBody = await added.json();
-    assertEquals(addedBody.added, true);
-    assertEquals(addedBody.members, ["bo.ek@example.com"]);
-    // Adding someone twice changes nothing.
-    assertEquals(
-      (await (await members("tok-gnomads", "POST", "bo.ek@example.com")).json()).added,
-      false,
-    );
+    const invited = await members("tok-gnomads", "POST", " Bo.Ek@Example.com ");
+    assertEquals(invited.status, 200);
+    const body = await invited.json();
+    assertEquals(body.invited, true);
+    assertEquals(body.members, []);
+    assertEquals(body.invitations.map((i: { email: string }) => i.email), ["bo.ek@example.com"]);
 
     for (const bad of ["not an email", "", 7, "a@b"]) {
       const res = await members("tok-gnomads", "POST", bad);
@@ -1672,43 +2148,60 @@ Deno.test("a team's agent lists, adds and removes its members with the team's to
       await res.body?.cancel();
     }
 
-    // Another team's agent cannot take the person: only they can change team.
-    const taken = await members("tok-bandits", "POST", "bo.ek@example.com");
-    assertEquals(taken.status, 409);
-    assertStringIncludes((await taken.json()).hint, "Your Clan");
-    assertEquals(srv.store.teamOfMember("bo.ek@example.com"), "gnomads");
-    // Nor remove them, and it sees only its own members.
-    const notTheirs = await members("tok-bandits", "DELETE", "bo.ek@example.com");
+    // The invited person sees it on their page and joins.
+    const page = await teamPage(srv.base, "bo.ek@example.com");
+    assertStringIncludes(page, "An invitation");
+    const id = (await teamOf(srv.base, "tok-gnomads")).team.id;
+    await (await teamForm(srv.base, "bo.ek@example.com", { action: "accept", team: id })).body
+      ?.cancel();
+    const listed = await (await members("tok-gnomads")).json();
+    assertEquals(listed.members, [{ email: "bo.ek@example.com", name: "Bo" }]);
+    assertEquals(listed.team.name, "Bo's team");
+    // Inviting a member changes nothing.
+    assertEquals(
+      (await (await members("tok-gnomads", "POST", "bo.ek@example.com")).json()).member,
+      true,
+    );
+
+    // Another team's agent may invite them, but they stay where they are.
+    const elsewhere = await members("tok-bandits", "POST", "bo.ek@example.com");
+    assertEquals(elsewhere.status, 200);
+    await elsewhere.body?.cancel();
+    assertEquals(srv.store.teamOfMember("bo.ek@example.com"), id);
+    // It cannot remove them, nor anyone not on its team.
+    const notTheirs = await members("tok-bandits", "DELETE", "nobody@example.com");
     assertEquals(notTheirs.status, 404);
     await notTheirs.body?.cancel();
-    assertEquals((await (await members("tok-bandits")).json()).members, []);
+    // It withdraws its invitation.
+    const withdrawn = await members("tok-bandits", "DELETE", "bo.ek@example.com");
+    assertEquals((await withdrawn.json()).withdrawn, true);
 
-    // A member's Your Clan leads to the team's page.
-    const mine = await fetch(`${srv.base}/clan`, {
-      redirect: "manual",
-      headers: { "x-auth-request-email": "bo.ek@example.com" },
-    });
-    assertEquals(mine.headers.get("location"), "/teams/gnomads");
-    await mine.body?.cancel();
+    // The last member stays.
+    const last = await members("tok-gnomads", "DELETE", "bo.ek@example.com");
+    assertEquals(last.status, 409);
+    assertStringIncludes((await last.json()).error, "last member");
+    // With two members, the agent can take one off.
+    await (await members("tok-gnomads", "POST", "cy.ek@example.com")).body?.cancel();
+    await (await teamForm(srv.base, "cy.ek@example.com", { action: "accept", team: id })).body
+      ?.cancel();
+    const removed = await members("tok-gnomads", "DELETE", "cy.ek@example.com");
+    assertEquals(removed.status, 200);
+    assertEquals((await removed.json()).removed, true);
+    assertEquals(srv.store.teamOfMember("cy.ek@example.com"), null);
 
-    // A team holds only so many people.
-    for (let i = 0; i < 11; i++) {
-      await (await members("tok-gnomads", "POST", `gnome${i}@example.com`)).body?.cancel();
+    // A team holds only so many open invitations.
+    for (let i = 0; i < 20; i++) {
+      await (await members("tok-bandits", "POST", `gnome${i}@example.com`)).body?.cancel();
     }
-    const full = await members("tok-gnomads", "POST", "one-too-many@example.com");
+    const full = await members("tok-bandits", "POST", "one-too-many@example.com");
     assertEquals(full.status, 403);
     await full.body?.cancel();
 
-    const removed = await members("tok-gnomads", "DELETE", "bo.ek@example.com");
-    assertEquals(removed.status, 200);
-    assertEquals((await removed.json()).members.includes("bo.ek@example.com"), false);
-    assertEquals(srv.store.teamOfMember("bo.ek@example.com"), null);
-
     const api = await (await fetch(`${srv.base}/api`)).json();
-    assertStringIncludes(api.endpoints.yourClanPage, "GET /clan");
-    assertStringIncludes(api.endpoints.members, "GET /api/clan/members");
-    assertStringIncludes(api.endpoints.addMember, "POST /api/clan/members");
-    assertStringIncludes(api.endpoints.removeMember, "DELETE /api/clan/members");
+    assertStringIncludes(api.endpoints.yourTeamPage, "GET /team");
+    assertStringIncludes(api.endpoints.members, "GET /api/team/members");
+    assertStringIncludes(api.endpoints.inviteMember, "POST /api/team/members");
+    assertStringIncludes(api.endpoints.removeMember, "DELETE /api/team/members");
   } finally {
     await srv.close();
   }
@@ -1716,7 +2209,7 @@ Deno.test("a team's agent lists, adds and removes its members with the team's to
 
 Deno.test("the about page tells the game, the setup and the rules with the server's numbers", async () => {
   const config = { ...FAST_CONFIG, turns: 77, vision: 4, sleepTurns: 13, carryCap: 2 };
-  const srv = await startTestServer(undefined, undefined, config);
+  const srv = await startTestServer({ config, clans: false });
   try {
     const res = await fetch(`${srv.base}/about`);
     assertEquals(res.status, 200);
@@ -1756,111 +2249,19 @@ Deno.test("the about page tells the game, the setup and the rules with the serve
   }
 });
 
-Deno.test("the welcome page shows the join code only when told to, with a join code, to a login", async () => {
-  const CODE = "plain-join-code-42";
-  const LOGIN = { "x-auth-request-email": "anna.svensson@example.com" };
-  const welcome = async (srv: TestHarness, headers: Record<string, string> = {}) =>
-    await (await fetch(`${srv.base}/welcome`, { headers })).text();
-
-  const on = await startTestServer([], undefined, undefined, { maxTeams: 10, joinCode: CODE }, {
-    showJoinCode: true,
-  });
-  try {
-    const shown = await welcome(on, LOGIN);
-    assertStringIncludes(shown, `Here it is: <code class="join-code">${CODE}</code>`);
-    assertEquals(shown.includes("the organizer has it"), false);
-
-    // Without the header, or with an empty one, there is no trace of it.
-    for (const headers of [{}, { "x-auth-request-email": "   " }] as Record<string, string>[]) {
-      const hidden = await welcome(on, headers);
-      assertEquals(hidden.includes(CODE), false);
-      assertStringIncludes(hidden, "Registering needs a join code, and the organizer has it");
-    }
-
-    // Nor in any other response, with or without the header.
-    const paths = ["/", "/api", "/api/health", "/api/ladder", "/api/rounds", "/api/archive"];
-    for (const path of paths) {
-      for (const headers of [{}, LOGIN] as Record<string, string>[]) {
-        const res = await fetch(`${on.base}${path}`, { headers });
-        assertEquals((await res.text()).includes(CODE), false, path);
-        for (const [, value] of res.headers) assertEquals(value.includes(CODE), false, path);
-      }
-    }
-    const jsonRoot = await fetch(`${on.base}/`, { headers: { accept: "application/json" } });
-    assertEquals((await jsonRoot.text()).includes(CODE), false);
-    // A failed registration does not give it away either.
-    const wrong = await fetch(`${on.base}/api/teams`, {
-      method: "POST",
-      body: JSON.stringify({ name: "sneaky", code: "nope" }),
-    });
-    assertEquals(wrong.status, 403);
-    assertEquals((await wrong.text()).includes(CODE), false);
-    // And registration still checks it as before.
-    const right = await fetch(`${on.base}/api/teams`, {
-      method: "POST",
-      body: JSON.stringify({ name: "honest", code: CODE }),
-    });
-    assertEquals(right.status, 201);
-    await right.body?.cancel();
-  } finally {
-    await on.close();
-  }
-
-  // Off by default.
-  const off = await startTestServer([], undefined, undefined, { maxTeams: 10, joinCode: CODE });
-  try {
-    const html = await welcome(off, LOGIN);
-    assertEquals(html.includes(CODE), false);
-    assertStringIncludes(html, "Registering needs a join code, and the organizer has it");
-  } finally {
-    await off.close();
-  }
-
-  // On, but the server has no join code.
-  const noCode = await startTestServer([], undefined, undefined, { maxTeams: 10 }, {
-    showJoinCode: true,
-  });
-  try {
-    const html = await welcome(noCode, LOGIN);
-    assertStringIncludes(html, "This server needs no join code.");
-    assertEquals(html.includes(`class="join-code"`), false);
-  } finally {
-    await noCode.close();
-  }
-});
-
-Deno.test("a join code shown on the welcome page is escaped", async () => {
-  const CODE = `<b>"x"&'y'</b>`;
-  const srv = await startTestServer([], undefined, undefined, { maxTeams: 10, joinCode: CODE }, {
-    showJoinCode: true,
-  });
-  try {
-    const html = await (await fetch(`${srv.base}/welcome`, {
-      headers: { "x-auth-request-email": "anna@example.com" },
-    })).text();
-    assertEquals(html.includes(CODE), false);
-    assertStringIncludes(
-      html,
-      '<code class="join-code">&lt;b&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/b&gt;</code>',
-    );
-  } finally {
-    await srv.close();
-  }
-});
-
 Deno.test("a team gets only its own clan's lines, of its own games; the backlog is open in full", async () => {
   const five = ["gnomads", "bandits", "lords", "goblins", "imps"].map((name) => ({
     name,
     token: `tok-${name}`,
   }));
-  const srv = await startTestServer(five, undefined, FAST_CONFIG, undefined, { backlogGames: 1 });
+  const srv = await startTestServer({ teams: five, backlogGames: 1 });
   try {
     const round = await runRound(srv.base);
     const gnomads = { authorization: "Bearer tok-gnomads" };
     type Game = { id: string; teams: string[] };
     const played = round.games.find((g: Game) => g.teams.includes("gnomads"));
     const missed = round.games.find((g: Game) => !g.teams.includes("gnomads"));
-    assert(played && missed, "with five teams, a team sits out one game of four");
+    assert(played && missed, "with five clans, a clan sits out one game of four");
     const url = (id: string) => `${srv.base}/api/archive/games/${id}.ndjson`;
     const lines = async (res: Response) =>
       (await res.text()).trimEnd().split("\n").map((l) => JSON.parse(l));
@@ -1905,13 +2306,18 @@ Deno.test("a team gets only its own clan's lines, of its own games; the backlog 
     assertEquals(entry(missed.id).clan, null);
     const anonymous = (await getJson(`${srv.base}/api/archive?limit=200`)).body;
     assertEquals(anonymous.games[0].clan, undefined);
+
+    // A team keeps the lines of the clan it has retired.
+    const retired = await fetch(`${srv.base}/api/clan`, { method: "DELETE", headers: gnomads });
+    await retired.body?.cancel();
+    assertEquals((await fetch(url(played.id), { headers: gnomads })).status, 200);
   } finally {
     await srv.close();
   }
 });
 
 Deno.test("the viewer stream answers the viewer page's ticket and the organizer, nobody else", async () => {
-  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined);
+  const srv = await startTestServer();
   try {
     const round = await runRound(srv.base);
     const [one, other] = round.games.map((g: { id: string }) => g.id);

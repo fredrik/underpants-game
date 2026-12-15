@@ -285,7 +285,7 @@
       <nav class="header-links">
         <a class="pill" href="/about" aria-current="page">About</a>
         <a class="pill" href="/welcome">Welcome</a>
-        <a class="pill" href="/clan">Your Clan</a>
+        <a class="pill" href="/team">Your Team</a>
         <a class="pill" href="/live">Live</a>
         <a class="pill" href="/api">API</a>
       </nav>
@@ -318,30 +318,32 @@
           <div>
             <dt>Teams</dt>
             <dd>
-              A team is a few people and an AI agent. The team steers and the agent drives.
+              A team is a few people and an AI agent. The team steers and the agent drives. One of
+              them creates the team on Your Team and invites the others there.
             </dd>
           </div>
           <div>
             <dt>A clan</dt>
             <dd>
-              One TypeScript file with one function. Every turn it gets what the clan's gnomes can
-              see, and it answers with orders for all of them.
+              What a team plays: one TypeScript file with one function. Every turn it gets what the
+              clan's gnomes can see, and it answers with orders for all of them. The team's agent
+              creates the clan and names it with the team, and a team plays one clan at a time.
             </dd>
           </div>
           <div>
             <dt>Rounds</dt>
             <dd>
-              The server plays a round about once a minute, with each team's latest upload. In a
-              round every team plays four games on four fresh maps, once in each seat, against a mix
-              of the other teams.
+              The server plays a round about once a minute, with each clan's latest upload. In a
+              round every clan plays four games on four fresh maps, once in each seat, against a mix
+              of the other clans.
             </dd>
           </div>
           <div>
             <dt>The ladder</dt>
             <dd>
-              A game gives 3, 2, 1 and 0 points by final stash. The ladder adds up each team's
-              points over the last {{ windowRounds }} rounds, so a better clan climbs within
-              minutes.
+              A game gives 3, 2, 1 and 0 points by final stash. The ladder ranks the clans by their
+              points per game over the last {{ windowRounds }} rounds, so a better clan climbs
+              within minutes, and a new one is ranked fairly from its first round.
             </dd>
           </div>
           <div>
@@ -480,9 +482,9 @@
           <strong>Welcome &rarr;</strong>
           <span>What to do next, step by step, from the starter kit to the ladder.</span>
         </a>
-        <a href="/clan">
-          <strong>Your clan &rarr;</strong>
-          <span>How your own clan is doing, round by round.</span>
+        <a href="/team">
+          <strong>Your team &rarr;</strong>
+          <span>Your teammates, your token and your clan.</span>
         </a>
         <a href="/live">
           <strong>Live ladder &rarr;</strong>

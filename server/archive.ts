@@ -1,7 +1,7 @@
 // The raw event archive: one NDJSON file per finished game, with one line per
 // raw fact and no figures worked out from them. The whole map is in it, with
 // no fog of war. Clans are named by number only; the roster maps clan numbers
-// to team names.
+// to clan ids, clan names and team names.
 //
 // Lines, in order:
 //
@@ -18,7 +18,7 @@
 // fields this file does not know pass through under their own names, so new
 // event types reach the archive without changes here.
 
-import type { Frame, Replay } from "../engine/types.ts";
+import type { ClanName, Frame, Replay } from "../engine/types.ts";
 
 /** Short keys for the engine's event fields. Anything not listed keeps its name. */
 const SHORT_KEYS: Record<string, string> = {
@@ -112,24 +112,28 @@ export function archiveLines(
   return lines.join("\n") + "\n";
 }
 
-/** Which team played which clan in an archived game. */
+/**
+ * Which clan played which clan number in an archived game: its id, its name
+ * and its team's name as they were when the game started.
+ */
 export type ArchiveRoster = {
   id: string;
   game: number;
   round: number;
-  clans: { c: number; team: string }[];
+  clans: { c: number; id: string; name: string; team: string }[];
 };
 
 export function archiveRoster(
   id: string,
   meta: { game: number; round: number },
+  clans: ClanName[],
   teams: string[],
 ): ArchiveRoster {
   return {
     id,
     game: meta.game,
     round: meta.round,
-    clans: teams.map((team, c) => ({ c, team })),
+    clans: clans.map((clan, c) => ({ c, id: clan.id, name: clan.name, team: teams[c] })),
   };
 }
 

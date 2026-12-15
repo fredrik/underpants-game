@@ -30,8 +30,11 @@ export type ClanError = {
 /** A turn that did not come back `ok`, with the runner's reason. */
 export type TurnError = { turn: number; status: TurnStatus; message: string };
 
-export type TeamGameFeedback = {
+export type ClanGameFeedback = {
+  /** The seat, 0 to 3. */
   clan: number;
+  /** The clan's name and its team's name in this game. */
+  name: string;
   team: string;
   /** 3, 2, 1 and 0 by rank. Clans with the same stash share their points. */
   points: number;
@@ -139,11 +142,11 @@ function ignoredOrderErrors(
  * Feedback for every clan of a game, by clan. `turnErrors[clan]` lists the
  * clan's turns that did not come back `ok`, as `recordingPlayer` noted them.
  */
-export function teamFeedback(
+export function clanFeedback(
   replay: Replay,
   frames: Frame[],
   turnErrors: TurnError[][] = [],
-): TeamGameFeedback[] {
+): ClanGameFeedback[] {
   const full = feedback(replay, frames);
   const stashes = full.map((c) => c.stash);
   return full.map((c) => {
@@ -160,6 +163,7 @@ export function teamFeedback(
     const total = turnErrs.length + c.ignoredOrders.unknownGnome + c.ignoredOrders.invalidAction;
     return {
       clan: c.clan,
+      name: replay.clans?.[c.clan]?.name ?? c.team,
       team: c.team,
       points: c.points,
       rank: 1 + stashes.filter((s) => s > c.stash).length,
@@ -173,7 +177,7 @@ export function teamFeedback(
 }
 
 /** Feedback as everyone may see it: without the error messages. */
-export function publicFeedback(fb: TeamGameFeedback): TeamGameFeedback {
+export function publicFeedback(fb: ClanGameFeedback): ClanGameFeedback {
   const { errors: _errors, moreErrors: _more, ...rest } = fb;
   return rest;
 }

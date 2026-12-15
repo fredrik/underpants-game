@@ -9,14 +9,14 @@ import { replayFrames } from "../play/replay.ts";
 import { ClanRunner } from "../runner/clan_runner.ts";
 import { archiveLines, archiveRoster } from "./archive.ts";
 import {
+  clanFeedback,
+  type ClanGameFeedback,
   recordingPlayer,
-  teamFeedback,
-  type TeamGameFeedback,
   type TurnError,
 } from "./feedback.ts";
 import { gameSeed, type MatchEntrant, type ScheduledGame, scheduleRound } from "./matchmaking.ts";
 import type { ServerStore } from "./store.ts";
-import type { GameFeedbackDocument, GameSummary, RoundSummary, TeamRoundSummary } from "./types.ts";
+import type { ClanRoundSummary, GameFeedbackDocument, GameSummary, RoundSummary } from "./types.ts";
 
 /** A fresh seed for a clan's Math.random, unrelated to the game's seed. */
 function clanSeed(): number {
@@ -52,7 +52,7 @@ export type RoundCoordinatorOptions = {
   store: ServerStore;
   config: Config;
   budget: TimeBudget;
-  /** Reference clan files used only when fewer than 4 real teams are registered. */
+  /** Reference clan files used only when fewer than 4 clans are active. */
   references: { name: string; file: string }[];
   /** How many games run side by side inside a round. */
   parallel: number;
@@ -74,7 +74,7 @@ export type RoundCoordinatorOptions = {
 
 type PlayedGame = {
   summary: GameSummary;
-  feedback: TeamGameFeedback[];
+  feedback: ClanGameFeedback[];
   /** Knockouts and underpants delivered, for picking the featured game. */
   knockouts: number;
   delivered: number;
@@ -92,8 +92,8 @@ function pickFeaturedGame(played: PlayedGame[]): string | null {
     const sorted = [...game.summary.stashes].sort((a, b) => b - a);
     const gap = sorted.length >= 2 ? sorted[0] - sorted[1] : 0;
     const closeness = Math.max(0, 20 - gap);
-    const realTeams = game.summary.referenceSeats.filter((r) => !r).length;
-    const score = realTeams * 50 + game.knockouts * 3 + game.delivered + closeness;
+    const realClans = game.summary.referenceSeats.filter((r) => !r).length;
+    const score = realClans * 50 + game.knockouts * 3 + game.delivered + closeness;
     if (score > bestScore) {
       bestScore = score;
       bestId = game.summary.id;
@@ -102,12 +102,14 @@ function pickFeaturedGame(played: PlayedGame[]): string | null {
   return bestId;
 }
 
-function aggregateTeams(played: PlayedGame[]): TeamRoundSummary[] {
-  const buckets = new Map<string, TeamRoundSummary & { stashSum: number }>();
+function aggregateClans(played: PlayedGame[]): ClanRoundSummary[] {
+  const buckets = new Map<string, ClanRoundSummary & { stashSum: number }>();
   for (const game of played) {
-    game.summary.teams.forEach((team, seat) => {
-      const bucket = buckets.get(team) ?? {
-        team,
+    game.summary.clans.forEach((clan, seat) => {
+      const bucket = buckets.get(clan.id) ?? {
+        clan: clan.id,
+        name: clan.name,
+        team: game.summary.teams[seat],
         version: game.summary.versions[seat],
         isReference: game.summary.referenceSeats[seat],
         gamesPlayed: 0,
@@ -119,10 +121,10 @@ function aggregateTeams(played: PlayedGame[]): TeamRoundSummary[] {
       bucket.gamesPlayed++;
       bucket.points += game.feedback[seat].points;
       bucket.stashSum += game.feedback[seat].stash;
-      buckets.set(team, bucket);
+      buckets.set(clan.id, bucket);
     });
   }
-  const summaries = [...buckets.values()].map(({ stashSum, ...t }): TeamRoundSummary => ({
+  const summaries = [...buckets.values()].map(({ stashSum, ...t }): ClanRoundSummary => ({
     ...t,
     points: round2(t.points),
     avgPoints: t.gamesPlayed > 0 ? round2(t.points / t.gamesPlayed) : 0,
@@ -130,9 +132,9 @@ function aggregateTeams(played: PlayedGame[]): TeamRoundSummary[] {
   }));
   summaries.sort((a, b) =>
     Number(a.isReference) - Number(b.isReference) ||
-    b.points - a.points ||
+    b.avgPoints - a.avgPoints ||
     b.avgStash - a.avgStash ||
-    a.team.localeCompare(b.team)
+    a.name.localeCompare(b.name)
   );
   return summaries;
 }
@@ -148,8 +150,11 @@ function backlogSeats(
     const clan = clans[(index + seat) % clans.length];
     const seen = used.get(clan.name) ?? 0;
     used.set(clan.name, seen + 1);
+    const name = seen === 0 ? clan.name : `${clan.name}-${seen + 1}`;
     return {
-      name: seen === 0 ? clan.name : `${clan.name}-${seen + 1}`,
+      name,
+      display: name,
+      team: "house",
       file: clan.file,
       version: 0,
       isReference: true,
@@ -317,13 +322,17 @@ export class RoundCoordinator {
     const roundStartMs = performance.now();
 
     const realEntrants: MatchEntrant[] = snapshots.map((s) => ({
-      name: s.team,
+      name: s.clan.id,
+      display: s.clan.name,
+      team: s.team,
       file: s.filePath,
       version: s.version,
       isReference: false,
     }));
     const refEntrants: MatchEntrant[] = references.map((r) => ({
       name: r.name,
+      display: r.name,
+      team: "house",
       file: r.file,
       version: 0,
       isReference: true,
@@ -350,7 +359,7 @@ export class RoundCoordinator {
       durationMs: Math.round(performance.now() - roundStartMs),
       featuredGameId: pickFeaturedGame(played),
       games: played.map((p) => p.summary),
-      teams: aggregateTeams(played),
+      clans: aggregateClans(played),
     };
 
     await store.saveRound(summary);
@@ -369,7 +378,8 @@ export class RoundCoordinator {
     const makeMap = this.#options.map ?? plainMap;
     const started = performance.now();
     const map = makeMap(number, scheduled.seed, config);
-    const teams = scheduled.entrants.map((e) => e.name);
+    const clans = scheduled.entrants.map((e) => ({ id: e.name, name: e.display }));
+    const teams = scheduled.entrants.map((e) => e.team);
     const versions = scheduled.entrants.map((e) => e.version);
     const referenceSeats = scheduled.entrants.map((e) => e.isReference);
 
@@ -383,12 +393,12 @@ export class RoundCoordinator {
     try {
       // The replay records the laundry's seed as its seed, and the map in full.
       const replay = await playGame(
-        { seed: laundrySeed(), config, budget, map, teams, game: number, laundry },
+        { seed: laundrySeed(), config, budget, map, teams, clans, game: number, laundry },
         players,
       );
       // Played back, as the viewer and anyone with the replay would see it.
       const frames = this.frames(replay);
-      const clansFeedback = teamFeedback(replay, frames, turnErrors);
+      const clansFeedback = clanFeedback(replay, frames, turnErrors);
       const wallMs = Math.round(performance.now() - started);
 
       const summary: GameSummary = {
@@ -398,6 +408,7 @@ export class RoundCoordinator {
         laundry: laundry.kind,
         seed: scheduled.seed,
         carryCap: config.carryCap,
+        clans,
         teams,
         referenceSeats,
         versions,
@@ -411,16 +422,17 @@ export class RoundCoordinator {
         game: number,
         seed: scheduled.seed,
         carryCap: config.carryCap,
+        clans,
         teams,
         versions,
-        clans: clansFeedback,
+        feedback: clansFeedback,
       };
       await store.saveGame(summary, replay, feedbackDoc);
       const meta = { game: number, round };
       await store.saveArchive(
         summary,
         archiveLines(replay, frames, meta),
-        archiveRoster(gameId, meta, teams),
+        archiveRoster(gameId, meta, clans, teams),
       );
 
       let knockouts = 0;

@@ -11,10 +11,13 @@
 //
 // Frames go out as fast as they come. The page sets the playback speed.
 
-import type { Config, Frame, GameMap } from "../engine/types.ts";
+import type { ClanName, Config, Frame, GameMap } from "../engine/types.ts";
 
-/** What a viewer needs before the first frame. */
-export type GameStart = { map: GameMap; teams: string[]; config: Config };
+/**
+ * What a viewer needs before the first frame: team names by clan, and clan
+ * names, which games from before them do not have.
+ */
+export type GameStart = { map: GameMap; teams: string[]; clans?: ClanName[]; config: Config };
 
 const encoder = new TextEncoder();
 

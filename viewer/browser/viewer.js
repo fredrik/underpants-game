@@ -16,7 +16,7 @@
 /** @typedef {import("../../engine/types.ts").Giant} Giant */
 /** @typedef {import("../../engine/types.ts").GameMap} GameMap */
 /** @typedef {import("../../engine/types.ts").Config} Config */
-/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; config: Config }} GameStart */
+/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; clans?: { id: string; name: string }[]; config: Config }} GameStart */
 
 /**
  * Something drawn over the map for a while after a turn's event. `start` and
@@ -1533,7 +1533,7 @@ function setView(c) {
   seenByEl.hidden = view < 0;
   if (game && view >= 0) {
     const name = document.createElement("b");
-    name.textContent = game.teams[view];
+    name.textContent = clanName(view);
     name.style.color = CLAN_COLORS[view];
     seenByEl.replaceChildren("seen by ", name);
   }
@@ -1548,10 +1548,16 @@ function gnomeIcon(clan, pose) {
   return el;
 }
 
+/** A clan's name, or its team's name in a game from before clans had names of their own. @param {number} c */
+function clanName(c) {
+  return game?.clans?.[c]?.name ?? game?.teams[c] ?? "";
+}
+
 function buildPanel() {
   if (!game) return;
   clansEl.replaceChildren();
-  rows = game.teams.map((name, c) => {
+  rows = game.teams.map((team, c) => {
+    const name = clanName(c);
     const row = document.createElement("div");
     row.className = "clan";
     row.style.setProperty("--clan", CLAN_COLORS[c]);
@@ -1565,7 +1571,7 @@ function buildPanel() {
     const nameEl = document.createElement("div");
     nameEl.className = "name";
     nameEl.textContent = name;
-    nameEl.title = name;
+    nameEl.title = name === team ? name : `${name}, played by ${team}`;
     const stats = document.createElement("div");
     stats.className = "stats";
     who.append(nameEl, stats);
@@ -1576,7 +1582,7 @@ function buildPanel() {
     clansEl.append(row);
     return { row, rank, stash, stats };
   });
-  document.title = `${game.teams.join(" · ")} · Underpants Game`;
+  document.title = `${game.teams.map((_, c) => clanName(c)).join(" · ")} · Underpants Game`;
 }
 
 /** @param {HTMLElement} el @param {[number, string][]} parts */
@@ -1626,7 +1632,7 @@ function updatePanel() {
       placeEl.textContent = `${place[c]}.`;
       const icon = gnomeIcon(c, place[c] === 1 ? POSE.CHEER : POSE.IDLE);
       const name = document.createElement("span");
-      name.textContent = game?.teams[c] ?? "";
+      name.textContent = game ? clanName(c) : "";
       name.style.color = CLAN_COLORS[c];
       const underpants = document.createElement("span");
       underpants.className = "underpants";
