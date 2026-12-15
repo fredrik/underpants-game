@@ -5,7 +5,7 @@ import { seatClan } from "../engine/testing.ts";
 import type { Frame } from "../engine/types.ts";
 import { localPlayer, playGame } from "../play/play_game.ts";
 import { replayFrames } from "../play/replay.ts";
-import { archiveLines, archiveRoster } from "./archive.ts";
+import { archiveLines, archiveRoster, clanArchiveLines } from "./archive.ts";
 
 async function playedGame(turns: number) {
   const config = { ...DEFAULT_CONFIG, turns };
@@ -119,4 +119,31 @@ Deno.test("the roster maps clan numbers to team names", () => {
     round: 2,
     clans: [{ c: 0, team: "x" }, { c: 1, team: "y" }],
   });
+});
+
+Deno.test("a clan's part of the archive holds no other clan's orders, positions or events", async () => {
+  const { replay, frames } = await playedGame(60);
+  const all = archiveLines(replay, frames, { game: 12, round: 3 });
+  const lines = parse(clanArchiveLines(all, [1]));
+  const full = parse(all);
+
+  // The map, the laundry and the giant underpants are there as they are.
+  assertEquals(lines[0], full[0]);
+  const shared = (l: Record<string, unknown>) =>
+    ["game", "laundry", "giant"].includes(l.t as string);
+  assertEquals(lines.filter(shared), full.filter(shared));
+
+  // Everything else is clan 1's own, or a knockout clan 1 gave.
+  for (const line of lines.filter((l) => !shared(l))) {
+    const gave = line.t === "knockout" && (line.by as number[]).includes(1);
+    assert(line.c === 1 || gave, `another clan's line: ${JSON.stringify(line)}`);
+  }
+  // And none of clan 1's own lines are missing.
+  assertEquals(
+    lines.filter((l) => l.c === 1),
+    full.filter((l) => l.c === 1),
+  );
+  assert(lines.some((l) => l.t === "pos" && l.c === 1));
+  assert(lines.some((l) => l.t === "orders" && l.c === 1));
+  assert(!lines.some((l) => l.t === "pos" && l.c !== 1));
 });

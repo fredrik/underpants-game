@@ -132,3 +132,30 @@ export function archiveRoster(
     clans: teams.map((team, c) => ({ c, team })),
   };
 }
+
+/**
+ * Lines about no clan in particular: the map, the laundry and the giant
+ * underpants, which every clan sees wherever they are.
+ */
+const SHARED_LINES = new Set(["game", "laundry", "giant"]);
+
+/**
+ * One clan's part of a game's archive, for the team that played it: the map,
+ * the laundry, the giant underpants, and that clan's own orders, positions and
+ * events. Other clans' orders and positions are left out, so a team cannot
+ * study how another team's gnomes move. A knockout the clan gave is kept: it
+ * happened next to one of its own gnomes, in plain view.
+ */
+export function clanArchiveLines(lines: string, clans: readonly number[]): string {
+  const mine = new Set(clans);
+  const kept: string[] = [];
+  for (const text of lines.split("\n")) {
+    if (text === "") continue;
+    const line = JSON.parse(text) as { t: string; c?: number; by?: unknown };
+    const own = typeof line.c === "number" && mine.has(line.c);
+    const gave = line.t === "knockout" && Array.isArray(line.by) &&
+      line.by.some((c) => mine.has(c as number));
+    if (SHARED_LINES.has(line.t) || own || gave) kept.push(text);
+  }
+  return kept.join("\n") + "\n";
+}

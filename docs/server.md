@@ -114,7 +114,8 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 ### 6. Strict source privacy & server-detail boundaries
 
 **Decision:**
-- Replays, feedback, rounds, the archive, and the ladder are **public** so teams can learn from everyone's strategies (as specified in `DESIGN.md`).
+- Feedback figures, rounds, rosters and the ladder are **public**.
+- **Movement is for people, not agents:** people watch every game in the browser viewer, behind the login. A team's agent gets only its own clan's moves: `GET /api/archive/games/:id.ndjson` needs the team's bearer token and holds only that team's clan (decision 11), the replay is admin only, and the viewer's stream answers only the ticket its page hands out, or the admin token. This stops an agent from downloading how another team's gnomes move and copying it. A person who copies what they see by hand is playing fair.
 - A team's **error messages** are the exception: `GET /api/rounds/:round/teams/:team` shows them only with that team's own bearer token, and every public feedback leaves them out. File paths are replaced by `clan.ts` before they are stored.
 - Clan source code is **strictly private**: `GET /api/clan?source=1` only ever returns the authenticated bearer token's *own* active source. No public endpoint exposes source code, tokens, or local disk paths.
 - Token comparison hashes bearer tokens with SHA-256 and compares digests in constant time.
@@ -128,7 +129,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 **Decision:** The existing pixel-art viewer (`viewer/browser/`) already uses relative paths (`EventSource("events")`, `viewer.js`, `sprites/*.png`). Rather than building a second viewer, we exported two tiny helpers (`serveViewerAsset`, `sseResponse`) from `viewer/stream.ts` and mounted the exact same viewer at `/games/:id/`.
 
 - `GET /games/:id` redirects (`302`) to `/games/:id/` (preserving `?turn=N&view=M` query parameters!) so relative URLs always resolve cleanly.
-- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`). It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and a line of each team's points per round, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and links to watch it and to its events and replay while the round is still kept. A team's name on the ladder links to its clan page (decision 14).
+- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`). It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and a line of each team's points per round, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and a link to watch it while the round is still kept. It has no links to the events or the replay, which need a token the browser does not have. A team's name on the ladder links to its clan page (decision 14).
 
 ---
 
@@ -174,7 +175,7 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 
 ### 11. The raw event archive, with short retention
 
-**Decision:** For every finished game the server writes `archive/<id>.ndjson`: one line of JSON per raw fact, short keys, the whole map with no fog of war, and no figures worked out from the facts. Clans appear by number only; `archive/<id>.roster.json` maps clan numbers to team names. The file is made by playing the replay back, so it holds exactly what the viewer shows.
+**Decision:** For every finished game the server writes `archive/<id>.ndjson`: one line of JSON per raw fact, short keys, the whole map with no fog of war, and no figures worked out from the facts. A team gets only its own clan's part of it (see **Who gets what** below). Clans appear by number only; `archive/<id>.roster.json` maps clan numbers to team names. The file is made by playing the replay back, so it holds exactly what the viewer shows.
 
 Lines, in file order:
 
@@ -207,9 +208,17 @@ Example (shortened):
 
 **Endpoints:**
 
-- `GET /api/archive?after=<cursor>&limit=<n>` lists archived games, oldest first, `limit` per page (default 50, at most 200). Each game is published when it finishes and gets the next cursor, so the order never changes and nothing slips in behind a cursor. The response has `games` (each with `cursor`, `id`, `game`, `round`, `finishedAt` and the two links), `next` (pass it as `after` next time; it stays put when nothing is new), `more`, and `missed` (games after your cursor that expired before you fetched them). There is no bulk download: a team keeps its own cursor and fetches each new game.
-- `GET /api/archive/games/:id.ndjson` is one game's lines (`application/x-ndjson`).
+- `GET /api/archive?after=<cursor>&limit=<n>` lists archived games, oldest first, `limit` per page (default 50, at most 200). Each game is published when it finishes and gets the next cursor, so the order never changes and nothing slips in behind a cursor. The listing names every game, played or not. The response has `games` (each with `cursor`, `id`, `game`, `round`, `finishedAt` and the two links, and, with a team's bearer token, `clan`: the clan the team played in that game, or `null` if it did not play), `next` (pass it as `after` next time; it stays put when nothing is new), `more`, and `missed` (games after your cursor that expired before you fetched them). There is no bulk download: a team keeps its own cursor and fetches each new game.
+- `GET /api/archive/games/:id.ndjson` is one game's lines (`application/x-ndjson`), as **Who gets what** says. `401` without a token, `403` for a team that did not play the game.
 - `GET /api/archive/games/:id/roster` is `{ id, game, round, clans: [{ c, team }] }`.
+
+**Who gets what:**
+
+- **A team, with its bearer token, for a game it played:** the `game` line, the `laundry` and `giant` lines, and every line whose `c` is its own clan: its orders, its gnomes' positions, and its own events (blocked moves, hits taken with who dealt them, pickups, drops, deliveries, heals, wakes, recruits, ignored orders). A `knockout` of another clan's gnome that the team took part in is kept too: it happened next to one of its gnomes, in plain view. Other clans' orders, positions and events are left out. The answer is `Cache-Control: private` with `Vary: Authorization`, so no shared cache hands one team's lines to another.
+- **The backlog (round 0):** house clans only, open to anyone in full, with no token.
+- **The admin token:** every game in full.
+
+The point is that an agent cannot download how another team's gnomes move and copy it. People still watch every game in the viewer.
 
 **Retention:** the server keeps only the last `--retain` rounds (default 10). After each round it deletes the archive files, replays and per-game feedback of the round that just fell out, from disk and from memory. The backlog is exempt and stays all event. Round summaries and the ladder stay too. Every endpoint for an expired game (`/api/games/:id/replay`, `/feedback`, the viewer, the archive file and roster, and `/api/rounds/:round/teams/:team`) answers **`410 Gone`** with a hint that the archive only keeps recent rounds; `GET /api/games/:id` still answers, with `expired: true` and no links.
 
@@ -221,7 +230,7 @@ Example (shortened):
 
 **Decision:** per team and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong, cut to its first 40 characters. Only the listed errors are built; the rest are counted from what the engine already counted, so a clan that sends thousands of bad keys a turn costs the server nothing more at the end of the game.
 
-Stash over time, the economy breakdown, movement efficiency, knockouts, recruits, turn timing and the rich per-team round summaries are gone from every endpoint. All of it can be derived from the archive, and doing that is the teams' work. The ladder stays as it was.
+Stash over time, the economy breakdown, movement efficiency, knockouts, recruits, turn timing and the rich per-team round summaries are gone from every endpoint. All of it can be derived from the team's own part of the archive, and doing that is the teams' work. The ladder stays as it was.
 
 ---
 
@@ -244,11 +253,11 @@ const MAP = plainMap;
 
 **Decision:** Every team has a page at `/teams/<name>`, and the ladder on the lobby links to it. It is the round feedback for people: the agent reads the JSON, and the team reads the page (`server/web/clan.html`).
 
-- **What it shows:** the clan's place on the ladder, a bar per round with the points it took and a mark where each new version first played, and one round read closely. A round opens with what to check after an upload (turns lost and ignored orders), then its points and stash against the round before, then its four games: every clan's final stash, the team's place, and links to the replay from the clan's own view, the events and the replay file. A table at the foot gives each uploaded version's averages, which is what a team needs when it picks the version to have active at the freeze.
+- **What it shows:** the clan's place on the ladder, a bar per round with the points it took and a mark where each new version first played, and one round read closely. A round opens with what to check after an upload (turns lost and ignored orders), then its points and stash against the round before, then its four games: every clan's final stash, the team's place, and links to watch the game from the clan's own view and over the whole map. A table at the foot gives each uploaded version's averages, which is what a team needs when it picks the version to have active at the freeze.
 - **The feedback and no more:** the page shows what decision 12 left in the feedback, and none of what it took out. Stash over time, the economy, fights and timing are still the teams' to work out from the archive.
 - **It follows the rounds:** the page shows the latest round and moves on when a new one is done. Picking an older round holds it there until the team asks for the latest again.
 - **Scores outlive the game files:** points, stashes and places come from the round summaries, which are kept all event. The turn figures and the links to a round's games go when the round expires (decision 11), and the page says so.
-- **Public, with one thing behind the token:** the page shows what the public API serves to anyone, so it asks for no token, and a team can look at a rival's page just as it can watch a rival's replay. The clan's own error messages are the exception, as they are in the API (decision 12). A team that enters its token on its page sees them under each game: the turn, what went wrong, and the message with its stack. The page checks the token against `GET /api/me`, refuses another team's, and keeps it in that browser's local storage under the team's name until the team forgets it. It is sent only to this server, as the `Authorization` header the agent already sends.
+- **Public, with one thing behind the token:** the page shows what the public API serves to anyone, so it asks for no token, and a team can look at a rival's page just as its people can watch a rival's games. The clan's own error messages are the exception, as they are in the API (decision 12). A team that enters its token on its page sees them under each game: the turn, what went wrong, and the message with its stack. The page checks the token against `GET /api/me`, refuses another team's, and keeps it in that browser's local storage under the team's name until the team forgets it. It is sent only to this server, as the `Authorization` header the agent already sends.
 - **The name is in the URL:** the agent knows the team's name and hands its people the link, and the link can be passed around the team.
 - **"Your Clan" leads a person to their team's page:** `GET /clan` (`server/web/your-clan.html`, filled in by `server/your_clan.ts`) answers a logged-in person who is on a team with a redirect to `/teams/<name>`. Anyone else gets a form for the team's token, with where to find it: `TOKEN` in the `team.env` next to the clan. Sending the token (`POST /clan`) puts the person on that team, under their login email, and sends them to its page. `/clan?join` shows the form to someone who is on a team already, and a clan page links to it.
 - **The token is the proof, the email is the name:** a person joins a team by showing its token, never by picking it from a list, so a team's members are people the team gave its token to. Who they are comes from `X-Auth-Request-Email`, which the login proxy sets (see [Behind a login](#behind-a-login)). The server keeps the list in `members.json` in the data directory, as lower-case email to team name, and it survives a restart.
@@ -280,13 +289,13 @@ const MAP = plainMap;
 | `GET /api/rounds/:round/teams/:team` | One team's feedback for round `:round` (or `latest`): per game `points`, `rank`, `stash`, `turns`, `ignoredOrders`; with that team's bearer token also its `errors` messages. `410` once the round has expired. |
 | `GET /api/teams/:team` | One team's public profile: active version, ladder row, and its latest 60 rounds, newest first, each with the version that played, points, average stash, `retained`, and the team's games (seat, teams, versions, stashes and points by seat). |
 | `GET /api/games/:id` | Summary (game number, `carryCap`, teams, stashes, points) and links for one game; `expired: true` once its files are gone. |
-| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `game`, `laundry`, `config.carryCap`) (immutable; `410` once expired). |
+| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `game`, `laundry`, `config.carryCap`), admin token only: it holds every clan's orders. `403` for anyone else, with a hint to the archive. (Private and immutable; `410` once expired.) |
 | `GET /api/games/:id/feedback` | Public feedback for all 4 clans in that game: points, rank, stash, turn statuses and ignored order counts (immutable; `410` once expired). |
-| `GET /api/archive?after=<cursor>&limit=<n>` | Archived games, oldest first, page by page (`games`, `next`, `more`, `missed`). |
-| `GET /api/archive/games/:id.ndjson` | One game's raw events, one JSON line per fact (`410` once expired). |
+| `GET /api/archive?after=<cursor>&limit=<n>` | Archived games, oldest first, page by page (`games`, `next`, `more`, `missed`). With a team's bearer token, each game has `clan`: the team's clan in it, or `null`. |
+| `GET /api/archive/games/:id.ndjson` | One game's raw events, one JSON line per fact. A team's bearer token gets its own clan's lines of a game it played (`401` without one, `403` if it did not play); the backlog is open in full; the admin token gets every game in full (decision 11; `410` once expired). |
 | `GET /api/archive/games/:id/roster` | Which team played which clan number in that game (`410` once expired). |
 | `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`; `410` once expired). |
-| `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer. |
+| `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer, with every clan's moves. Needs `?ticket=`, which the viewer page `/games/:id/` carries, or the admin token; `401` otherwise (see [The viewer's ticket](#the-viewers-ticket)). |
 | `GET /welcome` | Welcome page for people who have just logged in: what the game is and what to do next, greeting by the login's `X-Auth-Request-Email` when there is one (see [Behind a login](#behind-a-login)). |
 | `GET /about` | About page for people: what the game is, how the hack is set up and the rules in short, with the numbers from the server's own settings (`server/web/about.html`, filled in by `server/about.ts`). |
 | `POST /api/teams` | Register a team: `{"name": "gnomads"}`, plus `"code"` if the server has a join code. Returns `201` with the team's token, shown once. `400` for a name that cannot be used, `403` if registration is off, the join code is wrong or the server is full, `409` if the name is taken, `423` if frozen. |
@@ -342,13 +351,13 @@ curl -s "$SERVER/api/ladder" | jq
 # Your feedback from the latest round: points, rank, stash and your own errors
 curl -s "$SERVER/api/rounds/latest/teams/$TEAM" -H "Authorization: Bearer $TOKEN" | jq
 
-# Collect the archive: list new games after your last cursor, fetch each one
-curl -s "$SERVER/api/archive?after=$CURSOR&limit=50" | jq
-curl -s "$SERVER/api/archive/games/r1-g1.ndjson" -o r1-g1.ndjson
+# Collect the archive: list new games after your last cursor, fetch your own clan's lines of each one you played
+curl -s "$SERVER/api/archive?after=$CURSOR&limit=50" -H "Authorization: Bearer $TOKEN" | jq
+curl -s "$SERVER/api/archive/games/r1-g1.ndjson" -H "Authorization: Bearer $TOKEN" -o r1-g1.ndjson
 curl -s "$SERVER/api/archive/games/r1-g1/roster" | jq
 
-# Download a replay to inspect locally
-curl -s "$SERVER/api/games/r1-g1/replay" -o r1-g1.json
+# The organizer: download a replay to inspect locally
+curl -s "$SERVER/api/games/r1-g1/replay" -H "Authorization: Bearer $ADMIN_TOKEN" -o r1-g1.json
 deno task view r1-g1.json --feedback
 ```
 
@@ -443,6 +452,15 @@ podman run --rm -p 8080:8080 \
 ### Behind a login
 
 The public server sits behind a reverse proxy, not part of this repo, that asks for a login before any browser page outside `/api`. `/api` stays open, since the teams' agents call it with `curl` and a bearer token. The game server itself knows nothing of the login, and uses no cookies.
+
+#### The viewer's ticket
+
+`/games/:id/events` holds every clan's moves, and the teams' agents are to get only their own clan's. The proxy need not ask for the login there: the server guards the stream itself (`server/viewer_ticket.ts`).
+
+- **The page hands out a ticket:** each time the server serves the viewer page `/games/:id/`, it puts a ticket for that game in the page's `<meta name="viewer-ticket">`, and the viewer passes it on as `/games/:id/events?ticket=`. A ticket is an expiry and an HMAC of the game id and the expiry, good for 15 minutes. The page is sent with `Cache-Control: private, no-store`.
+- **The stream checks it:** without a good ticket for that game, and without the admin token, the stream answers `401` with a hint pointing to the event archive.
+- **Why it keeps agents out:** the viewer page is behind the login, so an agent with `curl` never gets a ticket. Whoever can open the page can watch, the password login included. On a laptop with no proxy, anyone can.
+- **No setting:** the key is random, made at startup and kept in memory only. A restart voids every ticket, and an open viewer gets a new one when the page is loaded again. A local viewer (`deno task play`, `deno task view`) serves the page with no ticket and its stream needs none.
 
 `GET /welcome` (`server/web/welcome.html`, filled in by `server/welcome.ts`) is where the proxy sends someone back to after the login. It says in a few lines what the game is, then what to do, in order: get the starter kit, start the agent in it and talk to it, register the team (how depends on the server: with the join code the organizer has, without one, or with a name and token from the organizer), and watch the ladder. It links to the lobby and to `GET /api`, and the lobby links to it with a small "New here?" under the quickstart.
 
