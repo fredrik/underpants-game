@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertNotEquals, assertRejects } from "@std/assert";
 import { Players } from "./players.ts";
+import { KITS } from "../viewer/browser/kits.js";
 import { ServerStore } from "./store.ts";
 import type { GameSummary, PreflightResult, RoundSummary } from "./types.ts";
 
@@ -364,6 +365,51 @@ Deno.test("a teams.json that cannot be read stops the store from opening", async
     await assertRejects(() => ServerStore.open(dataDir, []), Error, "teams.json is not valid JSON");
     await Deno.writeTextFile(`${dataDir}/teams.json`, JSON.stringify({ teams: [{ id: 7 }] }));
     await assertRejects(() => ServerStore.open(dataDir, []), Error, "invalid team entry");
+  } finally {
+    await Deno.remove(dataDir, { recursive: true });
+  }
+});
+
+Deno.test("every team gets colours no live team wears, and keeps them across a reopen", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+  const kit = (i: number) => ({ hat: KITS[i].hat, tunic: KITS[i].tunic });
+  try {
+    let store = await ServerStore.open(dataDir, TEAMS);
+    const ids: string[] = [store.liveTeamIds()[0]];
+    for (const who of ["a", "b", "c"]) {
+      const made = await store.createTeam({ createdBy: `${who}@example.com` });
+      assert(typeof made === "object");
+      ids.push(made.id);
+    }
+    assertEquals(ids.map((id) => store.kitOf(id)), [kit(0), kit(1), kit(2), kit(3)]);
+
+    // A team that ends frees its colours for the next one.
+    assertEquals(await store.removeMember(ids[2], "b@example.com", { allowLast: true }), "ended");
+    const next = await store.createTeam({ createdBy: "d@example.com" });
+    assert(typeof next === "object");
+    assertEquals(store.kitOf(next.id), kit(2));
+
+    store = await ServerStore.open(dataDir, TEAMS);
+    assertEquals(store.kitOf(ids[3]), kit(3));
+    assertEquals(store.kitOf(next.id), kit(2));
+  } finally {
+    await Deno.remove(dataDir, { recursive: true });
+  }
+});
+
+Deno.test("a team from before kits gets one when the store opens", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+  try {
+    const store = await ServerStore.open(dataDir, []);
+    const made = await store.createTeam({ createdBy: "a@example.com" });
+    assert(typeof made === "object");
+    const doc = JSON.parse(await Deno.readTextFile(`${dataDir}/teams.json`));
+    delete doc.teams[0].kit;
+    await Deno.writeTextFile(`${dataDir}/teams.json`, JSON.stringify(doc));
+    const again = await ServerStore.open(dataDir, []);
+    assertEquals(again.kitOf(made.id), { hat: KITS[0].hat, tunic: KITS[0].tunic });
+    const kept = JSON.parse(await Deno.readTextFile(`${dataDir}/teams.json`));
+    assertEquals(kept.teams[0].kit, { hat: KITS[0].hat, tunic: KITS[0].tunic });
   } finally {
     await Deno.remove(dataDir, { recursive: true });
   }

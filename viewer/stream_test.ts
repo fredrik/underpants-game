@@ -200,7 +200,22 @@ Deno.test("the page is served at /, with its scripts and sprites", async () => {
     assertEquals(sight.status, 200);
     assertStringIncludes(sight.headers.get("content-type")!, "javascript");
     assertStringIncludes(await sight.text(), "export class Sight");
-    for (const name of ["gnomes", "underpants", "giant", "burrows", "tiles"]) {
+    assertStringIncludes(text, `from "./kits.js"`);
+    const kits = await fetch(`${base}/kits.js`);
+    assertEquals(kits.status, 200);
+    assertStringIncludes(kits.headers.get("content-type")!, "javascript");
+    assertStringIncludes(await kits.text(), "export const KITS");
+    for (
+      const name of [
+        "gnomes",
+        "gnomes-kit",
+        "underpants",
+        "giant",
+        "burrows",
+        "burrows-kit",
+        "tiles",
+      ]
+    ) {
       const sprite = await fetch(`${base}/sprites/${name}.png`);
       assertEquals(sprite.status, 200, name);
       assertEquals(sprite.headers.get("content-type"), "image/png", name);

@@ -450,6 +450,7 @@ export function createServerHandler(
           seat: g.clans.findIndex((c) => c.id === id),
           clans: g.clans,
           teams: g.teams,
+          ...(g.kits ? { kits: g.kits } : {}),
           versions: g.versions,
           stashes: g.stashes,
           points: g.points,
@@ -466,6 +467,7 @@ export function createServerHandler(
       endedAt: clan.endedAt ?? null,
       oldSlugs: clan.oldSlugs,
       team: store.teamName(clan.team),
+      ...(store.kitOf(clan.team) ? { kit: store.kitOf(clan.team) } : {}),
       activeVersion: subs.active.version,
       lastUploadAt: subs.active.uploadedAt,
       versions: subs.history.map((v) => ({
@@ -1407,7 +1409,8 @@ export function createServerHandler(
     if (viewerMatch) {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       const [, gameId, subpath] = viewerMatch;
-      if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
+      const summary = store.getGameSummary(gameId);
+      if (!summary) return apiError(404, `game "${gameId}" not found`);
       if (store.isExpired(gameId)) return gone(gameId);
       if (subpath === "/events") {
         // Only the viewer page's ticket, or the organizer, gets every clan's moves.
@@ -1432,6 +1435,7 @@ export function createServerHandler(
           teams: replay.teams,
           clans: replay.clans,
           config: replay.config,
+          ...(summary.kits ? { kits: summary.kits } : {}),
         });
         for (const frame of frames) feed.push(frame);
         feed.end();

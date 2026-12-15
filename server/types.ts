@@ -39,7 +39,12 @@ export type StoredTeam = {
   endedAt?: string;
   /** The team's name when it ended. */
   endedName?: string;
+  /** The colours its gnomes wear. Every team has one; a team from before kits gets one when the server starts. */
+  kit?: Kit;
 };
+
+/** A team's colours: its gnomes' hats and tunics, as CSS hex colours (see viewer/browser/kits.js). */
+export type Kit = { hat: string; tunic: string };
 
 /** Whether a clan plays: active, retired by its team, or abandoned when its team ended. */
 export type ClanStatus = "active" | "retired" | "abandoned";
@@ -121,6 +126,8 @@ export type GameSummary = {
   teams: string[];
   /** True for seats filled by a house reference clan when fewer than 4 clans exist. */
   referenceSeats: boolean[];
+  /** The colours each seat wore. Missing in games from before kits: the seat colours. */
+  kits?: Kit[];
   /** Submission version that played in each seat. */
   versions: number[];
   /** Final stash per seat, in underpants. */
@@ -200,6 +207,8 @@ export type RankingEntry = {
   trend: number | null;
   activeVersion: number;
   lastUploadAt: string;
+  /** The colours the team's gnomes wear in every game, as CSS hex colours. */
+  kit?: Kit;
 };
 
 /** Current rolling rankings plus round clock metadata. */
@@ -225,6 +234,8 @@ export type ClanProfileGame = {
   /** By seat. */
   clans: ClanName[];
   teams: string[];
+  /** The colours each seat wore. Missing in games from before kits. */
+  kits?: Kit[];
   versions: number[];
   stashes: number[];
   points: number[];
@@ -242,6 +253,8 @@ export type ClanProfile = ClanRef & {
   oldSlugs: string[];
   /** The name of the team that plays it, or played it if the team has ended. */
   team: string;
+  /** The colours its team's gnomes wear. */
+  kit?: Kit;
   activeVersion: number;
   lastUploadAt: string;
   versions: PublicVersion[];

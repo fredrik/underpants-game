@@ -23,6 +23,7 @@ import type {
   ClanRoundSummary,
   GameFeedbackDocument,
   GameSummary,
+  Kit,
   PreflightResult,
   RoundSummary,
   StoredClan,
@@ -31,6 +32,7 @@ import type {
   SubmissionMeta,
   TeamConfig,
 } from "./types.ts";
+import { KITS, sameKit } from "../viewer/browser/kits.js";
 
 export { normalizeEmail };
 
@@ -171,6 +173,8 @@ export type ActiveClanSnapshot = {
   clan: ClanRef;
   /** The name of its team when the round starts. */
   team: string;
+  /** Its team's colours when the round starts. */
+  kit?: Kit;
   version: number;
   filePath: string;
 };
@@ -353,6 +357,27 @@ export class ServerStore {
       this.#teams.set(team.id, team);
     }
     for (const id of this.#teams.keys()) await this.#indexToken(id);
+    // Teams from before kits get one each, oldest first.
+    const bare = this.liveTeamIds().map((id) => this.#teams.get(id)!).filter((t) => !t.kit);
+    for (const team of bare) team.kit = this.#freeKit();
+    if (bare.length) await this.#saveTeams();
+  }
+
+  /**
+   * The kit for a new team: the first of KITS that no live team wears, or the
+   * one the fewest wear. A team can pick other colours later.
+   */
+  #freeKit(): Kit {
+    const worn = KITS.map((k) =>
+      [...this.#teams.values()].filter((t) => !t.endedAt && t.kit && sameKit(t.kit, k)).length
+    );
+    const { hat, tunic } = KITS[worn.indexOf(Math.min(...worn))];
+    return { hat, tunic };
+  }
+
+  /** The colours a team's gnomes wear, or undefined if there is no such team. */
+  kitOf(teamId: string): Kit | undefined {
+    return this.#teams.get(teamId)?.kit;
   }
 
   /** Writes the teams as they stand when the write starts, one write after another. */
@@ -376,6 +401,7 @@ export class ServerStore {
       createdAt: now,
       members: [],
       invitations: [],
+      kit: this.#freeKit(),
       ...fields,
     };
   }
@@ -783,7 +809,12 @@ export class ServerStore {
   }
 
   /** The active clans, by name, with what the rankings need. */
-  rankedClans(): (ClanRef & { team: string; activeVersion: number; lastUploadAt: string })[] {
+  rankedClans(): (ClanRef & {
+    team: string;
+    activeVersion: number;
+    lastUploadAt: string;
+    kit?: Kit;
+  })[] {
     return [...this.#clans.values()]
       .filter((c) => c.status === "active")
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
@@ -792,6 +823,7 @@ export class ServerStore {
         team: this.teamName(c.team),
         activeVersion: c.activeVersion,
         lastUploadAt: activeSubmission(c).uploadedAt,
+        kit: this.kitOf(c.team),
       }));
   }
 
@@ -805,6 +837,7 @@ export class ServerStore {
         return {
           clan: clanRef(c),
           team: this.teamName(c.team),
+          kit: this.kitOf(c.team),
           version: active.version,
           filePath: `${this.dataDir}/clans/${c.id}/${active.file}`,
         };

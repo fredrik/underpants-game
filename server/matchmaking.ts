@@ -8,6 +8,7 @@
 // remaining seats so every real team still gets 4 fair games.
 
 import { Rng } from "../engine/rng.ts";
+import type { Kit } from "./types.ts";
 
 export type MatchEntrant = {
   /** Unique within the round: the clan's id, or a house clan's name. */
@@ -15,6 +16,8 @@ export type MatchEntrant = {
   /** The clan's display name, and the name of the team that plays it. */
   display: string;
   team: string;
+  /** The colours its team's gnomes wear. House clans have none. */
+  kit?: Kit;
   file: string;
   version: number;
   isReference: boolean;

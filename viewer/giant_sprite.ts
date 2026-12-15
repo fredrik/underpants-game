@@ -8,6 +8,8 @@
 // left side and a shaded right side. Giant underpants are royal violet with a
 // gold waistband, so they stand apart from every ordinary underpants design.
 
+import { encodePng } from "./png.ts";
+
 const W = 40;
 const H = 30;
 const SCALE = 4;
@@ -81,68 +83,17 @@ function pixel(x: number, y: number): RGBA {
   return VIOLET;
 }
 
-function crcTable(): Uint32Array {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
-  }
-  return t;
-}
-const CRC = crcTable();
-
-function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff;
-  for (const b of bytes) c = CRC[(c ^ b) & 255] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function chunk(type: string, data: Uint8Array): Uint8Array {
-  const out = new Uint8Array(12 + data.length);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, data.length);
-  out.set(new TextEncoder().encode(type), 4);
-  out.set(data, 8);
-  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
-  return out;
-}
-
-async function deflate(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
-  const stream = new Blob([data]).stream().pipeThrough(new CompressionStream("deflate"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
 /** An RGBA PNG of the sprite, scaled up without smoothing. */
-export async function giantPng(): Promise<Uint8Array> {
+export function giantPng(): Promise<Uint8Array> {
   const w = W * SCALE;
   const h = H * SCALE;
-  // Each row starts with filter byte 0.
-  const raw = new Uint8Array(h * (1 + w * 4));
+  const data = new Uint8Array(w * h * 4);
   for (let y = 0; y < h; y++) {
-    const row = y * (1 + w * 4);
     for (let x = 0; x < w; x++) {
-      raw.set(pixel(Math.floor(x / SCALE), Math.floor(y / SCALE)), row + 1 + x * 4);
+      data.set(pixel(Math.floor(x / SCALE), Math.floor(y / SCALE)), (y * w + x) * 4);
     }
   }
-  const header = new Uint8Array(13);
-  const view = new DataView(header.buffer);
-  view.setUint32(0, w);
-  view.setUint32(4, h);
-  header.set([8, 6, 0, 0, 0], 8); // 8-bit RGBA, no interlace
-  const parts = [
-    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", header),
-    chunk("IDAT", await deflate(raw)),
-    chunk("IEND", new Uint8Array()),
-  ];
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
-  }
-  return out;
+  return encodePng({ width: w, height: h, data });
 }
 
 if (import.meta.main) {

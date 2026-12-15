@@ -16,7 +16,7 @@
 /** @typedef {import("../../engine/types.ts").Giant} Giant */
 /** @typedef {import("../../engine/types.ts").GameMap} GameMap */
 /** @typedef {import("../../engine/types.ts").Config} Config */
-/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; clans?: { id: string; name: string }[]; config: Config }} GameStart */
+/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; clans?: { id: string; name: string }[]; config: Config; kits?: { hat: string; tunic: string }[] }} GameStart */
 
 /**
  * Something drawn over the map for a while after a turn's event. `start` and
@@ -39,9 +39,14 @@
  */
 
 import { IN_VIEW, REMEMBERED, Sight } from "./sight.js";
+import { accentOf, paintKit, seatKit } from "./kits.js";
 
-/** By clan. Chosen to stay distinct for colour-blind viewers; the terminal viewer uses the same. */
-const CLAN_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
+/**
+ * By seat: the accent of the kit each seat wears (see kits.js), for lines and
+ * text. Set at the start of a game; the four seat colours until then.
+ * @type {string[]}
+ */
+let clanColors = [0, 1, 2, 3].map((c) => accentOf(seatKit(c)));
 const GROUND = "#2a303b";
 const GROUND_ALT = "#2d3440";
 const WALL = "#12141a";
@@ -98,8 +103,20 @@ const TILE_CELL = 64;
 const GIANT_W = 160;
 const GIANT_H = 120;
 
-/** @type {{ gnomes: HTMLImageElement | null; underpants: HTMLImageElement | null; giant: HTMLImageElement | null; burrows: HTMLImageElement | null; tiles: HTMLImageElement | null }} */
-const sprites = { gnomes: null, underpants: null, giant: null, burrows: null, tiles: null };
+/**
+ * `gnomesKit` and `burrowsKit` mark which pixels of the sheets' first rows are
+ * hat and tunic (see viewer/kit_masks.ts).
+ * @type {{ gnomes: HTMLImageElement | null; gnomesKit: HTMLImageElement | null; underpants: HTMLImageElement | null; giant: HTMLImageElement | null; burrows: HTMLImageElement | null; burrowsKit: HTMLImageElement | null; tiles: HTMLImageElement | null }}
+ */
+const sprites = {
+  gnomes: null,
+  gnomesKit: null,
+  underpants: null,
+  giant: null,
+  burrows: null,
+  burrowsKit: null,
+  tiles: null,
+};
 
 /**
  * Loads a sprite sheet and stores it on `sprites[slot]` once decoded.
@@ -117,11 +134,57 @@ function loadSprite(slot, src, onReady) {
   img.src = src;
 }
 
-loadSprite("gnomes", "sprites/gnomes.png");
+loadSprite("gnomes", "sprites/gnomes.png", () => paintKits());
+loadSprite("gnomesKit", "sprites/gnomes-kit.png", () => paintKits());
 loadSprite("underpants", "sprites/underpants.png");
 loadSprite("giant", "sprites/giant.png");
-loadSprite("burrows", "sprites/burrows.png");
+loadSprite("burrows", "sprites/burrows.png", () => paintKits());
+loadSprite("burrowsKit", "sprites/burrows-kit.png", () => paintKits());
 loadSprite("tiles", "sprites/tiles.png", () => drawBackground());
+
+/** The kit each seat wears. @type {{ hat: string; tunic: string }[]} */
+let wornKits = [];
+
+/**
+ * Each seat's gnome sheet (one row of poses) and burrow sheet (shut and open),
+ * painted in its kit. Empty until the game starts and the sheets are in.
+ * @type {{ gnomes: HTMLCanvasElement; burrows: HTMLCanvasElement }[]}
+ */
+let kitSheets = [];
+
+/**
+ * The first row of `sheet`, `w` wide, painted in `kit` where `mask` says.
+ * @param {HTMLImageElement} sheet @param {HTMLImageElement} mask @param {number} w @param {import("./kits.js").Kit} kit
+ */
+function paintSheet(sheet, mask, w, kit) {
+  const h = GNOME_CELL;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const c =
+    /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d", { willReadFrequently: true }));
+  c.drawImage(mask, 0, 0);
+  const where = c.getImageData(0, 0, w, h).data;
+  c.clearRect(0, 0, w, h);
+  c.drawImage(sheet, 0, 0, w, h, 0, 0, w, h);
+  const pixels = c.getImageData(0, 0, w, h);
+  paintKit(pixels.data, where, kit);
+  c.putImageData(pixels, 0, 0);
+  return canvas;
+}
+
+/** Paints every seat's sheets in its kit, once the game has started and the sheets are in. */
+function paintKits() {
+  const { gnomes, gnomesKit, burrows, burrowsKit } = sprites;
+  if (!game || !gnomes || !gnomesKit || !burrows || !burrowsKit) return;
+  kitSheets = wornKits.map((kit) => ({
+    gnomes: paintSheet(gnomes, gnomesKit, GNOME_CELL * 12, kit),
+    burrows: paintSheet(burrows, burrowsKit, BURROW_W * 2, kit),
+  }));
+  for (const el of document.querySelectorAll(".gnome-icon")) {
+    paintIcon(/** @type {HTMLElement} */ (el));
+  }
+}
 
 /** Fast deterministic non-negative integer hash for tile & item variety. @param {number} a @param {number} b @param {number} c */
 function hash3(a, b, c) {
@@ -647,9 +710,9 @@ function drawBackground() {
   game.teams.forEach((_, c) => {
     const p = burrows[c];
     if (!p) return;
-    b.fillStyle = rgba(CLAN_COLORS[c], useSprites ? 0.14 : 0.16);
+    b.fillStyle = rgba(clanColors[c], useSprites ? 0.14 : 0.16);
     b.fillRect((p.x - 1) * t, (p.y - 1) * t, 3 * t, 3 * t);
-    b.strokeStyle = rgba(CLAN_COLORS[c], 0.5);
+    b.strokeStyle = rgba(clanColors[c], 0.5);
     b.lineWidth = Math.max(1, Math.round(t * 0.06));
     b.strokeRect((p.x - 1) * t + 0.5, (p.y - 1) * t + 0.5, 3 * t - 1, 3 * t - 1);
   });
@@ -795,9 +858,9 @@ function drawGiant(x, y, now) {
 
 /** @param {Pos} p @param {number} clan @param {number} pulse 0 to 1 after a delivery */
 function drawBurrow(p, clan, pulse) {
-  const sheet = sprites.burrows;
+  const sheet = kitSheets[clan]?.burrows ?? sprites.burrows;
   if (sheet && tilePx >= SPRITE_MIN_TILE_PX) {
-    const row = clan % 4;
+    const row = kitSheets[clan] ? 0 : clan % 4;
     const cx = p.x + 0.5;
     const cy = p.y + 0.48;
     const sc = 1 + 0.06 * pulse;
@@ -827,7 +890,7 @@ function drawBurrow(p, clan, pulse) {
     }
     return;
   }
-  const color = CLAN_COLORS[clan];
+  const color = clanColors[clan];
   const cx = p.x + 0.5;
   const base = p.y + 0.86;
   ctx.beginPath();
@@ -891,9 +954,9 @@ function drawPile(x, y, underpants) {
  * @param {boolean} [giant] what it carries is giant underpants
  */
 function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 0, giant = false) {
-  const sheet = sprites.gnomes;
+  const sheet = kitSheets[clan]?.gnomes ?? sprites.gnomes;
   if (sheet && tilePx >= SPRITE_MIN_TILE_PX) {
-    const row = clan % 4;
+    const row = kitSheets[clan] ? 0 : clan % 4;
     const size = 1.46;
     const footY = cy + 0.44;
     // Soft ground shadow + faint clan-coloured foot ring for instant team legibility.
@@ -903,7 +966,7 @@ function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 
     ctx.fill();
     ctx.beginPath();
     ctx.ellipse(cx, footY - 0.03, 0.38, 0.12, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = rgba(CLAN_COLORS[clan], 0.55);
+    ctx.strokeStyle = rgba(clanColors[clan], 0.55);
     ctx.lineWidth = 0.055;
     ctx.stroke();
 
@@ -941,7 +1004,7 @@ function drawGnome(cx, cy, clan, carrying, pose = POSE.IDLE, dir = 1, variant = 
     return;
   }
 
-  const color = CLAN_COLORS[clan];
+  const color = clanColors[clan];
   const dark = shade(color, 0.6);
   // Drawn a quarter larger than its tile's middle, so it reads from the back of
   // the room; the hat tip may reach into the tile above.
@@ -1094,7 +1157,7 @@ function drawEffectUnder(e, t) {
         break;
       }
       ctx.globalAlpha = 1 - t;
-      ctx.strokeStyle = CLAN_COLORS[e.clan];
+      ctx.strokeStyle = clanColors[e.clan];
       ctx.lineWidth = 0.12;
       ring(e.at, 0.4 + 1.3 * easeOut(t));
       ctx.stroke();
@@ -1111,7 +1174,7 @@ function drawEffectUnder(e, t) {
     case "arrive": {
       // A ring closing in on the tile the gnome appears on.
       ctx.globalAlpha = 1 - t * t;
-      ctx.strokeStyle = CLAN_COLORS[e.clan];
+      ctx.strokeStyle = clanColors[e.clan];
       ctx.lineWidth = 0.09;
       ring(e.at, 1.1 - 0.6 * easeOut(t));
       ctx.stroke();
@@ -1123,7 +1186,7 @@ function drawEffectUnder(e, t) {
       const k = clamp((t - 0.5) / 0.5, 0, 1);
       if (k <= 0) break;
       ctx.globalAlpha = 1 - k;
-      ctx.strokeStyle = CLAN_COLORS[e.clan];
+      ctx.strokeStyle = clanColors[e.clan];
       ctx.lineWidth = 0.08;
       ring(e.to, 0.55 + 0.6 * k);
       ctx.stroke();
@@ -1261,7 +1324,7 @@ function drawEffectOver(e, t, move) {
     case "arrive": {
       if (e.recruit) {
         ctx.globalAlpha = 1 - easeInOut(t);
-        label("+", e.at.x + 0.5, e.at.y - 0.1 - 0.4 * t, 0.8, CLAN_COLORS[e.clan]);
+        label("+", e.at.x + 0.5, e.at.y - 0.1 - 0.4 * t, 0.8, clanColors[e.clan]);
       }
       break;
     }
@@ -1534,28 +1597,43 @@ function setView(c) {
 
   rows.forEach(({ row }, i) => row.classList.toggle("viewing", i === view));
   document.body.classList.toggle("viewing", view >= 0);
-  document.body.style.setProperty("--view", view >= 0 ? CLAN_COLORS[view] : "transparent");
+  document.body.style.setProperty("--view", view >= 0 ? clanColors[view] : "transparent");
   seenByEl.hidden = view < 0;
   if (game && view >= 0) {
     const name = document.createElement("b");
     name.textContent = clanName(view);
-    name.style.color = CLAN_COLORS[view];
+    name.style.color = clanColors[view];
     seenByEl.replaceChildren("seen by ", name);
   }
 }
 
-/** A small sprite icon for a clan's gnome from `sprites/gnomes.png`. @param {number} clan @param {number} pose */
+/** A small sprite icon for a clan's gnome, in its kit once that is painted. @param {number} clan @param {number} pose */
 function gnomeIcon(clan, pose) {
   const el = document.createElement("span");
   el.className = "gnome-icon";
-  const row = clan % 4;
-  el.style.backgroundPosition = `${(pose * 100) / 11}% ${(row * 100) / 3}%`;
+  el.dataset.clan = String(clan);
+  el.dataset.pose = String(pose);
+  paintIcon(el);
   return el;
 }
 
 /** A clan's name, or its team's name in a game from before clans had names of their own. @param {number} c */
 function clanName(c) {
   return game?.clans?.[c]?.name ?? game?.teams[c] ?? "";
+}
+
+/** Shows a gnome icon from its clan's painted sheet, or from the seat's row of `sprites/gnomes.png`. @param {HTMLElement} el */
+function paintIcon(el) {
+  const clan = Number(el.dataset.clan);
+  const pose = Number(el.dataset.pose);
+  const sheet = kitSheets[clan]?.gnomes;
+  if (sheet) {
+    el.style.backgroundImage = `url(${sheet.toDataURL()})`;
+    el.style.backgroundSize = "1200% 100%";
+    el.style.backgroundPosition = `${(pose * 100) / 11}% 0%`;
+  } else {
+    el.style.backgroundPosition = `${(pose * 100) / 11}% ${((clan % 4) * 100) / 3}%`;
+  }
 }
 
 function buildPanel() {
@@ -1565,7 +1643,7 @@ function buildPanel() {
     const name = clanName(c);
     const row = document.createElement("div");
     row.className = "clan";
-    row.style.setProperty("--clan", CLAN_COLORS[c]);
+    row.style.setProperty("--clan", clanColors[c]);
     row.title = `See the game as ${name} sees it; again for everything (0)`;
     row.onclick = () => setView(view === c ? -1 : c);
     const rank = document.createElement("div");
@@ -1643,7 +1721,7 @@ function updatePanel() {
       const icon = gnomeIcon(c, place[c] === 1 ? POSE.CHEER : POSE.IDLE);
       const name = document.createElement("span");
       name.textContent = game ? clanName(c) : "";
-      name.style.color = CLAN_COLORS[c];
+      name.style.color = clanColors[c];
       const underpants = document.createElement("span");
       underpants.className = "underpants";
       underpants.textContent = `${f.stashes[c]} underpants`;
@@ -1712,7 +1790,7 @@ function drawChart() {
   c.lineWidth = 2.5 * dpr;
   c.lineJoin = "round";
   game.teams.forEach((_, clan) => {
-    c.strokeStyle = CLAN_COLORS[clan];
+    c.strokeStyle = clanColors[clan];
     c.beginPath();
     c.moveTo(X(0), Y(frames[0].stashes[clan] ?? 0));
     for (let i = 1; i <= pos; i++) {
@@ -1878,6 +1956,12 @@ source.addEventListener("start", (e) => {
   // A reconnect to the same game resends it from the start; keep what we have.
   if (game && JSON.stringify(start) === JSON.stringify(game)) return;
   game = start;
+  wornKits = start.kits?.length === start.teams.length
+    ? start.kits
+    : start.teams.map((_, c) => seatKit(c));
+  clanColors = wornKits.map(accentOf);
+  kitSheets = [];
+  paintKits();
   frames = [];
   ended = false;
   pos = 0;

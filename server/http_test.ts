@@ -8,7 +8,7 @@ import { Players } from "./players.ts";
 import { escapeHtml, greetingName } from "./welcome.ts";
 import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
-import type { GameSummary, TeamConfig } from "./types.ts";
+import type { GameSummary, Kit, TeamConfig } from "./types.ts";
 
 const STARTER = new URL("../clans/starter.ts", import.meta.url).pathname;
 const STARTER_SOURCE = await Deno.readTextFile(STARTER);
@@ -554,6 +554,15 @@ Deno.test("running a round updates the rankings, serves feedback & replays, stre
       const sseText = await sseRes.text();
       assertStringIncludes(sseText, "event: start\n");
       assertStringIncludes(sseText, '"clans":[{"id":');
+      // Every seat wears colours of its own, and a team's are the ones the rankings show.
+      const start = JSON.parse(sseText.split("\n")[1].slice("data: ".length));
+      assertEquals(start.kits.length, 4);
+      assertEquals(new Set(start.kits.map((k: Kit) => `${k.hat}${k.tunic}`)).size, 4);
+      for (const row of rankings.standings) {
+        assertEquals(Object.keys(row.kit), ["hat", "tunic"]);
+        const seat = start.clans.findIndex((c: { id: string }) => c.id === row.clan);
+        if (seat >= 0) assertEquals(start.kits[seat], row.kit);
+      }
       assertStringIncludes(sseText, "event: frame\n");
       assertStringIncludes(sseText, `event: end\ndata: {"frames":${FAST_CONFIG.turns + 1}}`);
     } finally {
