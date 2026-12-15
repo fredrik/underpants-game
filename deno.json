@@ -10,7 +10,7 @@
   "tasks": {
     "play": "deno run --allow-read --allow-run --allow-write --allow-env=COLORTERM,NO_COLOR,TERM --allow-net=127.0.0.1 play.ts",
     "view": "deno run --allow-read --allow-env=COLORTERM,NO_COLOR,TERM --allow-net=127.0.0.1 view.ts",
-    "serve": "deno run --allow-read --allow-write --allow-run --allow-net --allow-env=UNDERPANTS_ADMIN_TOKEN,UNDERPANTS_JOIN_CODE,UNDERPANTS_SHOW_JOIN_CODE,UNDERPANTS_VIEWER_NEEDS_LOGIN serve.ts",
+    "serve": "deno run --allow-read --allow-write --allow-run --allow-net --allow-env=UNDERPANTS_ADMIN_TOKEN,UNDERPANTS_JOIN_CODE,UNDERPANTS_SHOW_JOIN_CODE serve.ts",
     "balance": "deno run --allow-read --allow-write balance/run.ts",
     "baselines": "deno run --allow-read balance/baselines.ts",
     "test": "deno test --allow-read --allow-write --allow-run --allow-net=127.0.0.1",

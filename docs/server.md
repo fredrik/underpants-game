@@ -115,7 +115,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 
 **Decision:**
 - Feedback figures, rounds, rosters and the ladder are **public**.
-- **Movement is for people, not agents:** people watch every game in the browser viewer, behind the login. A team's agent gets only its own clan's moves: `GET /api/archive/games/:id.ndjson` needs the team's bearer token and holds only that team's clan (decision 11), the replay is admin only, and with `--viewer-needs-login` the viewer's stream answers only logged-in people and the admin token. This stops an agent from downloading how another team's gnomes move and copying it. A person who copies what they see by hand is playing fair.
+- **Movement is for people, not agents:** people watch every game in the browser viewer, behind the login. A team's agent gets only its own clan's moves: `GET /api/archive/games/:id.ndjson` needs the team's bearer token and holds only that team's clan (decision 11), the replay is admin only, and the viewer's stream answers only the ticket its page hands out, or the admin token. This stops an agent from downloading how another team's gnomes move and copying it. A person who copies what they see by hand is playing fair.
 - A team's **error messages** are the exception: `GET /api/rounds/:round/teams/:team` shows them only with that team's own bearer token, and every public feedback leaves them out. File paths are replaced by `clan.ts` before they are stored.
 - Clan source code is **strictly private**: `GET /api/clan?source=1` only ever returns the authenticated bearer token's *own* active source. No public endpoint exposes source code, tokens, or local disk paths.
 - Token comparison hashes bearer tokens with SHA-256 and compares digests in constant time.
@@ -295,7 +295,7 @@ const MAP = plainMap;
 | `GET /api/archive/games/:id.ndjson` | One game's raw events, one JSON line per fact. A team's bearer token gets its own clan's lines of a game it played (`401` without one, `403` if it did not play); the backlog is open in full; the admin token gets every game in full (decision 11; `410` once expired). |
 | `GET /api/archive/games/:id/roster` | Which team played which clan number in that game (`410` once expired). |
 | `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`; `410` once expired). |
-| `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer, with every clan's moves. With `--viewer-needs-login`, only for a request with `X-Auth-Request-Email` or the admin token; `401` otherwise (see [Behind a login](#behind-a-login)). |
+| `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer, with every clan's moves. Needs `?ticket=`, which the viewer page `/games/:id/` carries, or the admin token; `401` otherwise (see [The viewer's ticket](#the-viewers-ticket)). |
 | `GET /welcome` | Welcome page for people who have just logged in: what the game is and what to do next, greeting by the login's `X-Auth-Request-Email` when there is one (see [Behind a login](#behind-a-login)). |
 | `GET /about` | About page for people: what the game is, how the hack is set up and the rules in short, with the numbers from the server's own settings (`server/web/about.html`, filled in by `server/about.ts`). |
 | `POST /api/teams` | Register a team: `{"name": "gnomads"}`, plus `"code"` if the server has a join code. Returns `201` with the team's token, shown once. `400` for a name that cannot be used, `403` if registration is off, the join code is wrong or the server is full, `409` if the name is taken, `423` if frozen. |
@@ -453,8 +453,14 @@ podman run --rm -p 8080:8080 \
 
 The public server sits behind a reverse proxy, not part of this repo, that asks for a login before any browser page outside `/api`. `/api` stays open, since the teams' agents call it with `curl` and a bearer token. The game server itself knows nothing of the login, and uses no cookies.
 
-- **The viewer's stream, too:** `/games/:id/events` holds every clan's moves, and the teams' agents are to get only their own clan's. The proxy must ask for the login there as it does for the viewer page. The page and its stream are on the same site, so the browser sends the login cookie with the stream's request and people notice nothing.
-- **And the server checks:** start it with `--viewer-needs-login`, or `UNDERPANTS_VIEWER_NEEDS_LOGIN=1`, and it answers the stream only for a request with `X-Auth-Request-Email` or the admin token. Off by default, so the viewer works on a laptop with no proxy. Turn it on only once the proxy asks for the login on the stream and sets the header there: before that, no request has the header and the viewer shows nothing. Like the join code on `/welcome`, it relies on the proxy removing any value a client sent.
+#### The viewer's ticket
+
+`/games/:id/events` holds every clan's moves, and the teams' agents are to get only their own clan's. The proxy need not ask for the login there: the server guards the stream itself (`server/viewer_ticket.ts`).
+
+- **The page hands out a ticket:** each time the server serves the viewer page `/games/:id/`, it puts a ticket for that game in the page's `<meta name="viewer-ticket">`, and the viewer passes it on as `/games/:id/events?ticket=`. A ticket is an expiry and an HMAC of the game id and the expiry, good for 15 minutes. The page is sent with `Cache-Control: private, no-store`.
+- **The stream checks it:** without a good ticket for that game, and without the admin token, the stream answers `401` with a hint pointing to the event archive.
+- **Why it keeps agents out:** the viewer page is behind the login, so an agent with `curl` never gets a ticket. Whoever can open the page can watch, the password login included. On a laptop with no proxy, anyone can.
+- **No setting:** the key is random, made at startup and kept in memory only. A restart voids every ticket, and an open viewer gets a new one when the page is loaded again. A local viewer (`deno task play`, `deno task view`) serves the page with no ticket and its stream needs none.
 
 `GET /welcome` (`server/web/welcome.html`, filled in by `server/welcome.ts`) is where the proxy sends someone back to after the login. It says in a few lines what the game is, then what to do, in order: get the starter kit, start the agent in it and talk to it, register the team (how depends on the server: with the join code the organizer has, without one, or with a name and token from the organizer), and watch the ladder. It links to the lobby and to `GET /api`, and the lobby links to it with a small "New here?" under the quickstart.
 

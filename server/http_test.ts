@@ -60,7 +60,6 @@ async function startTestServer(
     retainRounds?: number;
     backlogGames?: number;
     showJoinCode?: boolean;
-    viewerNeedsLogin?: boolean;
   } = {},
 ): Promise<TestHarness> {
   const dataDir = existingDir ?? await Deno.makeTempDir({ prefix: "underpants-server-" });
@@ -92,7 +91,6 @@ async function startTestServer(
     selfRegistration,
     signal: stop.signal,
     showJoinCode: extra.showJoinCode,
-    viewerNeedsLogin: extra.viewerNeedsLogin,
   });
   const server = Deno.serve(
     { port: 0, hostname: "127.0.0.1", signal: stop.signal, onListen() {} },
@@ -315,9 +313,10 @@ Deno.test("running a round updates ladder, serves feedback & replays, streams vi
 
       const viewerHtml = await fetch(`${srv.base}/games/${gameId}/`);
       assertEquals(viewerHtml.status, 200);
-      assertStringIncludes(await viewerHtml.text(), 'src="viewer.js"');
+      const html = await viewerHtml.text();
+      assertStringIncludes(html, 'src="viewer.js"');
 
-      const sseRes = await fetch(`${srv.base}/games/${gameId}/events`);
+      const sseRes = await fetch(`${srv.base}/games/${gameId}/events?ticket=${pageTicket(html)}`);
       assertEquals(sseRes.status, 200);
       assertEquals(sseRes.headers.get("content-type"), "text/event-stream");
       const sseText = await sseRes.text();
@@ -893,6 +892,13 @@ async function runRound(base: string) {
   return await res.json();
 }
 
+/** The ticket for the stream that a viewer page carries. */
+function pageTicket(html: string): string {
+  const match = /<meta name="viewer-ticket" content="([^"]+)">/.exec(html);
+  assert(match, "the viewer page carries no ticket");
+  return match[1];
+}
+
 /** The organizer's token, as the test server is started with it. */
 const ADMIN = { authorization: "Bearer admin-secret" };
 
@@ -1052,9 +1058,10 @@ Deno.test("the laundry has a seed of its own, which no response gives away", asy
           `/api/ladder`,
         ]
       ) {
-        // The replay is the organizer's: read it as the organizer.
+        // The replay and the viewer stream hold every clan: read them as the organizer.
+        const everyClan = path.endsWith("/replay") || path.endsWith("/events");
         const res = await fetch(`${srv.base}${path}`, {
-          headers: path.endsWith("/replay") ? ADMIN : { authorization: "Bearer tok-gnomads" },
+          headers: everyClan ? ADMIN : { authorization: "Bearer tok-gnomads" },
         });
         assertEquals(res.status, 200, path);
         const text = await res.text();
@@ -1903,29 +1910,47 @@ Deno.test("a team gets only its own clan's lines, of its own games; the backlog 
   }
 });
 
-Deno.test("with viewerNeedsLogin, the viewer stream is only for logged-in people and the organizer", async () => {
-  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined, {
-    viewerNeedsLogin: true,
-  });
+Deno.test("the viewer stream answers the viewer page's ticket and the organizer, nobody else", async () => {
+  const srv = await startTestServer(undefined, undefined, FAST_CONFIG, undefined);
   try {
     const round = await runRound(srv.base);
-    const events = `${srv.base}/games/${round.games[0].id}/events`;
-    for (const headers of [{}, { authorization: "Bearer tok-gnomads" }] as HeadersInit[]) {
-      const denied = await getJson(events, { headers });
-      assertEquals(denied.status, 401);
-      assertStringIncludes(denied.body.hint, "/api/archive/games/");
-    }
+    const [one, other] = round.games.map((g: { id: string }) => g.id);
+    const events = (id: string, query = "") => `${srv.base}/games/${id}/events${query}`;
+
+    // The page hands out a ticket, and no cache may keep it.
+    const page = await fetch(`${srv.base}/games/${one}/`);
+    assertEquals(page.status, 200);
+    assertEquals(page.headers.get("cache-control"), "private, no-store");
+    const ticket = pageTicket(await page.text());
+
+    // With the ticket, or the admin token, the stream plays.
     for (
-      const headers of [{ "x-auth-request-email": "anna@example.com" }, ADMIN] as HeadersInit[]
+      const [url, headers] of [
+        [events(one, `?ticket=${ticket}`), {}],
+        [events(one), ADMIN],
+      ] as [string, HeadersInit][]
     ) {
-      const res = await fetch(events, { headers });
-      assertEquals(res.status, 200);
+      const res = await fetch(url, { headers });
+      assertEquals(res.status, 200, url);
       assertStringIncludes(await res.text(), "event: frame");
     }
-    // The viewer page itself is not the stream, and loads as before.
-    const page = await fetch(`${srv.base}/games/${round.games[0].id}/`);
-    assertEquals(page.status, 200);
-    await page.body?.cancel();
+
+    // Without one, with a team's token, with another game's ticket, or a forged one: no.
+    const [expiry] = ticket.split(".");
+    for (
+      const [url, headers] of [
+        [events(one), {}],
+        [events(one), { authorization: "Bearer tok-gnomads" }],
+        [events(other, `?ticket=${ticket}`), {}],
+        [events(one, `?ticket=${expiry}.${"0".repeat(64)}`), {}],
+        [events(one, `?ticket=${Number(expiry) + 1}.${ticket.split(".")[1]}`), {}],
+        [events(one, "?ticket=nonsense"), {}],
+      ] as [string, HeadersInit][]
+    ) {
+      const denied = await getJson(url, { headers });
+      assertEquals(denied.status, 401, url);
+      assertStringIncludes(denied.body.hint, "/api/archive/games/");
+    }
   } finally {
     await srv.close();
   }
