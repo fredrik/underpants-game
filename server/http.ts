@@ -5,7 +5,9 @@
 // A team's agent sees how its own clan moved and nothing of how the others did:
 // the event archive gives a team only its own clan's lines, and replays are
 // for the organizer. People watch every game in the browser viewer, which on
-// the public server is behind the login, outside /api.
+// the public server is behind the login, outside /api. The viewer's stream
+// answers only a ticket that the viewer page hands out (server/viewer_ticket.ts),
+// so an agent that cannot open the page cannot download the stream either.
 
 import type { Config, TimeBudget } from "../engine/types.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
@@ -14,6 +16,7 @@ import { publicFeedback } from "./feedback.ts";
 import { computeLadder } from "./ladder.ts";
 import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
+import { ViewerTickets } from "./viewer_ticket.ts";
 import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
 import { renderYourClan } from "./your_clan.ts";
@@ -73,15 +76,6 @@ export type HttpServerOptions = {
    * `/welcome`, sets the header itself and removes any value a client sent.
    */
   showJoinCode?: boolean;
-  /**
-   * Serves a game's viewer stream (`/games/:id/events`), which holds every
-   * clan's moves, only to a request with a login email (`X-Auth-Request-Email`)
-   * or the admin token, so that people can watch every game and the teams'
-   * agents cannot download how other clans move. Like `showJoinCode`, it is
-   * only safe behind a proxy that requires a login for `/games/`, sets the
-   * header itself and removes any value a client sent.
-   */
-  viewerNeedsLogin?: boolean;
 };
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -198,6 +192,7 @@ export function createServerHandler(
   const startedAt = Date.now();
   const inFlightPreflight = new Set<string>();
   const adminHashPromise = adminToken ? sha256Hex(adminToken) : null;
+  const viewerTickets = new ViewerTickets();
   const joinCodeHashPromise = selfRegistration?.joinCode
     ? sha256Hex(selfRegistration.joinCode)
     : null;
@@ -1067,11 +1062,13 @@ export function createServerHandler(
       if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
       if (store.isExpired(gameId)) return gone(gameId);
       if (subpath === "/events") {
-        if (options.viewerNeedsLogin && loggedInEmail(req) === null && !(await isAdmin(req))) {
+        // Only the viewer page's ticket, or the organizer, gets every clan's moves.
+        const ticket = url.searchParams.get("ticket");
+        if (!(await viewerTickets.check(gameId, ticket)) && !(await isAdmin(req))) {
           return apiError(
             401,
-            "the viewer is for people who are logged in",
-            "Open /games/:id/ in a browser and log in to watch. Your own clan's orders, positions and events are in GET /api/archive/games/:id.ndjson, with your team's Bearer token.",
+            "the viewer stream is for the viewer page",
+            "People watch at /games/:id/ in a browser. Your own clan's orders, positions and events are in GET /api/archive/games/:id.ndjson, with your team's Bearer token.",
           );
         }
         const replay = await store.readReplay(gameId);
@@ -1091,7 +1088,8 @@ export function createServerHandler(
         feed.end();
         return sseResponse(feed, signal);
       }
-      const asset = await serveViewerAsset(subpath);
+      const ticket = subpath === "/" ? await viewerTickets.issue(gameId) : undefined;
+      const asset = await serveViewerAsset(subpath, ticket);
       if (asset) return asset;
       return apiError(404, "viewer asset not found");
     }

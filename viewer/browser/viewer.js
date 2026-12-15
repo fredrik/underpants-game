@@ -1853,7 +1853,12 @@ new ResizeObserver(drawChart).observe(chart);
 // The feed: start, then frame after frame, then end
 // ---------------------------------------------------------------------------
 
-const source = new EventSource("events");
+// The game server hands the page a ticket for its stream. A local viewer has none, and needs none.
+const ticketMeta = /** @type {HTMLMetaElement | null} */ (
+  document.querySelector('meta[name="viewer-ticket"]')
+);
+const ticket = ticketMeta?.content ?? "";
+const source = new EventSource(ticket ? `events?ticket=${encodeURIComponent(ticket)}` : "events");
 
 // `?view=N` in the address, 1 to 4, opens the game as the clan in that seat sees it.
 const viewAt = Number(new URLSearchParams(location.search).get("view") ?? 0) - 1;
