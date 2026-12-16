@@ -248,8 +248,7 @@ function teamCards(ctx: YourTeamContext, team: string, email: string): string {
         ? `<label class="check"><input type="checkbox" name="confirm" value="end" required>
             I am the last member: when I leave, the team ends, its token stops working and its
             clan is abandoned.</label>`
-        : `<p class="muted">You keep knowing the token, so the others may want to ask the organizers
-            for a new one.</p>`
+        : ""
     }
           <button class="danger" type="submit">Leave</button>
         </form>`,
