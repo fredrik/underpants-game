@@ -11,7 +11,7 @@ This document explains how the first contestant HTTP server (`serve.ts` + `serve
 During a 75-minute bolagshack, this server has three very different audiences at the exact same time:
 
 1. **Impatient AI agents in terminals** running `curl` or `fetch` in a tight edit → upload → read-feedback → repeat loop, trying to squeeze 10–15 iterations into one hour.
-2. **Humans staring at a big screen** watching the rolling 5-round ladder climb and cheering as tiny pixel-art gnomes haul underpants home.
+2. **Humans staring at a big screen** watching clans climb the rolling 5-round rankings and cheering as tiny pixel-art gnomes haul underpants home.
 3. **The teams at their laptops**, who steer the agent and want to see how their own clan did in the round that just finished, without reading JSON.
 
 Everything in `server/` flows from serving all three cleanly from **one single Deno process** with **zero external dependencies**.
@@ -68,7 +68,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 **Decision:** Every `PUT /api/clan` runs the submitted TypeScript file through the **real `ClanRunner` sandbox** (`server/preflight.ts`) against turn 1 of a real generated map before saving it. If it fails to load, throws, times out, or returns non-orders JSON, the server returns `422 Unprocessable Entity` with the exact error and a tailored hint—and **leaves the team's previous working clan active**.
 
 **Why this beats "accept anything, find out next round":**
-- A round happens once a minute. Discovering 60 seconds later that you forgot `export default` or left a stray `import { helper } from "./util.ts"` burns an entire round *and* drags down your 5-round rolling ladder score for the next five minutes.
+- A round happens once a minute. Discovering 60 seconds later that you forgot `export default` or left a stray `import { helper } from "./util.ts"` burns an entire round *and* drags down your score in the 5-round rolling rankings for the next five minutes.
 - Agents refactor aggressively. Protecting the last known-good version means a broken upload 3 seconds before the round bell rings cannot sabotage a team's live clan.
 - Preflight also steps the engine once on the returned orders and reports `ignoredOrders` (`unknownGnome`, `invalidAction`) right in the upload response—catching subtle bugs like returning `"up"` instead of `"north"` immediately.
 - **`POST /api/clan/check`** runs the exact same preflight as a dry run without saving or bumping the version, for cautious agents.
@@ -82,19 +82,19 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 **Decision:** All state lives in plain files under `--data <dir>` (`clans/`, `rounds/`, `games/`, `archive/`, plus `teams.json`, `token-secret`, `counters.json` and `backlog.json`), written atomically via temp file + `Deno.rename`, and reloaded into memory on startup (`server/store.ts`).
 
 **Why this beats SQLite, Postgres, or pure in-memory storage:**
-- **Over pure in-memory:** A single crash or restart mid-hack would wipe every team's uploads, the ladder, and all replays. Reloading from `dataDir` makes restarts painless.
+- **Over pure in-memory:** A single crash or restart mid-hack would wipe every team's uploads, the rankings, and all replays. Reloading from `dataDir` makes restarts painless.
 - **Over SQLite / Postgres:** `ClanRunner` *already* needs each clan as a real `.ts` file on disk (`--allow-read=<path>`). Replays are *already* self-contained version-1 JSON blobs compatible with `deno task view`. Putting them in a database would just copy files in and out of BLOB columns while adding native dependencies and migrations.
 - **Precomputed feedback + immutable caching:** Playing a replay back takes all 300 turns. Doing that once when a game finishes and saving `games/<id>.feedback.json` and `archive/<id>.ndjson` makes every feedback and archive read instant, and lets us serve replays, game feedback and archive files with `Cache-Control: public, max-age=31536000, immutable` (until they expire, see section 10).
 - **Inspectability:** On event day, `ls server-data/rounds/` and `deno task view server-data/games/r4-g2.replay.json` just work.
 - **Teams and clans are files too:** `teams.json` holds every team, ended ones included: its random id, its members by login email in the order they joined, its open invitations, and the generation its token is at. Each clan has a directory `clans/<id>/`, with its uploads as `v1.ts`, `v2.ts`, ... and a `meta.json` with its names, old dashed names, whether it is active, retired or abandoned, and its versions with the models each was built with. No clan is ever deleted. A `teams.json` or a clan's `meta.json` that cannot be read stops the server, so it never starts as one that has forgotten everyone. Teams given at startup (`--teams`, `--team`, the demo teams) are found again by their name on every start.
 - **No token is stored:** a team's token is an HMAC of its id and its generation, keyed by `token-secret`, which the server makes in the data directory on first start (mode 600). So the server can show a member the token without keeping it, and replacing the token bumps the generation. Keep `token-secret` with the rest of the data directory: without it, every token changes. A team given at startup keeps the token in the configuration until it is replaced.
-- **Data from before teams and clans were apart:** round summaries, game summaries and feedback written by an older server are read with the team's name standing in for the clan's id and name, so an old ladder still reads. Teams and uploads from `registered-teams.json`, `members.json` and `submissions/` are not carried over: start the event on a fresh data directory.
+- **Data from before teams and clans were apart:** round summaries, game summaries and feedback written by an older server are read with the team's name standing in for the clan's id and name, so old rankings still read. Teams and uploads from `registered-teams.json`, `members.json` and `submissions/` are not carried over: start the event on a fresh data directory.
 
 ---
 
 ### 4. Randomized Latin-rectangle matchmaking via Hall's Marriage Theorem
 
-**Decision:** For $N \ge 4$ teams, each round schedules $N$ games forming a randomized $N \times 4$ Latin rectangle built column-by-column using Kuhn's augmenting-path bipartite matching on shuffled candidates (`server/matchmaking.ts`). Below 4 teams, built-in house clans (`house-starter`, `house-fighter`, `house-insular`) fill the remaining seats and are excluded from the real ladder standings.
+**Decision:** For $N \ge 4$ teams, each round schedules $N$ games forming a randomized $N \times 4$ Latin rectangle built column-by-column using Kuhn's augmenting-path bipartite matching on shuffled candidates (`server/matchmaking.ts`). Below 4 teams, built-in house clans (`house-starter`, `house-fighter`, `house-insular`) fill the remaining seats and are left out of the rankings.
 
 **Why this beats naive cyclic shifts `(g + s) % N` or random sampling:**
 - **Over random sampling:** Random assignment gives some teams 5 games or 3 north-west burrows in one round, skewing points.
@@ -103,21 +103,21 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 
 ---
 
-### 5. Rolling 5-round ladder & round-snapshot isolation
+### 5. Rolling 5-round rankings & round-snapshot isolation
 
 **Decision:**
 - At the start of a round, `RoundCoordinator` snapshots every active clan's latest upload, with its id, its name and its team's name as they are then. Uploads arriving *during* a running round never mutate the in-flight round; they cleanly take effect in the next round.
 - Rounds never overlap: if a round somehow runs close to the interval, the scheduler waits for it to finish and leaves a short breather rather than piling two rounds onto the same CPU cores and ruining every clan's 50 ms turn clock.
-- `server/ladder.ts` lists the active clans, and ranks them over the last `window` rounds (default 5) by **points per game**, breaking display ties by average stash, then name, with shared ranks on equal points per game and a round-over-round `trend` delta (`+2`, `-1`, `0`). A clan with no games yet comes last. Points per game rather than total points, because a team may retire its clan and create a new one: the new clan, with one round behind it, is ranked as fairly as one that has played all five. Elo was considered and not chosen: it needs many games to settle, and the day has about 60 rounds.
-- A row names the clan first (`name`, `slug`, `clan` for its id) and its team after it (`team`, the team's name as it is now). A retired or abandoned clan is not on the ladder.
-- Round summaries keep only what the ladder needs per clan (points, games played, average stash, and the clan's and team's names in that round) and are never deleted, so the ladder outlives the archive's retention.
+- `server/rankings.ts` lists the active clans, and ranks them over the last `window` rounds (default 5) by **points per game**, breaking display ties by average stash, then name, with shared ranks on equal points per game and a round-over-round `trend` delta (`+2`, `-1`, `0`). A clan with no games yet comes last. Points per game rather than total points, because a team may retire its clan and create a new one: the new clan, with one round behind it, is ranked as fairly as one that has played all five. Elo was considered and not chosen: it needs many games to settle, and the day has about 60 rounds.
+- A row names the clan first (`name`, `slug`, `clan` for its id) and its team after it (`team`, the team's name as it is now). A retired or abandoned clan is not in the rankings.
+- Round summaries keep only what the rankings need per clan (points, games played, average stash, and the clan's and team's names in that round) and are never deleted, so the rankings outlive the archive's retention.
 
 ---
 
 ### 6. Strict source privacy & server-detail boundaries
 
 **Decision:**
-- Feedback figures, rounds, rosters and the ladder are **public**.
+- Feedback figures, rounds, rosters and the rankings are **public**.
 - **Movement is for people, not agents:** people watch every game in the browser viewer, behind the login. A team's agent gets only its own clan's moves: `GET /api/archive/games/:id.ndjson` needs the team's bearer token and holds only that team's clan (decision 11), the replay is admin only, and the viewer's stream answers only the ticket its page hands out, or the admin token. This stops an agent from downloading how another team's gnomes move and copying it. A person who copies what they see by hand is playing fair.
 - A clan's **error messages** are the exception: `GET /api/rounds/:round/clans/:clan` shows them only with the bearer token of the team that plays it. Its twin for the clan's page, `GET /clans/:clan/rounds/:round`, behind the login, shows them to a member of that team too, by their login (decision 14). Every public feedback leaves them out. File paths are replaced by `clan.ts` before they are stored.
 - Clan source code is **strictly private**: `GET /api/clan?source=1` only ever returns the authenticated team's *own* active source. No public endpoint exposes source code, tokens, or local disk paths. A token is shown only to the team's members on the Your Team page, behind the login proxy.
@@ -132,7 +132,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 **Decision:** The existing pixel-art viewer (`viewer/browser/`) already uses relative paths (`EventSource("events")`, `viewer.js`, `sprites/*.png`). Rather than building a second viewer, we exported two tiny helpers (`serveViewerAsset`, `sseResponse`) from `viewer/stream.ts` and mounted the exact same viewer at `/games/:id/`.
 
 - `GET /games/:id` redirects (`302`) to `/games/:id/` (preserving `?turn=N&view=M` query parameters!) so relative URLs always resolve cleanly.
-- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`). It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and a line of each team's points per round, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and a link to watch it while the round is still kept. It has no links to the events or the replay, which need a token the browser does not have. A clan's name on the ladder, with its team's name under it, links to the clan's page (decision 14). The last column is points per game, what the ladder ranks by.
+- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`). It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round rankings with trend arrows and a line of each team's points per round, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and a link to watch it while the round is still kept. It has no links to the events or the replay, which need a token the browser does not have. A clan's name in the rankings, with its team's name under it, links to the clan's page (decision 14). The last column is points per game, what the rankings go by.
 
 ---
 
@@ -152,7 +152,7 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 
 **Why:**
 - **Every team has a person behind it:** two teammates can no longer both register, and the team sees the site before it starts working with its agent.
-- **A clan can be retired:** a team that wants to start over retires its clan and creates a new one, which starts a history of its own. The retired clan stops playing from the next round and leaves the live ladder; its games, archive and page stay, and its name stays taken, so a name never stands for two clans. No clan is ever deleted.
+- **A clan can be retired:** a team that wants to start over retires its clan and creates a new one, which starts a history of its own. The retired clan stops playing from the next round and leaves the live rankings; its games, archive and page stay, and its name stays taken, so a name never stands for two clans. No clan is ever deleted.
 - **Clan names are the team's choice, and stable:** a clan has a permanent id, a random UUID, which is what the archive, the clans' state, the rounds and the server go by. On top of it, a display name, 1 to 32 characters with at least one letter or digit ("Laundry Lords!"), and a dashed name made from it for URLs (`laundry-lords`), with accents taken off. A rename changes both; the old dashed name stays reserved for that clan and `/clans/<old>` sends the browser on to the new one, so no link breaks or points at another clan. A dashed name in use or reserved by any clan, retired and abandoned ones included, cannot be taken (`409`). Names starting with `house` belong to the house clans. A game keeps the names its clans had when it started.
 - **Team names are made, not chosen:** a team is named after its members, in the order they joined: "Anna's team", "Anna, Fredrik, Erik's team". A member goes by their first name from the list of people (see below), with the first letter of their last name added when two members share a first name; someone not on the list by the first name in their address, or the part before the `@`. The name changes as people join and leave; a game keeps the names its teams had when it started. A team with no members, added by the organizer or on a development server, keeps the name it was given.
 - **The token is all the agent keeps:** `GET /api/team` tells it the team's id and name, its members and invitations, and its active clan (id, display name, dashed name) or `null`, and every clan the team has had.
@@ -180,7 +180,7 @@ On the Your Team page, the invite field offers the list as you type (an HTML `da
 **Decision:** Every game gets a **game number** from one counter for the whole event, persisted in `counters.json`. The clans see it in `state.game`, the replay records it as `game`, and the archive header has it as `g`.
 
 - Numbers are handed out in the order games are scheduled. A round reserves one block, so its games have consecutive numbers in schedule order (`r5-g1` is n, `r5-g2` is n + 1, ...), even though they finish in any order.
-- On first start, before any round, the server plays the **backlog**: `--backlog` games (default 8) between house clans with clearly different styles (`house-fighter`, `house-starter`, `house-insular`, `house-idle`), turned one seat per game. They take the first numbers, are round 0 with ids `r0-g1 ...`, use the same laundry and map makers as every other game, and are archived like any game. They never touch the ladder. `backlog.json` records that the backlog is done; a backlog cut short by a restart is thrown away and played again.
+- On first start, before any round, the server plays the **backlog**: `--backlog` games (default 8) between house clans with clearly different styles (`house-fighter`, `house-starter`, `house-insular`, `house-idle`), turned one seat per game. They take the first numbers, are round 0 with ids `r0-g1 ...`, use the same laundry and map makers as every other game, and are archived like any game. They never touch the rankings. `backlog.json` records that the backlog is done; a backlog cut short by a restart is thrown away and played again.
 - Every game's state also carries every clan's **id and name** (`state.clans`, `{ id, name }` by clan) and its **team's name** (`state.teams`), in rounds, in the backlog and in the upload preflight (where the uploading clan sits in seat 0, with its id once it has one). A house clan's id is its name, and its team is `house`.
 - Round numbers come from a counter in `counters.json` too, reserved when a round starts. A round cut short by a restart is thrown away on the next start: its archive entries, archive files, replays and feedback are deleted, and it never gets a summary. Its number is not used again, so the next round skips it. Its games may already have been fetched, and are served as immutable, so a game id must never come back with another game behind it.
 
@@ -233,7 +233,7 @@ Example (shortened):
 
 The point is that an agent cannot download how another team's gnomes move and copy it. People still watch every game in the viewer.
 
-**Retention:** the server keeps only the last `--retain` rounds (default 10). After each round it deletes the archive files, replays and per-game feedback of the round that just fell out, from disk and from memory. The backlog is exempt and stays all event. Round summaries and the ladder stay too. Every endpoint for an expired game (`/api/games/:id/replay`, `/feedback`, the viewer, the archive file and roster, and `/api/rounds/:round/clans/:clan`) answers **`410 Gone`** with a hint that the archive only keeps recent rounds; `GET /api/games/:id` still answers, with `expired: true` and no links.
+**Retention:** the server keeps only the last `--retain` rounds (default 10). After each round it deletes the archive files, replays and per-game feedback of the round that just fell out, from disk and from memory. The backlog is exempt and stays all event. Round summaries and the rankings stay too. Every endpoint for an expired game (`/api/games/:id/replay`, `/feedback`, the viewer, the archive file and roster, and `/api/rounds/:round/clans/:clan`) answers **`410 Gone`** with a hint that the archive only keeps recent rounds; `GET /api/games/:id` still answers, with `expired: true` and no links.
 
 **Why:** the data has to be collected over time, stored and shaped by the teams. A team that does not collect continuously loses games for good.
 
@@ -243,7 +243,7 @@ The point is that an agent cannot download how another team's gnomes move and co
 
 **Decision:** per clan and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong, cut to its first 40 characters. Only the listed errors are built; the rest are counted from what the engine already counted, so a clan that sends thousands of bad keys a turn costs the server nothing more at the end of the game.
 
-Stash over time, the economy breakdown, movement efficiency, knockouts, recruits, turn timing and the rich per-team round summaries are gone from every endpoint. All of it can be derived from the team's own part of the archive, and doing that is the teams' work. The ladder stays as it was.
+Stash over time, the economy breakdown, movement efficiency, knockouts, recruits, turn timing and the rich per-team round summaries are gone from every endpoint. All of it can be derived from the team's own part of the archive, and doing that is the teams' work. The rankings stay as it was.
 
 ---
 
@@ -264,16 +264,16 @@ const MAP = plainMap;
 
 ### 14. A page per clan (`/clans/:clan`), and Your Team (`/team`)
 
-**Decision:** Every clan has a page at `/clans/<dashed name>`, and the ladder on the lobby links to it. It is the round feedback for people: the agent reads the JSON, and the team reads the page (`server/web/clan.html`). A clan keeps its page after it is retired or abandoned. `/clans/<id>` and `/clans/<old dashed name>` answer `301` to the current one.
+**Decision:** Every clan has a page at `/clans/<dashed name>`, and the rankings on the lobby link to it. It is the round feedback for people: the agent reads the JSON, and the team reads the page (`server/web/clan.html`). A clan keeps its page after it is retired or abandoned. `/clans/<id>` and `/clans/<old dashed name>` answer `301` to the current one.
 
-- **What it shows:** the clan's name, the team that plays it, its place on the ladder, a bar per round with the points it took and a mark where each new version first played, and one round read closely. A round opens with what to check after an upload (turns lost and ignored orders), then its points and stash against the round before, then its four games: every clan's final stash, the clan's place, and links to watch the game from the clan's own view and over the whole map. A table at the foot gives each uploaded version's averages and the models it was built with, which is what a team needs when it picks the version to have active at the freeze. A retired clan's page says its team retired it, and an abandoned clan's that its team left it.
+- **What it shows:** the clan's name, the team that plays it, its place in the rankings, a bar per round with the points it took and a mark where each new version first played, and one round read closely. A round opens with what to check after an upload (turns lost and ignored orders), then its points and stash against the round before, then its four games: every clan's final stash, the clan's place, and links to watch the game from the clan's own view and over the whole map. A table at the foot gives each uploaded version's averages and the models it was built with, which is what a team needs when it picks the version to have active at the freeze. A retired clan's page says its team retired it, and an abandoned clan's that its team left it.
 - **The feedback and no more:** the page shows what decision 12 left in the feedback, and none of what it took out. Stash over time, the economy, fights and timing are still the teams' to work out from the archive.
 - **It follows the rounds:** the page shows the latest round and moves on when a new one is done. Picking an older round holds it there until the team asks for the latest again.
 - **Scores outlive the game files:** points, stashes and places come from the round summaries, which are kept all event. The turn figures and the links to a round's games go when the round expires (decision 11), and the page says so.
 - **Public, with one thing for the team:** the page shows what the public API serves to anyone, and a team can look at a rival's page just as its people can watch a rival's games. The clan's own error messages are the exception, as they are in the API (decision 12). Behind the login proxy, a member of the clan's team sees them under each game, by their login: the turn, what went wrong, and the message with its stack. On a server without the proxy, anyone who enters the team's token on the page sees them instead: the page checks the token against `GET /api/team`, refuses another team's, and keeps it in that browser's local storage until it is forgotten.
 - **Your Team shows a person their team:** `GET /team` (`server/web/your-team.html`, filled in by `server/your_team.ts`) shows a logged-in person on a team its name, its members and open invitations, a field to invite a teammate, the token with one line (give this to your agent) and a button to replace it, the active clan and the retired and abandoned ones, and a button to leave, which asks the last member to confirm that the team ends. After someone has left, it suggests replacing the token, since they still know it. A person on no team gets their invitations with a Join button each, a button to create a team, and a form to join with a team's token. Its forms post back to `/team` (`POST /team`, with an `action`), refuse a request from another site, and send the browser back to `/team` with a note of what was done. `/clan`, its old address, answers `301` to it.
-- **Only behind the login:** who is asking comes from `X-Auth-Request-Email`, which the login proxy sets (see [Behind a login](#behind-a-login)). The server cannot check it, so Your Team does any of this, and shows a token, only with `--behind-proxy`. Without it, Your Team says that teams register through the API on this server and points to the ladder.
-- **One request for the history:** `GET /api/clans/:clan` gives the clan's names, status, team, versions, ladder row and its latest 60 rounds, about what the day holds, each with the version that played and the clan's four games. How the turns went in a round comes from `GET /api/rounds/:round/clans/:clan`.
+- **Only behind the login:** who is asking comes from `X-Auth-Request-Email`, which the login proxy sets (see [Behind a login](#behind-a-login)). The server cannot check it, so Your Team does any of this, and shows a token, only with `--behind-proxy`. Without it, Your Team says that teams register through the API on this server and points to the rankings.
+- **One request for the history:** `GET /api/clans/:clan` gives the clan's names, status, team, versions, row in the rankings and its latest 60 rounds, about what the day holds, each with the version that played and the clan's four games. How the turns went in a round comes from `GET /api/rounds/:round/clans/:clan`.
 - **Self-contained, like the lobby:** one HTML file with its styles and script inline, no build step and nothing from the network.
 
 ---
@@ -284,21 +284,21 @@ const MAP = plainMap;
 
 | Method & Path | Description |
 |---|---|
-| `GET /` | The root page: the command that clones the starter kit, then a list of what is on the site, with links to the about page, the welcome page, Your Team, the ladder and the API (returns API index JSON if `Accept: application/json`). |
-| `GET /live` | Big-screen Web Lobby & Ladder. |
+| `GET /` | The root page: the command that clones the starter kit, then a list of what is on the site, with links to the about page, the welcome page, Your Team, the rankings and the API (returns API index JSON if `Accept: application/json`). |
+| `GET /live` | Big-screen Web Lobby & Rankings. |
 | `GET /clans/:clan` | A clan's page, by its dashed name: its standing, each round it played with its four games, and its versions side by side. An id or an old dashed name answers `301` to the current one; `404` for no clan. |
 | `GET /team` | The Your Team page (decision 14). Behind the login proxy: a person's team, members, invitations, token and clans, or the forms to create or join one. Without it: how teams get going on this server. |
 | `POST /team` | The Your Team page's forms, from a logged-in browser behind the proxy, as form data with `action`: `create`, `invite` (`who`: an address or a name on the list), `withdraw` (`email`), `accept` (`team`: the inviting team's id), `join-token` (`token`), `replace-token`, `leave` (`confirm=end` for the last member). `303` back to `/team?done=<what>`; the page again with the problem otherwise (`400`, `403`, `404`, `409`, `423`). |
 | `GET /clan` | `301` to `/team`. |
 | `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, archive line format and retention, and live server status (including `nextGame`). |
 | `GET /api/health` | Health check (`ok`, `phase`, `round`, `carryCap`, `roundInProgress`, `frozen`, `uptimeMs`). |
-| `GET /api/ladder` | Rolling ladder of the active clans, ranked by points per game (`clan`, `name`, `slug`, `team`, `avgPointsPerGame`, `points`, round-by-round points, rank trends), active `carryCap`, featured game, next round timestamp. |
+| `GET /api/rankings` | Rolling rankings of the active clans, ranked by points per game (`clan`, `name`, `slug`, `team`, `avgPointsPerGame`, `points`, round-by-round points, rank trends), active `carryCap`, featured game, next round timestamp. |
 | `GET /api/rounds` | List of completed rounds (newest first), including each round's `carryCap` and its leading clan. |
-| `GET /api/rounds/latest` | Summary of the latest completed round (`carryCap`, games with game numbers, clans, teams, stashes and points, per-clan points for the ladder in `clans`, `retained`). |
+| `GET /api/rounds/latest` | Summary of the latest completed round (`carryCap`, games with game numbers, clans, teams, stashes and points, per-clan points for the rankings in `clans`, `retained`). |
 | `GET /api/rounds/:round` | Summary of round `:round`. |
 | `GET /api/rounds/:round/clans/:clan` | One clan's feedback for round `:round` (or `latest`), by id or dashed name: per game `points`, `rank`, `stash`, `turns`, `ignoredOrders`; with its team's bearer token also its `errors` messages (`errorsShown`). `410` once the round has expired. |
 | `GET /clans/:clan/rounds/:round` | The same, for the clan's page, behind the login: a member of the clan's team logged in also gets the `errors` messages. |
-| `GET /api/clans/:clan` | One clan's public profile, by id or dashed name (current or old): `id`, `name`, `slug`, `oldSlugs`, `status` (`active`, `retired`, `abandoned`), `team`, `versions` (with `models`), its ladder row, and its latest 60 rounds, newest first, each with the version that played, points, average stash, `retained`, and the clan's games (seat, clans, teams, versions, stashes and points by seat). Also `loginProxy`. |
+| `GET /api/clans/:clan` | One clan's public profile, by id or dashed name (current or old): `id`, `name`, `slug`, `oldSlugs`, `status` (`active`, `retired`, `abandoned`), `team`, `versions` (with `models`), its row in the rankings, and its latest 60 rounds, newest first, each with the version that played, points, average stash, `retained`, and the clan's games (seat, clans, teams, versions, stashes and points by seat). Also `loginProxy`. |
 | `GET /clans/:clan/profile` | The same, for the clan's page, behind the login, with `member`: whether the person logged in is on the clan's team. |
 | `GET /api/games/:id` | Summary (game number, `carryCap`, clans, teams, stashes, points) and links for one game; `expired: true` once its files are gone. |
 | `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `game`, `laundry`, `clans`, `config.carryCap`), admin token only: it holds every clan's orders. `403` for anyone else, with a hint to the archive. (Private and immutable; `410` once expired.) |
@@ -324,7 +324,7 @@ const MAP = plainMap;
 | `GET /api/clan` | The active clan's `clan`, `active` version and `history` (`?source=1` downloads its active source). `404` without an active clan. |
 | `PUT /api/clan` | Upload a new version of the active clan (raw TypeScript body), with the models in `X-Models: model-a, model-b` (optional). Runs the sandboxed preflight first; `200` on pass, `422` on failure (keeping the previous version active), `404` without an active clan, `423` if frozen, `429` if a check is already in flight. |
 | `PATCH /api/clan` | Rename the active clan: `{"name": "New Name"}`. `200` with the new `clan` and `oldSlugs`; `400`, `404`, or `409` if the dashed name belongs to another clan. |
-| `DELETE /api/clan` | Retire the active clan: it stops playing from the next round and leaves the ladder; its games, archive, page and name stay. `200`; `404` without an active clan. |
+| `DELETE /api/clan` | Retire the active clan: it stops playing from the next round and leaves the rankings; its games, archive, page and name stay. `200`; `404` without an active clan. |
 | `POST /api/clan/check` | Dry-run sandboxed preflight (raw TypeScript body), with or without an active clan. Returns `200` on pass or `422` with diagnostics; never saves. |
 
 ### Admin Endpoints (`Authorization: Bearer <admin-token>`, opt-in via `--admin-token`)
@@ -375,8 +375,8 @@ curl -s -X DELETE "$SERVER/api/clan" -H "Authorization: Bearer $TOKEN" | jq
 # Invite a teammate: they press Join on their own Your Team page
 curl -s -X POST "$SERVER/api/team/members" -H "Authorization: Bearer $TOKEN" -d '{"email": "anna@example.com"}' | jq
 
-# Inspect the rolling 5-round ladder
-curl -s "$SERVER/api/ladder" | jq
+# Inspect the rolling 5-round rankings
+curl -s "$SERVER/api/rankings" | jq
 
 # Your feedback from the latest round: points, rank, stash and your own errors
 curl -s "$SERVER/api/rounds/latest/clans/$CLAN" -H "Authorization: Bearer $TOKEN" | jq
@@ -401,7 +401,7 @@ deno task view r1-g1.json --feedback
 deno task serve --run-first --admin-token secret
 ```
 
-Open `http://127.0.0.1:8080/` in your browser to see the live ladder and featured game replay. On the first start each demo team creates its clan through the API, named after the team, with the starter clan.
+Open `http://127.0.0.1:8080/` in your browser to see the live rankings and featured game replay. On the first start each demo team creates its clan through the API, named after the team, with the starter clan.
 
 To try the Your Team page on a laptop, start the server with `--behind-proxy` and send the login header yourself, for instance with a browser extension that sets `X-Auth-Request-Email`, or with `curl -H "X-Auth-Request-Email: anna@example.com"`. Never do that on an address anyone else can reach.
 
@@ -499,13 +499,13 @@ The public server sits behind a reverse proxy, not part of this repo, that asks 
 
 `GET /welcome` (`server/web/welcome.html`, filled in by `server/welcome.ts`) is where the proxy sends someone back to after the login. It says in a few lines what the game is, then what to do, in order: create the team on Your Team or join it (behind the proxy; it says so when the person is on a team already), get the starter kit, start the agent in it, and improve the clan round after round. Without the proxy, the first step says that the agent registers the team through the API, or that the organizer hands out tokens. It links to the lobby and to `GET /api`, and the lobby links to it with a small "New here?" under the quickstart.
 
-`GET /about` (`server/web/about.html`, filled in by `server/about.ts`) is the page to read before any of that: what the game is, how rounds and the ladder work, and the rules in short. The lobby's "New here?" line and the welcome page link to it.
+`GET /about` (`server/web/about.html`, filled in by `server/about.ts`) is the page to read before any of that: what the game is, how rounds and the rankings work, and the rules in short. The lobby's "New here?" line and the welcome page link to it.
 
 **One menu, one order.** The about page, the welcome page and the Your Team page carry the same menu in the same order: About, Welcome, Your Team, Live, API, with the page itself marked. The cards at the foot of a page follow that order too. The root page, `GET /` (`server/web/root.html`), is the way into the site: a list of the same five links in the same order, each with a line on what it is. On every page the gnome in the top left links to it. No page has a log-out link.
 
-The root page is the game's own, not the proxy's, so that the list and the menu are kept in step in one place and the site is the same on a laptop as on the public server. The ladder is at `/live`, not at `/`, on both.
+The root page is the game's own, not the proxy's, so that the list and the menu are kept in step in one place and the site is the same on a laptop as on the public server. The rankings are at `/live`, not at `/`, on both.
 
-- **The numbers are the server's:** the page's rule numbers, time caps and ladder window are filled in from the server's settings, the same public rules `GET /api` gives out, so a tuned number shows up on the page without an edit.
+- **The numbers are the server's:** the page's rule numbers, time caps and rankings window are filled in from the server's settings, the same public rules `GET /api` gives out, so a tuned number shows up on the page without an edit.
 - **No more than the teams are told:** it says what `AGENTS.md` in the starter kit says, shorter. Giant underpants and the laundry get the same hints as there and nothing else.
 - **The same for everyone:** it uses no login header and runs no script.
 

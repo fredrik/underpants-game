@@ -348,7 +348,7 @@ Deno.test("the last member leaving ends the team and abandons its clan", async (
     assertEquals(store.teamName(team), "Anna's team");
     store = await ServerStore.open(dataDir, []);
     assertEquals(store.getClan(clan.clan.id)?.status, "abandoned");
-    assertEquals(store.ladderClans(), []);
+    assertEquals(store.rankedClans(), []);
     assertEquals(await store.authenticateTeam(token), null);
     // The person can make a new team.
     assert(typeof await store.createTeam({ createdBy: "anna@example.com" }) === "object");

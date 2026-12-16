@@ -57,7 +57,7 @@ const USAGE = `usage: deno task serve [options]
   --team NAME:TOKEN    register one team (may be repeated)
   --interval SEC       seconds between rounds; 0 disables auto rounds (default: 60)
   --parallel N         games played side by side per round (default: 2)
-  --window N           rounds counted on the rolling ladder (default: 5)
+  --window N           rounds counted on the rolling rankings (default: 5)
   --retain N           rounds whose archive, replays and feedback are kept (default: ${DEFAULT_RETAIN_ROUNDS})
   --backlog N          games played by house clans on first start (default: 8, 0 for none)
   --carry-cap N        how many underpants one gnome can carry (default: ${DEFAULT_CONFIG.carryCap})

@@ -145,7 +145,7 @@ export type StoreOptions = {
   /**
    * How many of the latest rounds keep their archive files, replays and
    * per-game feedback. Older ones are deleted after each round. The backlog
-   * (round 0) is always kept, and so are the round summaries the ladder needs.
+   * (round 0) is always kept, and so are the round summaries the rankings need.
    */
   retainRounds?: number;
   /** The company's list of people, for team names. Empty if left out. */
@@ -786,8 +786,8 @@ export class ServerStore {
     );
   }
 
-  /** The active clans, by name, with what the ladder needs. */
-  ladderClans(): (ClanRef & { team: string; activeVersion: number; lastUploadAt: string })[] {
+  /** The active clans, by name, with what the rankings need. */
+  rankedClans(): (ClanRef & { team: string; activeVersion: number; lastUploadAt: string })[] {
     return [...this.#clans.values()]
       .filter((c) => c.status === "active")
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))

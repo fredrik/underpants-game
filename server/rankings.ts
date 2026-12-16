@@ -1,21 +1,21 @@
-// Computes the rolling ladder over the last W rounds.
+// Computes the rolling rankings over the last W rounds.
 // Pure function so it is trivial to test and reason about.
 //
-// The ladder lists the active clans and ranks them by points per game over the
+// The rankings list the active clans and rank them by points per game over the
 // window, so a clan created a minute ago, with one round behind it, is ranked
 // as fairly as one that has played all of them. A clan with no games yet comes
 // last.
 
-import type { ClanRef, LadderEntry, RoundSummary } from "./types.ts";
+import type { ClanRef, RankingEntry, RoundSummary } from "./types.ts";
 
-export type LadderClanInfo = ClanRef & {
+export type RankedClanInfo = ClanRef & {
   /** The name of the team that plays it, as it is now. */
   team: string;
   activeVersion: number;
   lastUploadAt: string;
 };
 
-type ScoreRow = Omit<LadderEntry, "rank" | "trend">;
+type ScoreRow = Omit<RankingEntry, "rank" | "trend">;
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -34,13 +34,13 @@ function ranks(rows: ScoreRow[]): number[] {
   return out;
 }
 
-function rankWindow(rounds: RoundSummary[], clans: LadderClanInfo[]): Map<string, number> {
+function rankWindow(rounds: RoundSummary[], clans: RankedClanInfo[]): Map<string, number> {
   const rows = scoreWindow(rounds, clans);
   const r = ranks(rows);
   return new Map(rows.map((row, i) => [row.clan, r[i]]));
 }
 
-function scoreWindow(rounds: RoundSummary[], clans: LadderClanInfo[]): ScoreRow[] {
+function scoreWindow(rounds: RoundSummary[], clans: RankedClanInfo[]): ScoreRow[] {
   const rows: ScoreRow[] = clans.map((info) => {
     let points = 0;
     let gamesPlayed = 0;
@@ -84,12 +84,12 @@ function scoreWindow(rounds: RoundSummary[], clans: LadderClanInfo[]): ScoreRow[
   return rows;
 }
 
-/** Computes ranked ladder entries over the last `windowRounds` rounds, plus rank trends. */
-export function computeLadder(
+/** Computes ranked entries over the last `windowRounds` rounds, plus rank trends. */
+export function computeRankings(
   allRounds: RoundSummary[],
-  clans: LadderClanInfo[],
+  clans: RankedClanInfo[],
   windowRounds: number,
-): { roundsIncluded: number[]; standings: LadderEntry[] } {
+): { roundsIncluded: number[]; standings: RankingEntry[] } {
   const window = allRounds.slice(-windowRounds);
   const rows = scoreWindow(window, clans);
   const rowRanks = ranks(rows);
@@ -97,7 +97,7 @@ export function computeLadder(
     ? rankWindow(allRounds.slice(0, -1).slice(-windowRounds), clans)
     : null;
 
-  const standings: LadderEntry[] = rows.map((row, i) => {
+  const standings: RankingEntry[] = rows.map((row, i) => {
     const prev = prevRanks?.get(row.clan) ?? null;
     return { rank: rowRanks[i], ...row, trend: prev === null ? null : prev - rowRanks[i] };
   });

@@ -1,6 +1,6 @@
 // Shared data shapes for the contestant HTTP server.
 // Engine rules live in engine/types.ts; these shapes cover teams, clans,
-// uploads, preflight checks, rounds, and the rolling ladder.
+// uploads, preflight checks, rounds, and the rolling rankings.
 //
 // A team is the people; a clan is what plays. A team has at most one active
 // clan, and a clan keeps its games, versions and page after it stops playing.
@@ -133,7 +133,7 @@ export type GameSummary = {
 };
 
 /**
- * One clan's results across its games in a single round: what the ladder needs
+ * One clan's results across its games in a single round: what the rankings need
  * and nothing more. The rest is in the event archive.
  */
 export type ClanRoundSummary = {
@@ -181,8 +181,8 @@ export type ClanRoundDetail = {
   }[];
 };
 
-/** One row on the rolling ladder: an active clan. */
-export type LadderEntry = {
+/** One row in the rolling rankings: an active clan. */
+export type RankingEntry = {
   rank: number;
   /** The clan's id, name and dashed name. */
   clan: string;
@@ -204,8 +204,8 @@ export type LadderEntry = {
   lastUploadAt: string;
 };
 
-/** Current rolling ladder plus round clock metadata. */
-export type LadderSnapshot = {
+/** Current rolling rankings plus round clock metadata. */
+export type RankingsSnapshot = {
   currentRound: number;
   windowRounds: number;
   roundsIncluded: number[];
@@ -215,7 +215,7 @@ export type LadderSnapshot = {
   nextRoundAt: string | null;
   frozen: boolean;
   featuredGameId: string | null;
-  standings: LadderEntry[];
+  standings: RankingEntry[];
 };
 
 /** One of a clan's games in a round, as the round's summary has it. */
@@ -247,10 +247,10 @@ export type ClanProfile = ClanRef & {
   activeVersion: number;
   lastUploadAt: string;
   versions: PublicVersion[];
-  /** The clan's row on the rolling ladder, while it is active. */
-  ladder: LadderEntry | null;
-  /** How many clans the ladder ranks. */
-  clansOnLadder: number;
+  /** The clan's row in the rolling rankings, while it is active. */
+  ranking: RankingEntry | null;
+  /** How many clans are in the rankings. */
+  clansRanked: number;
   currentRound: number;
   /** How many rounds the clan has played in all. */
   roundsPlayed: number;

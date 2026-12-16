@@ -186,11 +186,11 @@ async function teamOf(base: string, token: string) {
   return res.body;
 }
 
-type LadderRow = { clan: string; name: string; slug: string; team: string };
+type RankingRow = { clan: string; name: string; slug: string; team: string };
 
-async function ladderRow(base: string, name: string) {
-  const ladder = (await getJson(`${base}/api/ladder`)).body;
-  return ladder.standings.find((s: LadderRow) => s.name === name);
+async function rankingRow(base: string, name: string) {
+  const rankings = (await getJson(`${base}/api/rankings`)).body;
+  return rankings.standings.find((s: RankingRow) => s.name === name);
 }
 
 /** Every archive entry, read page by page from the start. */
@@ -474,7 +474,7 @@ Deno.test("an upload names its models, kept per version and shown on the clan's 
   }
 });
 
-Deno.test("running a round updates ladder, serves feedback & replays, streams viewer SSE, and survives restart", async () => {
+Deno.test("running a round updates the rankings, serves feedback & replays, streams viewer SSE, and survives restart", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-persist-" });
   try {
     const srv = await startTestServer({ dir: dataDir });
@@ -495,10 +495,12 @@ Deno.test("running a round updates ladder, serves feedback & replays, streams vi
       assertEquals(game.teams.length, 4);
       for (const clan of game.clans) assert(/^[0-9a-f-]{36}$/.test(clan.id));
 
-      const ladder = await (await fetch(`${srv.base}/api/ladder`)).json();
-      assertEquals(ladder.currentRound, 1);
-      assertEquals(ladder.standings.length, 4);
-      const gnomadsRow = ladder.standings.find((s: LadderRow) => s.name === "gnomads");
+      const rankings = await (await fetch(`${srv.base}/api/rankings`)).json();
+      assertEquals(rankings.currentRound, 1);
+      // The old name answers the same.
+      assertEquals(await (await fetch(`${srv.base}/api/ladder`)).json(), rankings);
+      assertEquals(rankings.standings.length, 4);
+      const gnomadsRow = rankings.standings.find((s: RankingRow) => s.name === "gnomads");
       assertEquals(gnomadsRow.activeVersion, 2);
       assertEquals(gnomadsRow.gamesPlayed, 4);
       assertEquals(gnomadsRow.team, "gnomads");
@@ -561,9 +563,9 @@ Deno.test("running a round updates ladder, serves feedback & replays, streams vi
     // Restart on the same data directory: round 1, games, and the v2 upload survive intact.
     const restarted = await startTestServer({ dir: dataDir });
     try {
-      const gnomadsRow = await ladderRow(restarted.base, "gnomads");
+      const gnomadsRow = await rankingRow(restarted.base, "gnomads");
       assertEquals(gnomadsRow.activeVersion, 2);
-      assertEquals((await getJson(`${restarted.base}/api/ladder`)).body.currentRound, 1);
+      assertEquals((await getJson(`${restarted.base}/api/rankings`)).body.currentRound, 1);
       const replayRes = await fetch(`${restarted.base}/api/games/${gameId}/replay`, {
         headers: ADMIN,
       });
@@ -600,8 +602,8 @@ Deno.test("a clan has a page and a public profile of its rounds, and nothing els
     assertEquals(fresh.activeVersion, 1);
     assertEquals(fresh.roundsPlayed, 0);
     assertEquals(fresh.rounds, []);
-    assertEquals(fresh.ladder.name, "gnomads");
-    assertEquals(fresh.clansOnLadder, 4);
+    assertEquals(fresh.ranking.name, "gnomads");
+    assertEquals(fresh.clansRanked, 4);
     assertEquals(fresh.loginProxy, false);
     assertEquals(fresh.member, false);
     // The id finds it too.
@@ -627,7 +629,7 @@ Deno.test("a clan has a page and a public profile of its rounds, and nothing els
       ]),
       [[2, 2, true], [1, 1, false]],
     );
-    assertEquals(profile.ladder.gamesPlayed, 8);
+    assertEquals(profile.ranking.gamesPlayed, 8);
 
     // Each round lists the clan's four games, as the round itself has them.
     for (const round of profile.rounds) {
@@ -779,7 +781,7 @@ Deno.test("a renamed clan keeps its old dashed name, which leads to its page, an
   }
 });
 
-Deno.test("a retired clan stops playing and leaves the ladder, keeps its page, and its team can make a new one", async () => {
+Deno.test("a retired clan stops playing and leaves the rankings, keeps its page, and its team can make a new one", async () => {
   const srv = await startTestServer();
   try {
     await runRound(srv.base);
@@ -791,8 +793,8 @@ Deno.test("a retired clan stops playing and leaves the ladder, keeps its page, a
     assertEquals(body.clan.slug, "gnomads");
     assertStringIncludes(body.message, "round 2");
 
-    // Off the ladder at once, and not in the next round.
-    assertEquals(await ladderRow(srv.base, "gnomads"), undefined);
+    // Out of the rankings at once, and not in the next round.
+    assertEquals(await rankingRow(srv.base, "gnomads"), undefined);
     const next = await runRound(srv.base);
     const ids = next.games.flatMap((g: GameSummary) => g.clans.map((c) => c.id));
     assert(!ids.includes(body.clan.id));
@@ -805,7 +807,7 @@ Deno.test("a retired clan stops playing and leaves the ladder, keeps its page, a
     const profile = (await getJson(`${srv.base}/api/clans/gnomads`)).body;
     assertEquals(profile.status, "retired");
     assert(profile.endedAt);
-    assertEquals(profile.ladder, null);
+    assertEquals(profile.ranking, null);
     assertEquals(profile.roundsPlayed, 1);
     assertEquals((await getJson(`${srv.base}/api/rounds/1/clans/gnomads`)).status, 200);
 
@@ -986,12 +988,12 @@ Deno.test("without the login proxy a team registers through the API, and then cr
       const team = await teamOf(srv.base, token);
       assertEquals(team.team.name, "newcomers");
       assertEquals(team.clan, null);
-      assertEquals((await getJson(`${srv.base}/api/ladder`)).body.standings, []);
+      assertEquals((await getJson(`${srv.base}/api/rankings`)).body.standings, []);
       const made = await createClan(srv.base, token, "Newcomers");
       assertEquals(made.status, 201);
       await made.body?.cancel();
-      const ladder = (await getJson(`${srv.base}/api/ladder`)).body;
-      assertEquals(ladder.standings.map((s: LadderRow) => [s.name, s.team]), [[
+      const rankings = (await getJson(`${srv.base}/api/rankings`)).body;
+      assertEquals(rankings.standings.map((s: RankingRow) => [s.name, s.team]), [[
         "Newcomers",
         "newcomers",
       ]]);
@@ -1076,7 +1078,7 @@ Deno.test("a teams.json that cannot be read stops the server from starting", asy
   }
 });
 
-Deno.test("fewer than 4 clans uses house clans for seats and keeps them off the ladder", async () => {
+Deno.test("fewer than 4 clans uses house clans for seats and keeps them out of the rankings", async () => {
   const srv = await startTestServer({ teams: [{ name: "solo-gnomes", token: "tok-solo" }] });
   try {
     const round = await runRound(srv.base);
@@ -1087,8 +1089,8 @@ Deno.test("fewer than 4 clans uses house clans for seats and keeps them off the 
     );
     for (const clan of house) assert(clan.id.startsWith("house-"), clan.id);
 
-    const ladder = await (await fetch(`${srv.base}/api/ladder`)).json();
-    assertEquals(ladder.standings.map((s: LadderRow) => s.name), ["solo-gnomes"]);
+    const rankings = await (await fetch(`${srv.base}/api/rankings`)).json();
+    assertEquals(rankings.standings.map((s: RankingRow) => s.name), ["solo-gnomes"]);
   } finally {
     await srv.close();
   }
@@ -1115,8 +1117,8 @@ Deno.test("carryCap flows through API discovery, preflight, rounds, games, feedb
     const health = await (await fetch(`${srv.base}/api/health`)).json();
     assertEquals(health.carryCap, 3);
 
-    const ladderBefore = await (await fetch(`${srv.base}/api/ladder`)).json();
-    assertEquals(ladderBefore.carryCap, 3);
+    const rankingsBefore = await (await fetch(`${srv.base}/api/rankings`)).json();
+    assertEquals(rankingsBefore.carryCap, 3);
 
     // A clan that verifies state.carryCap and gnome.carried during preflight & play.
     const carryAwareClan = `
@@ -1233,8 +1235,8 @@ Deno.test("a round cut short by a restart is not played again under the same gam
       const ids = all.games.map((g) => g.id);
       assertEquals(new Set(ids).size, ids.length);
       assertEquals(all.games.map((g) => g.round), [1, 1, 1, 1, 3, 3, 3, 3]);
-      const ladder = (await getJson(`${again.base}/api/ladder`)).body;
-      assertEquals(ladder.roundsIncluded, [1, 3]);
+      const rankings = (await getJson(`${again.base}/api/rankings`)).body;
+      assertEquals(rankings.roundsIncluded, [1, 3]);
     } finally {
       await again.close();
     }
@@ -1275,7 +1277,7 @@ Deno.test("the laundry has a seed of its own, which no response gives away", asy
           `/api/rounds/${summary.round || 1}`,
           `/api/rounds/${summary.round || 1}/clans/gnomads`,
           `/api/archive?limit=200`,
-          `/api/ladder`,
+          `/api/rankings`,
           `/api/clans/gnomads`,
         ]
       ) {
@@ -1362,7 +1364,7 @@ Deno.test("feedback is thin: points, rank, stash and a team's own errors, with m
     await up.body?.cancel();
     const round = await runRound(srv.base);
 
-    // The round summary has only what the ladder needs per clan.
+    // The round summary has only what the rankings need per clan.
     const summary = (await getJson(`${srv.base}/api/rounds/${round.round}`)).body;
     assertEquals(summary.retained, true);
     assertEquals(
@@ -1501,7 +1503,7 @@ Deno.test("the archive lists every finished game page by page and serves its eve
   }
 });
 
-Deno.test("only the last rounds are kept: older games answer 410, the backlog and the ladder stay", async () => {
+Deno.test("only the last rounds are kept: older games answer 410, the backlog and the rankings stay", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-retention-" });
   try {
     const srv = await startTestServer({ dir: dataDir, backlogGames: 1, retainRounds: 1 });
@@ -1531,9 +1533,9 @@ Deno.test("only the last rounds are kept: older games answer 410, the backlog an
       const summary = (await getJson(`${srv.base}/api/games/${old}`)).body;
       assertEquals(summary.expired, true);
       assertEquals((await getJson(`${srv.base}/api/rounds/1`)).body.retained, false);
-      const ladder = (await getJson(`${srv.base}/api/ladder`)).body;
-      assertEquals(ladder.roundsIncluded, [1, 2]);
-      assertEquals(ladder.standings[0].gamesPlayed, 8);
+      const rankings = (await getJson(`${srv.base}/api/rankings`)).body;
+      assertEquals(rankings.roundsIncluded, [1, 2]);
+      assertEquals(rankings.standings[0].gamesPlayed, 8);
 
       // Gone from disk too.
       for (const file of [`games/${old}.replay.json`, `archive/${old}.ndjson`]) {
@@ -1742,14 +1744,14 @@ Deno.test("the root page is at / and lists the pages in the menu's order, the lo
       [...root.matchAll(/<li>\s*<a href="([^"]+)">/g)].map((m) => m[1]),
       ["/about", "/welcome", "/team", "/live", "/api"],
     );
-    // It is a list of links and no more: the ladder is not on it.
-    assertEquals(root.includes("Rolling Ladder"), false);
+    // It is a list of links and no more: the rankings are not on it.
+    assertEquals(root.includes("<h2>Rankings</h2>"), false);
 
     for (const path of ["/live", "/live/"]) {
       const res = await fetch(`${srv.base}${path}`);
       assertEquals(res.status, 200);
       assertStringIncludes(res.headers.get("content-type")!, "text/html");
-      assertStringIncludes(await res.text(), "Rolling Ladder");
+      assertStringIncludes(await res.text(), "<h2>Rankings</h2>");
     }
     // Only / doubles as the API index for a caller that asks for JSON.
     const json = await fetch(`${srv.base}/live`, { headers: { accept: "application/json" } });
@@ -1789,8 +1791,8 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
       );
       // No page has a log-out link.
       assertEquals(/log out/i.test(html), false, `${name}: no log-out link`);
-      // The ladder is linked to as /live, never as /.
-      assertEquals(/href="\/"[^>]*>[^<]*ladder/i.test(html), false, `${name}: ladder at /live`);
+      // The rankings are linked to as /live, never as /.
+      assertEquals(/href="\/"[^>]*>[^<]*rankings/i.test(html), false, `${name}: rankings at /live`);
     }
 
     // The menu: About, Welcome, Your Team, Live, API, with the page itself marked.
@@ -1811,7 +1813,7 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
     assertEquals(cards(pages.about), ["/welcome", "/team", "/live", "/api"]);
     assertEquals(cards(pages.welcome), ["/about", "/team", "/live", "/api"]);
 
-    // The clan page's way back to the ladder.
+    // The clan page's way back to the rankings.
     assertStringIncludes(pages.clan, '<a class="back" href="/live">');
   } finally {
     await srv.close();
@@ -2028,8 +2030,8 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
       await made2.body?.cancel();
       const profile = await (await fetch(`${srv.base}/api/clans/anna-gnomes`)).text();
       assertEquals(profile.includes("example.com"), false);
-      const ladder = await (await fetch(`${srv.base}/api/ladder`)).text();
-      assertEquals(ladder.includes("example.com"), false);
+      const rankings = await (await fetch(`${srv.base}/api/rankings`)).text();
+      assertEquals(rankings.includes("example.com"), false);
     } finally {
       await srv.close();
     }
@@ -2092,13 +2094,13 @@ Deno.test("a member replaces a leaked token, and the last member leaving ends th
     });
     assertStringIncludes(await note.text(), "the team has ended");
 
-    // The token stops working, and the clan is abandoned: off the ladder, its page stays.
+    // The token stops working, and the clan is abandoned: out of the rankings, its page stays.
     const gone = await fetch(`${srv.base}/api/team`, {
       headers: { authorization: `Bearer ${fresh}` },
     });
     assertEquals(gone.status, 401);
     await gone.body?.cancel();
-    assertEquals((await getJson(`${srv.base}/api/ladder`)).body.standings, []);
+    assertEquals((await getJson(`${srv.base}/api/rankings`)).body.standings, []);
     const profile = (await getJson(`${srv.base}/api/clans/lonely-gnomes`)).body;
     assertEquals(profile.status, "abandoned");
     assertEquals(profile.team, "Anna's team");

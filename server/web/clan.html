@@ -642,7 +642,7 @@
     <main>
       <section class="clan-head">
         <div>
-          <a class="back" href="/live">&larr; Ladder</a>
+          <a class="back" href="/live">&larr; Rankings</a>
           <p class="eyebrow">Clan page</p>
           <h2 id="clan-name"></h2>
           <p id="clan-team" class="clan-team"></p>
@@ -724,7 +724,7 @@
 
     <script>
     // The clan page: one clan's standing, its rounds and how each game went.
-    // Everything shown is public: /api/ladder, and /clans/:clan/profile and
+    // Everything shown is public: /api/rankings, and /clans/:clan/profile and
     // /clans/:clan/rounds/:round, which are /api/clans/:clan and
     // /api/rounds/:round/clans/:clan behind the login. The one exception is the
     // clan's own error messages, which the last of these adds for its team: for
@@ -738,7 +738,7 @@
     const $ = (id) => document.getElementById(id);
     const tip = $("tip");
 
-    let ladder = null;
+    let rankings = null;
     let profile = null;
     let selectedRound = null;
     let followLatest = true;
@@ -844,23 +844,23 @@
 
     function updateCountdown() {
       const countdown = $("countdown");
-      if (!ladder) return;
-      if (ladder.roundInProgress) {
+      if (!rankings) return;
+      if (rankings.roundInProgress) {
         countdown.textContent = "Playing round…";
-      } else if (!ladder.nextRoundAt) {
+      } else if (!rankings.nextRoundAt) {
         countdown.textContent = "Manual mode";
       } else {
-        const sec = Math.max(0, Math.ceil((Date.parse(ladder.nextRoundAt) - Date.now()) / 1000));
+        const sec = Math.max(0, Math.ceil((Date.parse(rankings.nextRoundAt) - Date.now()) / 1000));
         countdown.textContent = `Next in ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
       }
     }
 
     function renderClock() {
-      $("round-pill").textContent = `Round ${ladder.currentRound}`;
+      $("round-pill").textContent = `Round ${rankings.currentRound}`;
       const pill = $("status-pill");
-      const [cls, label] = ladder.frozen
+      const [cls, label] = rankings.frozen
         ? ["frozen", "Burrows Sealed"]
-        : ladder.roundInProgress
+        : rankings.roundInProgress
         ? ["running", "Running"]
         : ["live", "Live"];
       pill.className = `pill ${cls}`;
@@ -900,9 +900,9 @@
 
     function renderStanding() {
       const row = profile.status === "active"
-        ? ladder?.standings.find((entry) => entry.clan === profile.id) ?? profile.ladder
+        ? rankings?.standings.find((entry) => entry.clan === profile.id) ?? profile.ranking
         : null;
-      const clans = ladder?.standings.length ?? profile.clansOnLadder;
+      const clans = rankings?.standings.length ?? profile.clansRanked;
       const activeRounds = profile.rounds.filter((r) => r.version === profile.activeVersion);
       if (profile.status !== "active") {
         const last = profile.rounds[0];
@@ -919,7 +919,7 @@
       }
       const since = activeRounds.length
         ? `playing since round ${activeRounds[activeRounds.length - 1].round}`
-        : ladder?.frozen
+        : rankings?.frozen
         ? "has not played a round"
         : "plays from the next round";
       $("clan-meta").replaceChildren(
@@ -934,19 +934,19 @@
         if (row.trend < 0) trend = el("span", { class: "delta bad", text: `▼ down ${-row.trend}` });
         tiles.push(
           tile(
-            "Ladder place",
+            "Rank",
             [ordinal(row.rank), " ", el("small", { text: `of ${clans}` })],
             row.gamesPlayed === 0
               ? "no games played yet"
               : row.trend === null
-              ? "first round on the ladder"
+              ? "first round in the rankings"
               : [trend, " since the round before"],
           ),
-          tile("Points per game", fmt(row.avgPointsPerGame, 2), "what the ladder ranks by"),
+          tile("Points per game", fmt(row.avgPointsPerGame, 2), "what the rankings go by"),
           tile(
-            "Ladder points",
+            "Points",
             fmt(row.points),
-            `${row.gamesPlayed} games in the last ${ladder?.windowRounds ?? 5} rounds`,
+            `${row.gamesPlayed} games in the last ${rankings?.windowRounds ?? 5} rounds`,
           ),
           tile("Avg stash", fmt(row.avgStash), "underpants per game, same rounds"),
         );
@@ -1466,7 +1466,7 @@
         $("round-title").textContent = "Round feedback";
         body.replaceChildren(el("div", {
           class: "empty",
-          text: ladder?.frozen
+          text: rankings?.frozen
             ? "This clan has not played a round."
             : "No rounds played yet. The figures show up here when the next round is done.",
         }));
@@ -1596,13 +1596,13 @@
 
     async function refresh() {
       try {
-        const res = await fetch("/api/ladder");
+        const res = await fetch("/api/rankings");
         if (!res.ok) return;
-        ladder = await res.json();
+        rankings = await res.json();
         renderClock();
 
-        const row = profile && ladder.standings.find((entry) => entry.clan === profile.id);
-        const key = `${ladder.currentRound}/${row?.activeVersion}/${row?.lastUploadAt}/${row?.name}`;
+        const row = profile && rankings.standings.find((entry) => entry.clan === profile.id);
+        const key = `${rankings.currentRound}/${row?.activeVersion}/${row?.lastUploadAt}/${row?.name}`;
         if (key !== knownKey || !profile) {
           const profileRes = await fetch(`/clans/${encodeURIComponent(profile?.id ?? KEY)}/profile`);
           if (profileRes.status === 404) {

@@ -89,7 +89,7 @@ function noProxyCards(): string {
           <p>This server has no login in front of it, so it cannot tell who you are, and teams are
           not made here. A team's agent registers the team with <code>POST /api/teams</code>, or
           the organizer hands out the tokens.</p>
-          <p>Every clan has a page of its own: find yours on the <a href="/live">ladder</a>, where
+          <p>Every clan has a page of its own: find yours in the <a href="/live">rankings</a>, where
           a clan's name leads to its page.</p>
         </div>`,
   );

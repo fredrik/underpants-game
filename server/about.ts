@@ -25,7 +25,7 @@ export type AboutContext = {
     | "carryCap"
     | "sleepTurns"
   >;
-  /** How many rounds the ladder adds up. */
+  /** How many rounds the rankings add up. */
   windowRounds: number;
 };
 

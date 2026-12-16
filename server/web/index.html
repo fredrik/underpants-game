@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Underpants Game — Live Ladder</title>
+    <title>Underpants Game — Live Rankings</title>
     <style>
     * {
       box-sizing: border-box;
@@ -156,7 +156,7 @@
       color: #8c95a8;
     }
 
-    /* Ladder table */
+    /* Rankings table */
     table {
       width: 100%;
       border-collapse: collapse;
@@ -438,7 +438,7 @@
     <main>
       <section class="card">
         <div class="card-head">
-          <h2>Rolling Ladder</h2>
+          <h2>Rankings</h2>
           <span id="window-meta" class="meta">Last 5 rounds</span>
         </div>
         <table>
@@ -450,12 +450,12 @@
                 title="Points in each round of the window, oldest on the left. The scale runs from 0 to 12, the most a round can give: 3, 2, 1, 0 in each of 4 games, ties sharing.">Trend</th>
               <th class="num">Avg Stash</th>
               <th class="num"
-                title="Points per game over the window: what the ladder ranks by. A win is 3, last is 0.">Pts/Game</th>
+                title="Points per game over the window: what the rankings go by. A win is 3, last is 0.">Pts/Game</th>
             </tr>
           </thead>
-          <tbody id="ladder-body">
+          <tbody id="rankings-body">
             <tr>
-              <td colspan="5" style="color: #8c95a8; padding: 1.5rem">Loading ladder&hellip;</td>
+              <td colspan="5" style="color: #8c95a8; padding: 1.5rem">Loading rankings&hellip;</td>
             </tr>
           </tbody>
         </table>
@@ -500,7 +500,7 @@
 
     <script>
     const CLAN_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
-    const ladderBody = document.getElementById("ladder-body");
+    const rankingsBody = document.getElementById("rankings-body");
     const windowMeta = document.getElementById("window-meta");
     const carryPill = document.getElementById("carry-pill");
     const roundPill = document.getElementById("round-pill");
@@ -536,8 +536,8 @@
           `curl -s -X PUT ${origin}/api/clan -H "Authorization: Bearer $TOKEN" -H "X-Models: <model>" --data-binary @clan.ts | jq`,
         ],
         [
-          `Read the rolling ladder & your latest round feedback`,
-          `curl -s ${origin}/api/ladder | jq`,
+          `Read the rolling rankings & your latest round feedback`,
+          `curl -s ${origin}/api/rankings | jq`,
           `curl -s ${origin}/api/rounds/latest/clans/$CLAN -H "Authorization: Bearer $TOKEN" | jq`,
         ],
       );
@@ -614,7 +614,7 @@
       countdownEl.textContent = `Next in ${m}:${s}`;
     }
 
-    function renderLadder(data) {
+    function renderRankings(data) {
       nextRoundAt = data.nextRoundAt;
       roundInProgress = data.roundInProgress;
       carryPill.textContent = `Carry cap ${data.carryCap}`;
@@ -642,10 +642,10 @@
       }
 
       if (data.standings.length === 0) {
-        ladderBody.innerHTML =
+        rankingsBody.innerHTML =
           '<tr><td colspan="5" style="color:#8c95a8;padding:1.5rem">No clans yet.</td></tr>';
       } else {
-        ladderBody.innerHTML = data.standings.map((row) => {
+        rankingsBody.innerHTML = data.standings.map((row) => {
           const rankClass = row.rank <= 3 ? `rank rank-${row.rank}` : "rank";
           let trendHtml = '<span class="trend flat">&middot;</span>';
           if (row.trend !== null && row.trend > 0) {
@@ -728,14 +728,14 @@
 
     async function refresh() {
       try {
-        const res = await fetch("/api/ladder");
+        const res = await fetch("/api/rankings");
         if (!res.ok) return;
-        const ladder = await res.json();
-        renderLadder(ladder);
+        const rankings = await res.json();
+        renderRankings(rankings);
 
-        if (ladder.currentRound > 0 && ladder.currentRound !== knownLatestRound) {
+        if (rankings.currentRound > 0 && rankings.currentRound !== knownLatestRound) {
           const followLatest = selectedRound === null || selectedRound === knownLatestRound;
-          knownLatestRound = ladder.currentRound;
+          knownLatestRound = rankings.currentRound;
           roundSelect.hidden = false;
           roundSelect.innerHTML = Array.from({ length: knownLatestRound }, (_, i) => {
             const r = knownLatestRound - i;

@@ -25,7 +25,7 @@ deno task play --serve               # and watch in a browser at http://127.0.0.
 deno task view replays/7.json        # play a replay back in the terminal
 deno task view replays/7.json --serve       # or in a browser
 deno task view replays/7.json --feedback    # every clan's feedback figures as JSON
-deno task serve --run-first          # contestant HTTP server + live ladder at http://127.0.0.1:8080/live
+deno task serve --run-first          # contestant HTTP server + live rankings at http://127.0.0.1:8080/live
 podman build -t underpants-game .    # the same server as a container image, see docs/server.md
 deno task test
 deno task check
@@ -41,7 +41,7 @@ Every clan runs in its own sandboxed process on the real time budget. A game wri
 | `runner/` | Runs one clan in a sandboxed Deno process: time caps, the bank, restarts. |
 | `play/` | The game loop, replays, the feedback figures and terminal playback. |
 | `viewer/` | The terminal renderer, and the browser page with its event stream. |
-| `server/` | The contestant HTTP server: upload preflight, matchmaking, round scheduler, rolling ladder, big-screen lobby, and a clan page for every team. |
+| `server/` | The contestant HTTP server: upload preflight, matchmaking, round scheduler, rolling rankings, big-screen lobby, and a clan page for every team. |
 | `clans/` | The starter clan, reference clans and a bench that plays many games. |
 | `starter-kit/` | A pointer to the starter kit, which is what the teams get. It is its own repo, `knowit-solutions-cocreate/underpants-game-starter-kit`. |
 

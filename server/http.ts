@@ -1,5 +1,5 @@
 // Contestant HTTP server: agent-first JSON API, sandboxed upload preflight,
-// rolling ladder, embedded browser replay viewer, the big-screen lobby page,
+// rolling rankings, embedded browser replay viewer, the big-screen lobby page,
 // the Your Team page and a page for every clan.
 //
 // A team is the people; a clan is what plays. Teams are made on the Your Team
@@ -18,7 +18,7 @@ import type { Config, TimeBudget } from "../engine/types.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
 import { clanArchiveLines } from "./archive.ts";
 import { publicFeedback } from "./feedback.ts";
-import { computeLadder } from "./ladder.ts";
+import { computeRankings } from "./rankings.ts";
 import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
 import { ViewerTickets } from "./viewer_ticket.ts";
@@ -37,7 +37,7 @@ import {
   sha256Hex,
   slugProblem,
 } from "./store.ts";
-import type { ClanProfile, ClanRoundDetail, GameSummary, LadderSnapshot } from "./types.ts";
+import type { ClanProfile, ClanRoundDetail, GameSummary, RankingsSnapshot } from "./types.ts";
 
 const ROOT_HTML = new URL("./web/root.html", import.meta.url);
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
@@ -402,9 +402,13 @@ export function createServerHandler(
     return email !== null && store.teamOfMember(email) === clanTeam;
   }
 
-  function buildLadder(): LadderSnapshot {
+  function buildRankings(): RankingsSnapshot {
     const rounds = store.allRounds();
-    const { roundsIncluded, standings } = computeLadder(rounds, store.ladderClans(), windowRounds);
+    const { roundsIncluded, standings } = computeRankings(
+      rounds,
+      store.rankedClans(),
+      windowRounds,
+    );
     const latest = store.latestRound();
     return {
       currentRound: store.currentRound,
@@ -420,13 +424,13 @@ export function createServerHandler(
   }
 
   /**
-   * What the clan page shows about a clan: who it is, its ladder row and its
+   * What the clan page shows about a clan: who it is, its row in the rankings and its
    * rounds, from the round summaries, which are kept all event. Nothing here
    * is private.
    */
   function buildClanProfile(id: string): ClanProfile {
     const clan = store.getClan(id)!;
-    const ladder = buildLadder();
+    const rankings = buildRankings();
     const played: ClanProfile["rounds"] = [];
     for (const round of store.allRounds()) {
       const summary = round.clans.find((t) => !t.isReference && t.clan === id);
@@ -465,8 +469,8 @@ export function createServerHandler(
         uploadedAt: v.uploadedAt,
         models: v.models,
       })),
-      ladder: ladder.standings.find((row) => row.clan === id) ?? null,
-      clansOnLadder: ladder.standings.length,
+      ranking: rankings.standings.find((row) => row.clan === id) ?? null,
+      clansRanked: rankings.standings.length,
       currentRound: store.currentRound,
       roundsPlayed: played.length,
       rounds: played.slice(-PROFILE_ROUNDS).reverse(),
@@ -505,7 +509,7 @@ export function createServerHandler(
         roundInProgress: coordinator.roundInProgress,
         nextRoundAt: coordinator.nextRoundAt,
         frozen: coordinator.frozen,
-        clans: store.ladderClans().length,
+        clans: store.rankedClans().length,
         teams: behindProxy
           ? "made on the Your Team page (/team) by a logged-in person"
           : selfRegistration
@@ -521,20 +525,20 @@ export function createServerHandler(
       endpoints: {
         rootPage:
           "GET /  (a list of the pages, for people; this index for a caller that asks for JSON)",
-        lobby: "GET /live  (the ladder)",
+        lobby: "GET /live  (the rankings)",
         clanPage: "GET /clans/:clan  (a clan's page, by its dashed name or id)",
         yourTeamPage:
           "GET /team  (for a logged-in person: their team, its members, its token and its clans; or the forms to create or join one)",
         aboutPage: "GET /about  (the game and its rules in short, for people)",
         health: "GET /api/health",
-        ladder: "GET /api/ladder  (the active clans, ranked by points per game)",
+        rankings: "GET /api/rankings  (the active clans, ranked by points per game)",
         rounds: "GET /api/rounds",
         latestRound: "GET /api/rounds/latest",
         roundDetail: "GET /api/rounds/:round",
         clanRoundFeedback:
           "GET /api/rounds/:round/clans/:clan  (points, rank, stash per game; error messages only with the clan's team's Bearer token)",
         clanProfile:
-          "GET /api/clans/:clan  (by dashed name or id: who it is, its versions, its ladder row and every round's points, stash and games)",
+          "GET /api/clans/:clan  (by dashed name or id: who it is, its versions, its row in the rankings and every round's points, stash and games)",
         gameSummary: "GET /api/games/:id",
         gameReplay: "GET /api/games/:id/replay  (the organizer's admin token only)",
         gameFeedback: "GET /api/games/:id/feedback",
@@ -1012,7 +1016,7 @@ export function createServerHandler(
     }
 
     // The root page, a list of what is on the site, and at `/live` the lobby:
-    // the ladder on the big screen. `/` gives the API index instead to a
+    // the rankings on the big screen. `/` gives the API index instead to a
     // caller that explicitly asks for JSON.
     const isRoot = pathname === "/";
     if (isRoot || pathname === "/live" || pathname === "/live/") {
@@ -1034,7 +1038,7 @@ export function createServerHandler(
       const key = decodeURIComponent(clanPageMatch[1]);
       const found = store.findClan(key);
       if (!found) {
-        return apiError(404, `clan "${key}" not found`, "`GET /api/ladder` lists the clans.");
+        return apiError(404, `clan "${key}" not found`, "`GET /api/rankings` lists the clans.");
       }
       if (found.clan.slug !== key) {
         return new Response(null, {
@@ -1120,9 +1124,10 @@ export function createServerHandler(
       });
     }
 
-    if (pathname === "/api/ladder") {
+    // `/api/ladder` is the old name, kept so an agent that learnt it still gets an answer.
+    if (pathname === "/api/rankings" || pathname === "/api/ladder") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
-      return publicJson(buildLadder());
+      return publicJson(buildRankings());
     }
 
     if (pathname === "/api/rounds") {
@@ -1185,7 +1190,7 @@ export function createServerHandler(
           410,
           `the feedback for round ${round.round} is gone`,
           `The server only keeps the last ${store.retainRounds} rounds of per-game feedback (round ${store.oldestRetainedRound} on). ` +
-            "Points stay on the ladder and in GET /api/rounds/:round.",
+            "Points stay in the rankings and in GET /api/rounds/:round.",
         );
       }
       const own = await seesErrorsOf(req, clan.team);
@@ -1437,7 +1442,7 @@ export function createServerHandler(
       const key = decodeURIComponent(clanMatch[1] ?? clanMatch[2]);
       const found = store.findClan(key);
       if (!found) {
-        return apiError(404, `clan "${key}" not found`, "`GET /api/ladder` lists the clans.");
+        return apiError(404, `clan "${key}" not found`, "`GET /api/rankings` lists the clans.");
       }
       const email = trustedEmail(req);
       return json(
@@ -1459,7 +1464,7 @@ export function createServerHandler(
         return apiError(
           405,
           "method not allowed",
-          "Use `POST /api/teams` to register a team. `GET /api/ladder` lists the clans.",
+          "Use `POST /api/teams` to register a team. `GET /api/rankings` lists the clans.",
         );
       }
       return await handleSelfRegistration(req);
