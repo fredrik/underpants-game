@@ -1742,7 +1742,7 @@ Deno.test("the clone command and the team's token have copy buttons", async () =
     assertStringIncludes(await script.text(), "navigator.clipboard");
 
     const copyable =
-      /<div class="copyable">\s*<(pre|code)[^>]*data-copy-text[^>]*>([^<]*)<\/\1>\s*<button type="button" class="copy" data-copy hidden>Copy<\/button>/;
+      /<div class="copyable">\s*<(pre|code)[^>]*data-copy-text[^>]*>([^<]*)<\/\1>\s*<button type="button" class="copy" data-copy hidden\s+title="Copy"\s+aria-label="Copy"><svg /;
     for (const path of ["/", "/welcome"]) {
       const res = await fetch(`${srv.base}${path}`);
       assertStringIncludes(

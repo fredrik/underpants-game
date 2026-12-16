@@ -315,19 +315,39 @@
     }
     .copyable > [data-copy-text] {
       margin: 0;
-      padding-right: 4.6rem;
+      padding-right: 2.9rem;
     }
     button.copy {
       position: absolute;
-      top: 0.5rem;
-      right: 0.5rem;
-      padding: 0.3rem 0.6rem;
+      top: 0.45rem;
+      right: 0.45rem;
+      display: flex;
+      padding: 0.35rem;
       border: 1px solid #333b4c;
       border-radius: 6px;
       background: #1f2430;
       color: #c9cfdb;
-      font: 600 0.75rem/1 system-ui, -apple-system, "Segoe UI", sans-serif;
       cursor: pointer;
+    }
+    button.copy svg {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    button.copy .done,
+    button.copy.copied .idle {
+      display: none;
+    }
+    button.copy.copied .done {
+      display: block;
+    }
+    button.copy.copied {
+      border-color: #4fbf8a;
+      color: #4fbf8a;
     }
     button.copy:hover,
     button.copy:focus-visible {
