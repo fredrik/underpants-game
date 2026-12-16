@@ -1513,6 +1513,11 @@ function ranks(stashes) {
   return stashes.map((s) => 1 + stashes.filter((o) => o > s).length);
 }
 
+/** Clan indices in rank order, tied clans in seat order. @param {number[]} place */
+function byRank(place) {
+  return place.map((_, c) => c).sort((a, b) => place[a] - place[b] || a - b);
+}
+
 /**
  * Sees the game through clan `c`'s eyes, or everything for -1 or a seat that
  * is not in this game. The address keeps `?view=N` so the view can be linked to.
@@ -1608,6 +1613,12 @@ function updatePanel() {
     row.stash.textContent = String(f.stashes[c] ?? 0);
     setStats(row.stats, [[awake.length, "awake"], [asleep, "asleep"], [carried, "carried"]]);
   });
+  // Rows stand in rank order, tied clans in seat order. Moved only when the
+  // order changes, so a row under the pointer is not taken away every frame.
+  const order = byRank(place);
+  if (order.some((c, i) => clansEl.children[i] !== rows[c].row)) {
+    clansEl.append(...order.map((c) => rows[c].row));
+  }
   turnEl.textContent = String(f.turn);
   turnsEl.textContent = `/ ${game.config.turns}`;
   liveEl.hidden = ended;
@@ -1622,7 +1633,6 @@ function updatePanel() {
   const over = ended && pos === lastIndex();
   finalBox.hidden = !over;
   if (over) {
-    const order = game.teams.map((_, c) => c).sort((a, b) => place[a] - place[b] || a - b);
     ranking.replaceChildren(...order.map((c) => {
       const li = document.createElement("li");
       // Every clan sharing first place stands out, not only the first listed.
