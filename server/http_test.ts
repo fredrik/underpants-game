@@ -2268,10 +2268,9 @@ Deno.test("the about page tells the game and its rules with the server's numbers
     // Every marker is filled in, from this server's settings.
     assertEquals(html.includes("{{"), false);
     assertStringIncludes(html, "after 77 turns");
-    assertEquals(/The map|A turn|Sight/.test(html), false);
+    assertEquals(/The map|A turn|Sight|<dt>Time/.test(html), false);
     assertStringIncludes(html, "for 13 turns");
     assertStringIncludes(html, "up to 2 underpants");
-    assertStringIncludes(html, `${DEFAULT_BUDGET.turnMs} ms`);
     assertStringIncludes(html, "over the last 5 rounds");
     // What the teams are left to find out is not on the page.
     assertEquals(/helper|worth 5|walk|washing machine|clothesline|clock hand/i.test(html), false);

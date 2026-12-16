@@ -1094,7 +1094,7 @@ export function createServerHandler(
     // Its numbers are the public rules, the ones `GET /api` gives out.
     if (pathname === "/about") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
-      const body = await renderAbout({ rules: publicRules(config), budget, windowRounds });
+      const body = await renderAbout({ rules: publicRules(config), windowRounds });
       return page(req, body, {
         // Nothing on it runs a script or loads anything but the gnome sprite.
         "content-security-policy": STATIC_PAGE_CSP,
