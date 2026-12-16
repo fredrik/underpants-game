@@ -35,8 +35,6 @@ export type StoredTeam = {
   members: { email: string; joinedAt: string }[];
   /** People invited who have not joined yet. */
   invitations: { email: string; invitedAt: string; invitedBy: string | null }[];
-  /** When a member last left, so Your Team can suggest replacing the token. */
-  lastLeftAt?: string;
   /** Set when the last member left: the team no longer exists. */
   endedAt?: string;
   /** The team's name when it ended. */

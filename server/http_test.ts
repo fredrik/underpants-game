@@ -2014,7 +2014,6 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
       assertEquals(left.headers.get("location"), "/team?done=left");
       await left.body?.cancel();
       assertEquals((await teamOf(srv.base, token)).team.name, "Anna S, Anna B's team");
-      assertStringIncludes(await teamPage(srv.base, anna), "Someone has left the team");
       // Now Erik can take the other invitation.
       const joinedOther = await teamForm(srv.base, erik, { action: "accept", team: otherId });
       assertEquals(joinedOther.status, 303);
@@ -2056,27 +2055,15 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
   }
 });
 
-Deno.test("a member replaces a leaked token, and the last member leaving ends the team and abandons its clan", async () => {
+Deno.test("the last member leaving ends the team and abandons its clan", async () => {
   const srv = await startTestServer({ teams: [], behindProxy: true });
   const anna = "anna.svensson@example.com";
   try {
     await (await teamForm(srv.base, anna, { action: "create" })).body?.cancel();
-    const old = (await shownToken(srv.base, anna))!;
-    const made = await createClan(srv.base, old, "Lonely Gnomes");
+    const token = (await shownToken(srv.base, anna))!;
+    const made = await createClan(srv.base, token, "Lonely Gnomes");
     assertEquals(made.status, 201);
     await made.body?.cancel();
-
-    const replaced = await teamForm(srv.base, anna, { action: "replace-token" });
-    assertEquals(replaced.headers.get("location"), "/team?done=token-replaced");
-    await replaced.body?.cancel();
-    const fresh = (await shownToken(srv.base, anna))!;
-    assertNotEquals(fresh, old);
-    const stale = await fetch(`${srv.base}/api/team`, {
-      headers: { authorization: `Bearer ${old}` },
-    });
-    assertEquals(stale.status, 401);
-    await stale.body?.cancel();
-    assertEquals((await teamOf(srv.base, fresh)).clan.name, "Lonely Gnomes");
 
     // The last member is warned: leaving without confirming does nothing.
     const page = await teamPage(srv.base, anna);
@@ -2096,7 +2083,7 @@ Deno.test("a member replaces a leaked token, and the last member leaving ends th
 
     // The token stops working, and the clan is abandoned: out of the rankings, its page stays.
     const gone = await fetch(`${srv.base}/api/team`, {
-      headers: { authorization: `Bearer ${fresh}` },
+      headers: { authorization: `Bearer ${token}` },
     });
     assertEquals(gone.status, 401);
     await gone.body?.cancel();

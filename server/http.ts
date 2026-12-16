@@ -981,10 +981,6 @@ export function createServerHandler(
       }
       return seeTeamPage("withdrawn");
     }
-    if (action === "replace-token") {
-      await store.replaceToken(team);
-      return seeTeamPage("token-replaced");
-    }
     if (action === "leave") {
       const last = store.teamView(team)!.members.length === 1;
       if (last && field("confirm") !== "end") {

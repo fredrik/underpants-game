@@ -21,7 +21,6 @@ export type YourTeamNote =
   | "joined"
   | "invited"
   | "withdrawn"
-  | "token-replaced"
   | "left"
   | "ended";
 
@@ -31,8 +30,6 @@ const NOTES: Record<YourTeamNote, string> = {
   "invited":
     "The invitation is sent. They join by pressing Join on their own Your Team page, when they log in.",
   "withdrawn": "The invitation is withdrawn.",
-  "token-replaced":
-    "The token is replaced, and the old one no longer works. Give the new one to your agent.",
   "left": "You have left the team.",
   "ended": "You have left, and the team has ended. Its clan is abandoned.",
 };
@@ -212,17 +209,6 @@ function teamCards(ctx: YourTeamContext, team: string, email: string): string {
           can upload to your clan. Keep it out of git and out of chat channels.</p>
           <code class="token">${e(ctx.token ?? "")}</code>
         </div>`,
-    `<div class="card-body">
-          ${
-      view.leftSinceToken
-        ? `<p class="note" role="status">Someone has left the team since this token was made, and
-          they still know it. Replace it unless you trust them with your clan.</p>`
-        : ""
-    }
-          <p>Replacing the token makes the old one stop working at once, for your agents too.
-          Give them the new one.</p>
-          <div>${button("replace-token", "Replace the token")}</div>
-        </div>`,
   );
 
   const clans = store.clansOf(team);
@@ -259,7 +245,8 @@ function teamCards(ctx: YourTeamContext, team: string, email: string): string {
         ? `<label class="check"><input type="checkbox" name="confirm" value="end" required>
             I am the last member: when I leave, the team ends, its token stops working and its
             clan is abandoned.</label>`
-        : `<p class="muted">You keep knowing the token, so the others may want to replace it.</p>`
+        : `<p class="muted">You keep knowing the token, so the others may want to ask the organizers
+            for a new one.</p>`
     }
           <button class="danger" type="submit">Leave</button>
         </form>`,

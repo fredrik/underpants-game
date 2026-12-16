@@ -184,8 +184,6 @@ export type TeamView = {
   invitations: { email: string; invitedAt: string }[];
   /** When the current token was made. */
   tokenSince: string;
-  /** True when a member has left since the token was made. */
-  leftSinceToken: boolean;
   ended: boolean;
 };
 
@@ -482,7 +480,6 @@ export class ServerStore {
       })),
       invitations: team.invitations.map((i) => ({ email: i.email, invitedAt: i.invitedAt })),
       tokenSince: team.tokenSince,
-      leftSinceToken: team.lastLeftAt !== undefined && team.lastLeftAt > team.tokenSince,
       ended: team.endedAt !== undefined,
     };
   }
@@ -581,7 +578,6 @@ export class ServerStore {
     const now = new Date().toISOString();
     if (last) team.endedName = this.teamName(teamId);
     team.members = team.members.filter((m) => m.email !== email);
-    team.lastLeftAt = now;
     if (!last) {
       await this.#saveTeams();
       return "removed";
