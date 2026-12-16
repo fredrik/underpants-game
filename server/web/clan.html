@@ -715,6 +715,7 @@
             <thead>
               <tr>
                 <th>Version</th>
+                <th class="left">Uploaded</th>
                 <th class="left">Built with</th>
                 <th>Rounds</th>
                 <th>Points / round</th>
@@ -813,6 +814,43 @@
       if (sec < 3600) return `${Math.floor(sec / 60)} min ago`;
       if (sec < 86400) return `${Math.floor(sec / 3600)} h ago`;
       return `${Math.floor(sec / 86400)} d ago`;
+    }
+
+    // A moment as "Dec 16, 14:32" in the reader's own time zone, with the year when it is not this one.
+    function when(iso) {
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return "–";
+      return date.toLocaleString("en", {
+        month: "short",
+        day: "numeric",
+        ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }),
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      });
+    }
+
+    // How long a span of milliseconds is, as "2 h 10 min", "45 min", "3 d 4 h" or "under a minute".
+    function span(ms) {
+      const min = Math.max(0, Math.floor(ms / 60000));
+      if (min < 1) return "under a minute";
+      if (min < 60) return `${min} min`;
+      const h = Math.floor(min / 60);
+      if (h < 24) return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
+      return h % 24 ? `${Math.floor(h / 24)} d ${h % 24} h` : `${Math.floor(h / 24)} d`;
+    }
+
+    // How long a version was the one that played: until the next upload, or for the active
+    // version until the clan ended or until now.
+    function liveFor(info, active) {
+      const start = Date.parse(info.uploadedAt);
+      const next = profile.versions
+        .filter((v) => v.version > info.version)
+        .sort((a, b) => a.version - b.version)[0];
+      if (next) return `live ${span(Date.parse(next.uploadedAt) - start)}`;
+      if (!active) return "";
+      if (profile.endedAt) return `live ${span(Date.parse(profile.endedAt) - start)}`;
+      return `live ${span(Date.now() - start)} so far`;
     }
 
     // A game's place is 1 for the biggest stash. Clans level on stash share the best place among them.
@@ -1108,6 +1146,13 @@
 
     function numberCell(value) {
       return el("td", { text: value });
+    }
+    /** First places as a share of the games, so versions that played different numbers of games compare at a glance. */
+    function firstPlacesCell(firsts, games) {
+      return el("td", {
+        text: games ? `${Math.round((100 * firsts) / games)}%` : "–",
+        title: `${firsts} of ${games} games`,
+      });
     }
 
     function renderRoundsTable() {
@@ -1558,6 +1603,17 @@
           active ? el("span", { class: "muted", text: " active" }) : null,
         );
         const info = profile.versions.find((v) => v.version === version);
+        const uploaded = el(
+          "td",
+          {
+            class: "left models",
+            title: info ? new Date(info.uploadedAt).toLocaleString() : null,
+          },
+          info ? when(info.uploadedAt) : "–",
+          info && liveFor(info, active)
+            ? el("span", { class: "muted", text: ` · ${liveFor(info, active)}` })
+            : null,
+        );
         const models = el("td", {
           class: "left models",
           text: info?.models.length ? info.models.join(", ") : "–",
@@ -1567,6 +1623,7 @@
             "tr",
             {},
             name,
+            uploaded,
             models,
             el("td", { class: "muted", colspan: "4", text: "No rounds yet" }),
           );
@@ -1578,6 +1635,7 @@
           "tr",
           {},
           name,
+          uploaded,
           models,
           el(
             "td",
@@ -1590,7 +1648,7 @@
           ),
           numberCell(fmt(sum(rounds, (r) => r.points) / rounds.length, 2)),
           numberCell(fmt(sum(rounds, (r) => r.avgStash * r.gamesPlayed) / Math.max(1, games))),
-          numberCell(`${sum(rounds, firstPlaces)} of ${sum(rounds, (r) => r.games.length)}`),
+          firstPlacesCell(sum(rounds, firstPlaces), sum(rounds, (r) => r.games.length)),
         );
       }));
     }

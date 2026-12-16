@@ -287,7 +287,7 @@ const MAP = plainMap;
 |---|---|
 | `GET /` | The root page: the command that clones the starter kit, then a list of what is on the site, with links to the about page, the welcome page, Your Team, the rankings and the API (returns API index JSON if `Accept: application/json`). |
 | `GET /live` | Big-screen Web Lobby & Rankings. |
-| `GET /clans/:clan` | A clan's page, by its dashed name: its standing, each round it played with its four games, and its versions side by side. An id or an old dashed name answers `301` to the current one; `404` for no clan. |
+| `GET /clans/:clan` | A clan's page, by its dashed name: its standing, each round it played with its four games, and its versions side by side, each with when it was uploaded, how long it was live and its first places as a share of its games. An id or an old dashed name answers `301` to the current one; `404` for no clan. |
 | `GET /kit.png?hat=…&tunic=…` | A kit as a picture: two gnomes and a burrow in those colours, 320 × 96. The colours are the ids in `viewer/browser/kits.js`. |
 | `GET /team` | The Your Team page (decision 14). Behind the login proxy: a person's team, members, invitations, token and clans, or the forms to create or join one. Without it: how teams get going on this server. |
 | `POST /team` | The Your Team page's forms, from a logged-in browser behind the proxy, as form data with `action`: `create`, `invite` (`who`: an address or a name on the list), `withdraw` (`email`), `accept` (`team`: the inviting team's id), `join-token` (`token`), `leave` (`confirm=end` for the last member). `303` back to `/team?done=<what>`; the page again with the problem otherwise (`400`, `403`, `404`, `409`, `423`). |
