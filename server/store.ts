@@ -24,6 +24,7 @@ import type {
   GameFeedbackDocument,
   GameSummary,
   Kit,
+  KitColours,
   PreflightResult,
   RoundSummary,
   StoredClan,
@@ -32,7 +33,7 @@ import type {
   SubmissionMeta,
   TeamConfig,
 } from "./types.ts";
-import { KITS, sameKit } from "../viewer/browser/kits.js";
+import { freeKit, isKit, kitColours, sameKit } from "../viewer/browser/kits.js";
 
 export { normalizeEmail };
 
@@ -357,27 +358,64 @@ export class ServerStore {
       this.#teams.set(team.id, team);
     }
     for (const id of this.#teams.keys()) await this.#indexToken(id);
-    // Teams from before kits get one each, oldest first.
-    const bare = this.liveTeamIds().map((id) => this.#teams.get(id)!).filter((t) => !t.kit);
-    for (const team of bare) team.kit = this.#freeKit();
+    // Teams from before kits, or with colours that are no longer offered,
+    // get a kit each, oldest first.
+    const bare = this.liveTeamIds().map((id) => this.#teams.get(id)!).filter((t) => !isKit(t.kit));
+    for (const team of bare) {
+      delete team.kit;
+      team.kit = this.#freeKit();
+    }
     if (bare.length) await this.#saveTeams();
   }
 
-  /**
-   * The kit for a new team: the first of KITS that no live team wears, or the
-   * one the fewest wear. A team can pick other colours later.
-   */
-  #freeKit(): Kit {
-    const worn = KITS.map((k) =>
-      [...this.#teams.values()].filter((t) => !t.endedAt && t.kit && sameKit(t.kit, k)).length
-    );
-    const { hat, tunic } = KITS[worn.indexOf(Math.min(...worn))];
-    return { hat, tunic };
+  /** The kits live teams wear, but for `except`'s. */
+  #wornKits(except?: string): Kit[] {
+    return [...this.#teams.values()]
+      .filter((t) => !t.endedAt && t.kit && t.id !== except)
+      .map((t) => t.kit!);
   }
 
-  /** The colours a team's gnomes wear, or undefined if there is no such team. */
+  /**
+   * The kit for a new team: the first ready-made one that no live team wears,
+   * or any other no live team wears. With all 256 worn, sky blue.
+   */
+  #freeKit(): Kit {
+    return freeKit(this.#wornKits()) ?? { hat: "sky", tunic: "sky" };
+  }
+
+  /** The kit a team keeps, or undefined if there is no such team. */
   kitOf(teamId: string): Kit | undefined {
     return this.#teams.get(teamId)?.kit;
+  }
+
+  /** The colours a team's gnomes are drawn in, or undefined if there is no such team. */
+  kitColoursOf(teamId: string): KitColours | undefined {
+    const kit = this.kitOf(teamId);
+    return kit ? kitColours(kit) : undefined;
+  }
+
+  /** The kits live teams other than `by` wear. */
+  takenKits(by?: string): Kit[] {
+    return this.#wornKits(by).map((k) => ({ ...k }));
+  }
+
+  /** Whether a live team other than `by` wears `kit`. */
+  kitTaken(kit: Kit, by?: string): boolean {
+    return this.#wornKits(by).some((k) => sameKit(k, kit));
+  }
+
+  /**
+   * Gives a live team the colours its members picked. Answers `taken` if
+   * another live team wears them: no two live teams wear the same kit.
+   */
+  async setKit(teamId: string, kit: Kit): Promise<"set" | "taken" | "no-team" | "invalid"> {
+    const team = this.#teams.get(teamId);
+    if (!team || team.endedAt) return "no-team";
+    if (!isKit(kit)) return "invalid";
+    if (this.kitTaken(kit, teamId)) return "taken";
+    team.kit = { hat: kit.hat, tunic: kit.tunic };
+    await this.#saveTeams();
+    return "set";
   }
 
   /** Writes the teams as they stand when the write starts, one write after another. */
@@ -813,7 +851,7 @@ export class ServerStore {
     team: string;
     activeVersion: number;
     lastUploadAt: string;
-    kit?: Kit;
+    kit?: KitColours;
   })[] {
     return [...this.#clans.values()]
       .filter((c) => c.status === "active")
@@ -823,7 +861,7 @@ export class ServerStore {
         team: this.teamName(c.team),
         activeVersion: c.activeVersion,
         lastUploadAt: activeSubmission(c).uploadedAt,
-        kit: this.kitOf(c.team),
+        kit: this.kitColoursOf(c.team),
       }));
   }
 

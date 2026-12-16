@@ -16,7 +16,7 @@
 /** @typedef {import("../../engine/types.ts").Giant} Giant */
 /** @typedef {import("../../engine/types.ts").GameMap} GameMap */
 /** @typedef {import("../../engine/types.ts").Config} Config */
-/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; clans?: { id: string; name: string }[]; config: Config; kits?: { hat: string; tunic: string }[] }} GameStart */
+/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; clans?: { id: string; name: string }[]; config: Config; kits?: import("./kits.js").KitColours[] }} GameStart */
 
 /**
  * Something drawn over the map for a while after a turn's event. `start` and
@@ -39,14 +39,14 @@
  */
 
 import { IN_VIEW, REMEMBERED, Sight } from "./sight.js";
-import { accentOf, paintKit, seatKit } from "./kits.js";
+import { paintKit, seatKit } from "./kits.js";
 
 /**
  * By seat: the accent of the kit each seat wears (see kits.js), for lines and
  * text. Set at the start of a game; the four seat colours until then.
  * @type {string[]}
  */
-let clanColors = [0, 1, 2, 3].map((c) => accentOf(seatKit(c)));
+let clanColors = [0, 1, 2, 3].map((c) => seatKit(c).accent);
 const GROUND = "#2a303b";
 const GROUND_ALT = "#2d3440";
 const WALL = "#12141a";
@@ -142,7 +142,7 @@ loadSprite("burrows", "sprites/burrows.png", () => paintKits());
 loadSprite("burrowsKit", "sprites/burrows-kit.png", () => paintKits());
 loadSprite("tiles", "sprites/tiles.png", () => drawBackground());
 
-/** The kit each seat wears. @type {{ hat: string; tunic: string }[]} */
+/** The colours each seat wears. @type {import("./kits.js").KitColours[]} */
 let wornKits = [];
 
 /**
@@ -154,7 +154,7 @@ let kitSheets = [];
 
 /**
  * The first row of `sheet`, `w` wide, painted in `kit` where `mask` says.
- * @param {HTMLImageElement} sheet @param {HTMLImageElement} mask @param {number} w @param {import("./kits.js").Kit} kit
+ * @param {HTMLImageElement} sheet @param {HTMLImageElement} mask @param {number} w @param {import("./kits.js").KitColours} kit
  */
 function paintSheet(sheet, mask, w, kit) {
   const h = GNOME_CELL;
@@ -1959,7 +1959,7 @@ source.addEventListener("start", (e) => {
   wornKits = start.kits?.length === start.teams.length
     ? start.kits
     : start.teams.map((_, c) => seatKit(c));
-  clanColors = wornKits.map(accentOf);
+  clanColors = wornKits.map((k) => k.accent);
   kitSheets = [];
   paintKits();
   frames = [];

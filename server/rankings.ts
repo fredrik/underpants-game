@@ -6,7 +6,7 @@
 // as fairly as one that has played all of them. A clan with no games yet comes
 // last.
 
-import type { ClanRef, Kit, RankingEntry, RoundSummary } from "./types.ts";
+import type { ClanRef, KitColours, RankingEntry, RoundSummary } from "./types.ts";
 
 export type RankedClanInfo = ClanRef & {
   /** The name of the team that plays it, as it is now. */
@@ -14,7 +14,7 @@ export type RankedClanInfo = ClanRef & {
   activeVersion: number;
   lastUploadAt: string;
   /** The colours its team's gnomes wear. */
-  kit?: Kit;
+  kit?: KitColours;
 };
 
 type ScoreRow = Omit<RankingEntry, "rank" | "trend">;

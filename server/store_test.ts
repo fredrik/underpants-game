@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertNotEquals, assertRejects } from "@std/assert";
 import { Players } from "./players.ts";
-import { KITS } from "../viewer/browser/kits.js";
+import { DEFAULT_KITS } from "../viewer/browser/kits.js";
 import { ServerStore } from "./store.ts";
 import type { GameSummary, PreflightResult, RoundSummary } from "./types.ts";
 
@@ -372,7 +372,7 @@ Deno.test("a teams.json that cannot be read stops the store from opening", async
 
 Deno.test("every team gets colours no live team wears, and keeps them across a reopen", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
-  const kit = (i: number) => ({ hat: KITS[i].hat, tunic: KITS[i].tunic });
+  const kit = (i: number) => ({ ...DEFAULT_KITS[i] });
   try {
     let store = await ServerStore.open(dataDir, TEAMS);
     const ids: string[] = [store.liveTeamIds()[0]];
@@ -389,7 +389,17 @@ Deno.test("every team gets colours no live team wears, and keeps them across a r
     assert(typeof next === "object");
     assertEquals(store.kitOf(next.id), kit(2));
 
+    // A team picks colours of its own, unless another live team wears them.
+    assertEquals(await store.setKit(ids[1], { hat: "neon-pink", tunic: "charcoal" }), "set");
+    assertEquals(await store.setKit(ids[3], { hat: "neon-pink", tunic: "charcoal" }), "taken");
+    assertEquals(await store.setKit(ids[3], { hat: "neon-pink", tunic: "nope" }), "invalid");
+    assertEquals(await store.setKit(ids[2], { hat: "red", tunic: "red" }), "no-team");
+    // Its old colours are free again.
+    assertEquals(store.kitTaken(kit(1)), false);
+    assertEquals(store.kitColoursOf(ids[1])?.tunic, "#3c4049");
+
     store = await ServerStore.open(dataDir, TEAMS);
+    assertEquals(store.kitOf(ids[1]), { hat: "neon-pink", tunic: "charcoal" });
     assertEquals(store.kitOf(ids[3]), kit(3));
     assertEquals(store.kitOf(next.id), kit(2));
   } finally {
@@ -407,9 +417,9 @@ Deno.test("a team from before kits gets one when the store opens", async () => {
     delete doc.teams[0].kit;
     await Deno.writeTextFile(`${dataDir}/teams.json`, JSON.stringify(doc));
     const again = await ServerStore.open(dataDir, []);
-    assertEquals(again.kitOf(made.id), { hat: KITS[0].hat, tunic: KITS[0].tunic });
+    assertEquals(again.kitOf(made.id), { hat: "sky", tunic: "sky" });
     const kept = JSON.parse(await Deno.readTextFile(`${dataDir}/teams.json`));
-    assertEquals(kept.teams[0].kit, { hat: KITS[0].hat, tunic: KITS[0].tunic });
+    assertEquals(kept.teams[0].kit, { hat: "sky", tunic: "sky" });
   } finally {
     await Deno.remove(dataDir, { recursive: true });
   }

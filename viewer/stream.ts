@@ -25,7 +25,7 @@ export type GameStart = {
   teams: string[];
   clans?: ClanName[];
   config: Config;
-  kits?: { hat: string; tunic: string }[];
+  kits?: { hat: string; tunic: string; accent: string }[];
 };
 
 const encoder = new TextEncoder();

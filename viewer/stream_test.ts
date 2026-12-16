@@ -204,7 +204,7 @@ Deno.test("the page is served at /, with its scripts and sprites", async () => {
     const kits = await fetch(`${base}/kits.js`);
     assertEquals(kits.status, 200);
     assertStringIncludes(kits.headers.get("content-type")!, "javascript");
-    assertStringIncludes(await kits.text(), "export const KITS");
+    assertStringIncludes(await kits.text(), "export const COLOURS");
     for (
       const name of [
         "gnomes",

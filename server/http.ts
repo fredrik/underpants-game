@@ -18,6 +18,8 @@ import type { Config, TimeBudget } from "../engine/types.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
 import { clanArchiveLines } from "./archive.ts";
 import { publicFeedback } from "./feedback.ts";
+import { COLOURS, isKit } from "../viewer/browser/kits.js";
+import { kitPng } from "./kit_image.ts";
 import { computeRankings } from "./rankings.ts";
 import { runPreflight } from "./preflight.ts";
 import type { RoundCoordinator } from "./rounds.ts";
@@ -43,6 +45,7 @@ const ROOT_HTML = new URL("./web/root.html", import.meta.url);
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
 const COPY_JS = new URL("./web/copy.js", import.meta.url);
+const KIT_PICKER_JS = new URL("./web/kit-picker.js", import.meta.url);
 // The rounds a clan's profile lists. The day has about 60 rounds.
 const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
@@ -467,7 +470,7 @@ export function createServerHandler(
       endedAt: clan.endedAt ?? null,
       oldSlugs: clan.oldSlugs,
       team: store.teamName(clan.team),
-      ...(store.kitOf(clan.team) ? { kit: store.kitOf(clan.team) } : {}),
+      ...(store.kitColoursOf(clan.team) ? { kit: store.kitColoursOf(clan.team) } : {}),
       activeVersion: subs.active.version,
       lastUploadAt: subs.active.uploadedAt,
       versions: subs.history.map((v) => ({
@@ -855,7 +858,12 @@ export function createServerHandler(
   async function yourTeamPage(
     req: Request,
     email: string | null,
-    extra: { note?: YourTeamNote | null; problem?: string | null; status?: number } = {},
+    extra: {
+      note?: YourTeamNote | null;
+      problem?: string | null;
+      status?: number;
+      trying?: { hat: string; tunic: string } | null;
+    } = {},
   ): Promise<Response> {
     const team = email ? store.teamOfMember(email) : null;
     const body = await renderYourTeam({
@@ -866,6 +874,7 @@ export function createServerHandler(
       token: team ? await store.tokenFor(team) : null,
       note: extra.note ?? null,
       problem: extra.problem ?? null,
+      trying: extra.trying ?? null,
     });
     return page(req, body, {
       // The page is one person's, so no cache may keep it for another.
@@ -997,6 +1006,18 @@ export function createServerHandler(
       const outcome = await store.removeMember(team, email, { allowLast: true });
       return seeTeamPage(outcome === "ended" ? "ended" : "left");
     }
+    if (action === "kit") {
+      const kit = { hat: field("hat"), tunic: field("tunic") };
+      const picked = (problemText: string, status: number) =>
+        yourTeamPage(req, email, { problem: problemText, status, trying: kit });
+      const outcome = await store.setKit(team, kit);
+      if (outcome === "invalid") return await problem("Pick a hat colour and a tunic colour.");
+      if (outcome === "taken") {
+        return await picked("Another team wears those colours. Pick another hat or tunic.", 409);
+      }
+      if (outcome === "no-team") return await problem("You are not on a team.", 409);
+      return seeTeamPage("kit");
+    }
     return await problem("The server does not know that form.");
   }
 
@@ -1062,7 +1083,11 @@ export function createServerHandler(
     if (pathname === "/team" || pathname === "/team/") {
       if (method === "GET" || method === "HEAD") {
         const done = url.searchParams.get("done") as YourTeamNote | null;
-        return await yourTeamPage(req, trustedEmail(req), { note: done });
+        // `?hat=…&tunic=…` shows colours picked but not yet worn.
+        const hat = url.searchParams.get("hat");
+        const tunic = url.searchParams.get("tunic");
+        const trying = hat && tunic ? { hat, tunic } : null;
+        return await yourTeamPage(req, trustedEmail(req), { note: done, trying });
       }
       if (method !== "POST") return apiError(405, "method not allowed");
       if (!behindProxy) return await yourTeamPage(req, null, { status: 403 });
@@ -1075,6 +1100,35 @@ export function createServerHandler(
         headers: gnomeHeaders({
           "content-type": "text/javascript; charset=utf-8",
           "cache-control": "no-cache",
+        }),
+      });
+    }
+
+    // The script behind the colour picker on the Your Team page.
+    if (pathname === "/kit-picker.js" && (method === "GET" || method === "HEAD")) {
+      return new Response(await Deno.readFile(KIT_PICKER_JS), {
+        headers: gnomeHeaders({
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+
+    // A kit as a picture, for the Your Team page: `/kit.png?hat=red&tunic=navy`.
+    if (pathname === "/kit.png") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const kit = { hat: url.searchParams.get("hat"), tunic: url.searchParams.get("tunic") };
+      if (!isKit(kit)) {
+        return apiError(
+          400,
+          "not a kit",
+          `hat and tunic are each one of: ${COLOURS.map((c) => c.id).join(", ")}`,
+        );
+      }
+      return new Response(await kitPng(kit), {
+        headers: gnomeHeaders({
+          "content-type": "image/png",
+          "cache-control": "public, max-age=3600",
         }),
       });
     }

@@ -44,7 +44,7 @@ async function pipe(data: Uint8Array<ArrayBuffer>, through: TransformStream): Pr
 }
 
 /** An RGBA PNG of the image, every row unfiltered. */
-export async function encodePng(image: Image): Promise<Uint8Array> {
+export async function encodePng(image: Image): Promise<Uint8Array<ArrayBuffer>> {
   const { width: w, height: h, data } = image;
   // Each row starts with filter byte 0.
   const raw = new Uint8Array(h * (1 + w * 4));
