@@ -171,12 +171,12 @@ The event goes through six phases, always in this order: rounds, last rounds, la
 - **Five waves:** the qualifier is played and shown in five waves of four games per clan, so that after every wave each clan has played as many games as the others and the table is fair to read.
 - **On the big screen:** every clan is a row in its team's colours. In a wave the games come in fast, one card each: four clans, their stashes counting up, underpants flying from the card to the rows and points landing on them. When the wave is in, the rows move to their new places. A line under fourth place shows who is through. After the fifth wave the top four are lifted out.
 - **At least a minute:** a wave is on the screen for at least 15 seconds, so the qualifier takes at least 75 seconds however few clans there are. With many clans it takes as long as the games take to play.
-- **Nothing ahead of the screen:** no result of the final is given out anywhere (the rankings, the clan pages, the feedback, the archive) before the big screen has shown it. The server sets the time each wave is shown from, so every open page shows the same thing and a reloaded page picks the show up where it is.
+- **The server keeps the time:** the server sets the time each wave is shown from and gives the page a wave's results only then, so every open page shows the same thing, nobody is ahead of the big screen, and a reloaded page picks the show up where it is.
 
 ### The grand final
 
 - The top four play four games, each clan in each seat once. With fewer than four clans, house clans fill the seats as in a round and take no place.
-- The organizer starts each game from the admin page. The big screen plays it from start to end, and its result is given out when the organizer shows it, not before.
+- The organizer starts each game from the admin page. The big screen plays it from start to end, and shows its result when the organizer says so, not before.
 - Points over the four games decide places one to four. Ties go to the bigger total stash over the four games, then to the better place in the qualifier.
 - **Why two stages:** a fair ranking needs many games and a show needs few. One game is not fair, since a seat can be worth over a point (see "Starter clan"). Twenty games per clan cannot be watched. So the qualifier ranks everyone, and the four best play for the podium in games the whole room watches.
 
@@ -184,6 +184,13 @@ The event goes through six phases, always in this order: rounds, last rounds, la
 
 - The big screen shows the podium and then the whole table: the grand final's four, then the qualifier's order from fifth place down.
 - The rankings page shows the final ranking from then on. No more rounds are played.
+
+### The final and the API
+
+- The final's games are kept apart from the rounds' games. They are not in the rounds, the rankings, the feedback, the archive or the clan pages' rounds, and a team's agent cannot ask for them. Only the final's own pages read them.
+- **Why:** after the freeze an agent can change nothing, so the games are of no use to it. And a result that is in no API cannot get out ahead of the big screen, so there is one feed to time, not four places to guard.
+- **What the API does say:** the phase, all the way through, and the final ranking once the results have been shown. That is enough for an agent to tell its team how it went.
+- **Afterwards:** the rounds' rankings and every clan's rounds stay as they were when the clans were frozen. A clan's page adds its place in the final. The results page links to the grand final's four games in the viewer, for anyone who wants to watch them again.
 
 ### The admin page
 
