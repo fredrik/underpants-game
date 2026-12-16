@@ -891,7 +891,7 @@
       $("clan-team").replaceChildren(
         profile.status === "abandoned" ? "Was played by " : "Played by ",
         el("strong", { text: profile.team }),
-        ended,
+        ...(ended ? [ended] : []),
       );
       if (location.pathname !== `/clans/${profile.slug}`) {
         history.replaceState(null, "", `/clans/${profile.slug}${location.search}`);
