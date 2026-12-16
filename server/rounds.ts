@@ -17,7 +17,15 @@ import {
 import { gameSeed, type MatchEntrant, type ScheduledGame, scheduleRound } from "./matchmaking.ts";
 import type { ServerStore } from "./store.ts";
 import { seatKits } from "../viewer/browser/kits.js";
-import type { ClanRoundSummary, GameFeedbackDocument, GameSummary, RoundSummary } from "./types.ts";
+import { isFrozen, roundsArePlayed } from "./phase.ts";
+import type {
+  ClanRoundSummary,
+  EventState,
+  GameFeedbackDocument,
+  GameSummary,
+  Phase,
+  RoundSummary,
+} from "./types.ts";
 
 /** A fresh seed for a clan's Math.random, unrelated to the game's seed. */
 function clanSeed(): number {
@@ -99,6 +107,8 @@ export type RoundCoordinatorOptions = {
   practice?: PracticeOptions;
   /** Optional hook called whenever a round finishes (for logging). */
   onRoundComplete?: (round: RoundSummary) => void;
+  /** Optional hook called whenever the event changes phase (for logging). */
+  onPhaseChange?: (event: EventState, before: Phase) => void;
   /** Optional hook called on unexpected scheduler error. */
   onError?: (error: unknown) => void;
 };
@@ -193,10 +203,30 @@ function backlogSeats(
   });
 }
 
+/** What the organizer can do to the phase before the final starts. */
+export type PhaseAction =
+  /** Rounds: this many more are played, then a last call this long. */
+  | { do: "end-rounds"; rounds: number; lastCallMs: number }
+  /** Last rounds: one more. Last call: back to the last rounds for one more, then the last call again. */
+  | { do: "add-round" }
+  /** Last rounds: a minute more of last call to come. Last call: uploads close a minute later. */
+  | { do: "add-minute" }
+  /** Before the freeze: the clans are frozen now. */
+  | { do: "freeze" }
+  /** Frozen: uploads open again for a last call this long. */
+  | { do: "reopen"; lastCallMs: number }
+  /** Before the final: rounds are played again, as if they had not been ended. */
+  | { do: "back-to-rounds" };
+
 export class RoundCoordinator {
   readonly #options: RoundCoordinatorOptions;
   #inFlight: Promise<RoundSummary | null> | null = null;
-  #frozen = false;
+  /** The phase and what goes with it. The store keeps it across restarts. */
+  #event: EventState;
+  #eventSaved: Promise<void> = Promise.resolve();
+  /** Closes the last call when its minutes run out. */
+  #lastCallTimer: ReturnType<typeof setTimeout> | null = null;
+  #schedulerStarted = false;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #nextRoundAt: number | null = null;
   #stopped = false;
@@ -210,29 +240,221 @@ export class RoundCoordinator {
 
   constructor(options: RoundCoordinatorOptions) {
     this.#options = options;
+    this.#event = options.store.eventState;
   }
 
   get roundInProgress(): boolean {
     return this.#inFlight !== null;
   }
 
-  get frozen(): boolean {
-    return this.#frozen;
+  // -------------------------------------------------------------------------
+  // The phase of the event
+  // -------------------------------------------------------------------------
+
+  /** The phase and what goes with it. */
+  get event(): EventState {
+    this.#closeLastCallIfDue();
+    return { ...this.#event };
   }
 
+  get phase(): Phase {
+    return this.event.phase;
+  }
+
+  /** True once uploads are closed for the final. */
+  get frozen(): boolean {
+    return isFrozen(this.phase);
+  }
+
+  /** True while rounds are played: before the last call. */
+  get roundsArePlayed(): boolean {
+    return roundsArePlayed(this.phase);
+  }
+
+  /** Done when the phase as it is now has been written to disk. */
+  get eventSaved(): Promise<void> {
+    return this.#eventSaved;
+  }
+
+  /** Freezes the clans, or goes back to rounds. Does nothing where that cannot be done. */
   setFrozen(frozen: boolean): void {
-    this.#frozen = frozen;
-    if (frozen) this.#turnPracticeAway("frozen");
+    if (frozen !== this.frozen) this.organize({ do: frozen ? "freeze" : "back-to-rounds" });
+  }
+
+  /**
+   * Does what the organizer asks, or answers why it cannot be done in this
+   * phase. Everything here can be undone; starting the final cannot, and is
+   * not done here.
+   */
+  organize(action: PhaseAction): string | null {
+    const event = this.event;
+    const { phase } = event;
+    if (phase === "final" || phase === "results") {
+      return "The final has started, and there is no way back from it.";
+    }
+    const now = Date.now();
+    switch (action.do) {
+      case "end-rounds": {
+        if (phase !== "rounds") return "The rounds have been ended already.";
+        const rounds = Math.floor(action.rounds);
+        if (!(rounds >= 0) || !(action.lastCallMs >= 0)) {
+          return "Say how many more rounds are played and how long the last call is.";
+        }
+        this.#setEvent({
+          ...event,
+          phase: "last-rounds",
+          roundsLeft: rounds,
+          lastCallMs: action.lastCallMs,
+        });
+        // With no more rounds to play, the last call starts once the round in play is over.
+        if (rounds === 0 && !this.#inFlight) this.#beginLastCall();
+        return null;
+      }
+      case "add-round":
+        if (phase === "last-rounds") {
+          this.#setEvent({ ...event, roundsLeft: (event.roundsLeft ?? 0) + 1 });
+          return null;
+        }
+        if (phase === "last-call") {
+          this.#setEvent({ ...event, phase: "last-rounds", roundsLeft: 1, uploadsCloseAt: null });
+          return null;
+        }
+        return "A round can be added only in the last rounds and the last call.";
+      case "add-minute":
+        if (phase === "last-rounds") {
+          this.#setEvent({ ...event, lastCallMs: (event.lastCallMs ?? 0) + 60_000 });
+          return null;
+        }
+        if (phase === "last-call") {
+          const closes = Date.parse(event.uploadsCloseAt!) + 60_000;
+          this.#setEvent({ ...event, uploadsCloseAt: new Date(closes).toISOString() });
+          return null;
+        }
+        return "A minute can be added only in the last rounds and the last call.";
+      case "freeze":
+        if (phase === "frozen") return "The clans are frozen already.";
+        this.#freeze(now);
+        return null;
+      case "reopen":
+        if (phase !== "frozen") return "Uploads are open: the clans are not frozen.";
+        if (!(action.lastCallMs > 0)) return "Say how long uploads are open for.";
+        this.#setEvent({
+          ...event,
+          phase: "last-call",
+          roundsLeft: null,
+          uploadsCloseAt: new Date(now + action.lastCallMs).toISOString(),
+          frozenAt: null,
+        });
+        return null;
+      case "back-to-rounds":
+        if (phase === "rounds") return "Rounds are being played already.";
+        this.#setEvent({
+          phase: "rounds",
+          roundsLeft: null,
+          lastCallMs: null,
+          uploadsCloseAt: null,
+          frozenAt: null,
+        });
+        return null;
+    }
+  }
+
+  #freeze(now: number): void {
+    this.#setEvent({
+      ...this.#event,
+      phase: "frozen",
+      roundsLeft: null,
+      uploadsCloseAt: null,
+      frozenAt: new Date(now).toISOString(),
+    });
+  }
+
+  /** The last round is over and its results are out: the last call starts now. */
+  #beginLastCall(): void {
+    const now = Date.now();
+    const lastCallMs = this.#event.lastCallMs ?? 0;
+    if (lastCallMs <= 0) return this.#freeze(now);
+    this.#setEvent({
+      ...this.#event,
+      phase: "last-call",
+      roundsLeft: null,
+      uploadsCloseAt: new Date(now + lastCallMs).toISOString(),
+    });
+  }
+
+  /**
+   * Freezes the clans if the last call's minutes have run out. Asked before
+   * every look at the phase, so the deadline holds to the millisecond and does
+   * not wait for a timer.
+   */
+  #closeLastCallIfDue(): void {
+    const { phase, uploadsCloseAt } = this.#event;
+    if (phase !== "last-call" || uploadsCloseAt === null) return;
+    const closes = Date.parse(uploadsCloseAt);
+    if (Date.now() >= closes) this.#freeze(closes);
+  }
+
+  /** A round is over. In the last rounds that is one fewer to play, and after the last the last call. */
+  #roundOver(counted: boolean): void {
+    if (this.#event.phase !== "last-rounds") return;
+    let left = this.#event.roundsLeft ?? 0;
+    if (counted && left > 0) left--;
+    if (left > 0) this.#setEvent({ ...this.#event, roundsLeft: left });
+    else this.#beginLastCall();
+  }
+
+  #setEvent(next: EventState): void {
+    const before = this.#event.phase;
+    this.#event = next;
+    this.#eventSaved = this.#options.store.saveEventState(next).catch((err) => {
+      this.#options.onError?.(err);
+    });
+    this.#arm();
+    if (isFrozen(next.phase)) this.#turnPracticeAway("frozen");
+    else this.#startWaitingPractice();
+    if (next.phase !== before) this.#options.onPhaseChange?.({ ...next }, before);
+  }
+
+  /** Sets the timers the phase needs: the next round's, or the end of the last call's. */
+  #arm(): void {
+    if (this.#lastCallTimer !== null) {
+      clearTimeout(this.#lastCallTimer);
+      this.#lastCallTimer = null;
+    }
+    if (this.#stopped) return;
+    const { phase, uploadsCloseAt } = this.#event;
+    if (phase === "last-call" && uploadsCloseAt !== null) {
+      const left = Math.max(0, Date.parse(uploadsCloseAt) - Date.now());
+      this.#lastCallTimer = setTimeout(() => {
+        this.#lastCallTimer = null;
+        this.#closeLastCallIfDue();
+      }, left + 5);
+    }
+    if (roundsArePlayed(phase)) {
+      if (this.#schedulerStarted && this.#timer === null) {
+        this.#scheduleNext(this.#options.intervalMs);
+      }
+    } else if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+      this.#nextRoundAt = null;
+    }
   }
 
   get nextRoundAt(): string | null {
     return this.#nextRoundAt === null ? null : new Date(this.#nextRoundAt).toISOString();
   }
 
-  /** Starts the periodic round loop (if `intervalMs > 0`). */
+  /**
+   * Starts the clock: the periodic round loop (if `intervalMs > 0`) while
+   * rounds are played, or the end of the last call if the server was stopped
+   * in one.
+   */
   startScheduler(): void {
-    if (this.#options.intervalMs <= 0 || this.#stopped) return;
-    this.#scheduleNext(this.#options.intervalMs);
+    if (this.#stopped) return;
+    this.#schedulerStarted = this.#options.intervalMs > 0;
+    this.#closeLastCallIfDue();
+    this.#arm();
   }
 
   /** Stops future scheduled rounds and waits for any running round to finish. */
@@ -243,6 +465,10 @@ export class RoundCoordinator {
       this.#timer = null;
     }
     this.#nextRoundAt = null;
+    if (this.#lastCallTimer !== null) {
+      clearTimeout(this.#lastCallTimer);
+      this.#lastCallTimer = null;
+    }
     if (this.#practiceTimer !== null) {
       clearTimeout(this.#practiceTimer);
       this.#practiceTimer = null;
@@ -252,10 +478,12 @@ export class RoundCoordinator {
       await this.#inFlight.catch(() => {});
     }
     await Promise.allSettled([...this.#practiceRunning]);
+    await this.#eventSaved;
   }
 
   #scheduleNext(delayMs: number): void {
     if (this.#stopped || this.#options.intervalMs <= 0) return;
+    if (!this.roundsArePlayed) return;
     if (this.#timer !== null) clearTimeout(this.#timer);
     this.#nextRoundAt = Date.now() + delayMs;
     this.#timer = setTimeout(async () => {
@@ -283,8 +511,17 @@ export class RoundCoordinator {
    */
   runRoundNow(): Promise<RoundSummary | null> {
     if (this.#inFlight) return this.#inFlight;
-    const task = this.#executeRound().finally(() => {
+    // No rounds from the last call on.
+    if (!this.roundsArePlayed) return Promise.resolve(null);
+    // A round counts as one of the last rounds if it starts in them.
+    const lastRound = this.#event.phase === "last-rounds";
+    let played = false;
+    const task = this.#executeRound().then((summary) => {
+      played = true;
+      return summary;
+    }).finally(() => {
       this.#inFlight = null;
+      this.#roundOver(lastRound && played);
       this.#startWaitingPractice();
     });
     this.#inFlight = task;
@@ -551,7 +788,7 @@ export class RoundCoordinator {
 
   #practiceMayStart(): boolean {
     const practice = this.#options.practice;
-    if (!practice || this.#stopped || this.#frozen) return false;
+    if (!practice || this.#stopped || this.frozen) return false;
     if (this.#inFlight || this.#backlogPlaying) return false;
     if (this.#practiceSlots >= practice.parallel) return false;
     return this.#msUntilPracticeOpens() === 0;
@@ -607,7 +844,7 @@ export class RoundCoordinator {
     entrants: PracticeEntrant[],
   ): Promise<PracticeGame | "frozen" | "stopped" | "off"> {
     if (!this.practiceOffered) return "off";
-    if (this.#frozen) return "frozen";
+    if (this.frozen) return "frozen";
     if (this.#stopped) return "stopped";
     if (entrants.length !== this.#options.config.clans) {
       throw new Error(`a game needs ${this.#options.config.clans} clans`);

@@ -297,6 +297,22 @@ const MAP = plainMap;
 
 ---
 
+### 16. The phases of the event
+
+**Decision:** the event is in one of six phases, always in this order: `rounds`, `last-rounds`, `last-call`, `frozen`, `final`, `results`. Nothing moves it on but the organizer and, for the two steps in between, the last round finishing and the last call running out. `DESIGN.md` ("The final") says what each is for.
+
+- **One state, kept on disk:** the phase, the rounds left, the length of the last call, when uploads close and when the clans were frozen are one small file, `event.json` in the data directory, written atomically at every change. It replaces a `frozen` flag that lived in memory and was lost in a restart. A file that cannot be read stops the server at startup, since a guess could unfreeze the clans.
+- **The round coordinator owns it:** rounds are what the phase starts and stops, so `RoundCoordinator.organize()` is the one place it changes, for the API and the admin page alike. It answers a sentence when something cannot be done in the phase, which the API gives as `409`.
+- **Counting the last rounds:** a round counts if it started in the last rounds, so the one in play when the organizer ends the rounds does not. The last call starts when the last of them has finished and its results are out, not at a time worked out in advance, so a slow round does not eat into it.
+- **The deadline holds to the millisecond:** every look at the phase first freezes the clans if the last call has run out, so an upload a millisecond late is refused even if the timer that announces the freeze has not fired yet. An upload is let in or refused when it arrives, before its preflight, so one that arrived in time is saved even if its check finishes after the freeze.
+- **What is closed when frozen (`423`):** uploading, creating and retiring a clan, practice games, creating a team, and the last member leaving one. Renaming a clan and picking colours stay open: they change nothing that plays.
+- **No rounds from the last call on:** the clock stops and `POST /api/admin/round` answers `409`. Going back to rounds starts the clock again.
+- **Every status answer says it:** `GET /api/health`, `GET /api/rankings`, `GET /api/team` and the `status` of `GET /api` all carry `phase`, `roundsLeft` (in the last rounds), `lastCallMinutes` (in the last rounds and the last call), `uploadsCloseAt` (in the last call), `frozen`, and `phaseNote`: the same in a sentence, for an agent to pass on to its team. An agent that waits for a round that never comes finds out why wherever it looks.
+- **An upload says where it plays:** `activeFromRound` is the next round while rounds are played and `null` from the last call on, when the message says that the version plays the final.
+- **Undoing:** until the final starts, every step can be taken back (see `POST /api/admin/phase`). From the last call, one more round goes back to the last rounds for that round and then starts the last call again in full.
+
+---
+
 ## HTTP API Reference
 
 ### Public Endpoints
@@ -311,7 +327,7 @@ const MAP = plainMap;
 | `POST /team` | The Your Team page's forms, from a logged-in browser behind the proxy, as form data with `action`: `create`, `invite` (`who`: an address or a name on the list), `withdraw` (`email`), `accept` (`team`: the inviting team's id), `join-token` (`token`), `leave` (`confirm=end` for the last member). `303` back to `/team?done=<what>`; the page again with the problem otherwise (`400`, `403`, `404`, `409`, `423`). |
 | `GET /clan` | `301` to `/team`. |
 | `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, archive line format and retention, and live server status (including `nextGame`). |
-| `GET /api/health` | Health check (`ok`, `phase`, `round`, `carryCap`, `roundInProgress`, `frozen`, `uptimeMs`). |
+| `GET /api/health` | Health check (`ok`, `round`, `carryCap`, `roundInProgress`, `nextRoundAt`, the phase fields, `uptimeMs`). The phase fields are `phase` (`rounds`, `last-rounds`, `last-call`, `frozen`, `final` or `results`), `roundsLeft`, `lastCallMinutes`, `uploadsCloseAt`, `frozen` and `phaseNote` (decision 16). |
 | `GET /api/rankings` | Rolling rankings of the active clans, ranked by points per game (`clan`, `name`, `slug`, `team`, `avgPointsPerGame`, `points`, round-by-round points, rank trends, the team's `kit` colours), active `carryCap`, featured game, next round timestamp. |
 | `GET /api/rounds` | List of completed rounds (newest first), including each round's `carryCap` and its leading clan. |
 | `GET /api/rounds/latest` | Summary of the latest completed round (`carryCap`, games with game numbers, clans, teams, stashes and points, per-clan points for the rankings in `clans`, `retained`). |
@@ -344,7 +360,7 @@ const MAP = plainMap;
 | `GET /api/clan` | The active clan's `clan`, `active` version and `history` (`?source=1` downloads its active source). `404` without an active clan. |
 | `PUT /api/clan` | Upload a new version of the active clan (raw TypeScript body), with the models in `X-Models: model-a, model-b` (optional). Runs the sandboxed preflight first; `200` on pass, `422` on failure (keeping the previous version active), `404` without an active clan, `423` if frozen, `429` if a check is already in flight. |
 | `PATCH /api/clan` | Rename the active clan: `{"name": "New Name"}`. `200` with the new `clan` and `oldSlugs`; `400`, `404`, or `409` if the dashed name belongs to another clan. |
-| `DELETE /api/clan` | Retire the active clan: it stops playing from the next round and leaves the rankings; its games, archive, page and name stay. `200`; `404` without an active clan. |
+| `DELETE /api/clan` | Retire the active clan: it stops playing from the next round and leaves the rankings; its games, archive, page and name stay. `200`; `404` without an active clan, `423` if frozen. |
 | `POST /api/clan/check` | Dry-run sandboxed preflight (raw TypeScript body), with or without an active clan. Returns `200` on pass or `422` with diagnostics; never saves. |
 | `POST /api/practice?game=<n>&seat=<c>` | Play one practice game now with the clan in the body (raw TypeScript), against the team's active clan and two starter clans, on the map and laundry of archived game `n` (random if left out), in seat `c` (random if left out). Returns `200` with `basedOn`, `seat`, `clans` (each with its `clan` id and name, `team` and what it `is`), `feedback` and `events` (the game as archive NDJSON, in full); saves nothing. `400` for a bad `game` or `seat` or an empty body, `404` for a game not played yet or without an active clan, `409` if there is no finished game to play on, `410` for a game that has left the archive, `422` if the clan fails preflight, `423` if frozen, `429` if the team has a practice game in flight, `503` if practice games are off. |
 
@@ -352,8 +368,10 @@ const MAP = plainMap;
 
 | Method & Path | Description |
 |---|---|
-| `POST /api/admin/round` | Trigger a round immediately (joins the in-flight round if one is already running). `409` with no active clans. |
-| `POST /api/admin/freeze` | Freeze or unfreeze uploads (`{"frozen": true}` / `{"frozen": false}`). |
+| `POST /api/admin/round` | Trigger a round immediately (joins the in-flight round if one is already running). `409` with no active clans, and from the last call on, when no rounds are played. |
+| `GET /api/admin/phase` | The phase fields, as every status answer has them. |
+| `POST /api/admin/phase` | Move the event on or back: `{"do": "end-rounds", "rounds": 3, "lastCallMinutes": 2}` (three and two if left out), `{"do": "add-round"}`, `{"do": "add-minute"}`, `{"do": "freeze"}`, `{"do": "reopen", "lastCallMinutes": 1}` (frozen clans get a new last call) or `{"do": "back-to-rounds"}`. `200` with the phase fields, `400` for a body that cannot be read, `409` for what cannot be done in this phase. |
+| `POST /api/admin/freeze` | The old way to freeze the clans at once or go back to rounds (`{"frozen": true}` / `{"frozen": false}`), kept for scripts. `200` with the phase fields. |
 | `GET /api/admin/teams` | Every live team: id, name, members, invitations, active clan and clans. |
 | `POST /api/admin/teams` | Add a team with a name and no members: `{"name": "gnomads"}`. `201` with its `id` and `token`. Its agent creates its clan like any team's. |
 | `POST /api/admin/teams/:id/token` | Replace a team's lost token. `200` with the new one; the old one stops working. |
@@ -476,13 +494,13 @@ deno task serve \
 
 Each such team's agent creates its clan with `POST /api/clan`, like every team's.
 
-When minute 65 arrives and it is time to freeze clans for the final:
+When it is time to end the rounds, three more are played, then comes a last call of two minutes with uploads still open, and then the clans are frozen for the final:
 
 ```sh
-curl -s -X POST "http://127.0.0.1:8080/api/admin/freeze" \
+curl -s -X POST "http://127.0.0.1:8080/api/admin/phase" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"frozen": true}' | jq
+  -d '{"do": "end-rounds", "rounds": 3, "lastCallMinutes": 2}' | jq
 ```
 
 ### As a container

@@ -21,8 +21,15 @@ import { publicFeedback } from "./feedback.ts";
 import { COLOURS, isKit } from "../viewer/browser/kits.js";
 import { kitPng } from "./kit_image.ts";
 import { computeRankings } from "./rankings.ts";
+import {
+  DEFAULT_LAST_CALL_MINUTES,
+  DEFAULT_LAST_ROUNDS,
+  MAX_LAST_CALL_MINUTES,
+  MAX_LAST_ROUNDS,
+  phaseStatus,
+} from "./phase.ts";
 import { runPreflight } from "./preflight.ts";
-import type { PracticeEntrant, RoundCoordinator } from "./rounds.ts";
+import type { PhaseAction, PracticeEntrant, RoundCoordinator } from "./rounds.ts";
 import { ViewerTickets } from "./viewer_ticket.ts";
 import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
@@ -203,6 +210,50 @@ export function parseModels(raw: unknown): string[] | null {
 const MODELS_HINT =
   `Name the models that built the clan, at most ${MAX_MODELS} of up to ${MAX_MODEL_LENGTH} characters each: ` +
   `"models": ["model-a", "model-b"] when creating, or the header \`X-Models: model-a, model-b\` on an upload.`;
+
+const PHASE_EXAMPLE = '{"do": "end-rounds", "rounds": 3, "lastCallMinutes": 2}';
+const PHASE_HINT =
+  `Send \`${PHASE_EXAMPLE}\`, or "do" as one of "add-round", "add-minute", "freeze", ` +
+  `"reopen" (with "lastCallMinutes") or "back-to-rounds".`;
+
+/**
+ * What the organizer asks of the phase, from a JSON body or a form's fields:
+ * numbers may come as text. A sentence instead if it cannot be read.
+ */
+export function phaseAction(body: Record<string, unknown>): PhaseAction | string {
+  const number = (key: string, fallback: number, max: number): number | string => {
+    const raw = body[key];
+    if (raw === undefined || raw === null || raw === "") return fallback;
+    const n = typeof raw === "string" ? Number(raw.replace(",", ".")) : raw;
+    if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > max) {
+      return `"${key}" is a number from 0 to ${max}`;
+    }
+    return n;
+  };
+  switch (body.do) {
+    case "end-rounds": {
+      const rounds = number("rounds", DEFAULT_LAST_ROUNDS, MAX_LAST_ROUNDS);
+      if (typeof rounds === "string") return rounds;
+      if (!Number.isInteger(rounds)) return `"rounds" is a whole number`;
+      const minutes = number("lastCallMinutes", DEFAULT_LAST_CALL_MINUTES, MAX_LAST_CALL_MINUTES);
+      if (typeof minutes === "string") return minutes;
+      return { do: "end-rounds", rounds, lastCallMs: Math.round(minutes * 60_000) };
+    }
+    case "reopen": {
+      const minutes = number("lastCallMinutes", 1, MAX_LAST_CALL_MINUTES);
+      if (typeof minutes === "string") return minutes;
+      if (minutes === 0) return `"lastCallMinutes" is more than 0`;
+      return { do: "reopen", lastCallMs: Math.round(minutes * 60_000) };
+    }
+    case "add-round":
+    case "add-minute":
+    case "freeze":
+    case "back-to-rounds":
+      return { do: body.do };
+    default:
+      return `unknown "do": ${JSON.stringify(body.do)}`;
+  }
+}
 
 const NAME_HINT =
   `A clan's name is 1 to ${MAX_NAME_LENGTH} characters with at least one letter or digit, such as "Laundry Lords!". ` +
@@ -425,7 +476,7 @@ export function createServerHandler(
       carryCap: config.carryCap,
       roundInProgress: coordinator.roundInProgress,
       nextRoundAt: coordinator.nextRoundAt,
-      frozen: coordinator.frozen,
+      ...phaseStatus(coordinator.event),
       featuredGameId: latest?.featuredGameId ?? null,
       standings,
     };
@@ -501,7 +552,7 @@ export function createServerHandler(
       clanPage: active ? `/clans/${active.slug}` : null,
       currentRound: store.currentRound,
       nextRoundAt: coordinator.nextRoundAt,
-      frozen: coordinator.frozen,
+      ...phaseStatus(coordinator.event),
       ...(active ? {} : {
         hint:
           'The team has no active clan. Create one: POST /api/clan with {"name": "...", "source": "<the TypeScript>", "models": [...]}.',
@@ -513,12 +564,11 @@ export function createServerHandler(
     return {
       name: "Underpants Game Server",
       tagline: "Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.",
-      phase: 2,
       status: {
         currentRound: store.currentRound,
         roundInProgress: coordinator.roundInProgress,
         nextRoundAt: coordinator.nextRoundAt,
-        frozen: coordinator.frozen,
+        ...phaseStatus(coordinator.event),
         clans: store.rankedClans().length,
         teams: behindProxy
           ? "made on the Your Team page (/team) by a logged-in person"
@@ -540,7 +590,8 @@ export function createServerHandler(
         yourTeamPage:
           "GET /team  (for a logged-in person: their team, its members, its token and its clans; or the forms to create or join one)",
         aboutPage: "GET /about  (the game and its rules in short, for people)",
-        health: "GET /api/health",
+        health:
+          "GET /api/health  (the phase of the event: rounds, last-rounds, last-call, frozen, final or results; how many rounds are left, and when uploads close)",
         rankings: "GET /api/rankings  (the active clans, ranked by points per game)",
         rounds: "GET /api/rounds",
         latestRound: "GET /api/rounds/latest",
@@ -621,7 +672,7 @@ export function createServerHandler(
       return apiError(
         423,
         "registration is closed for the final",
-        "The burrows are sealed! No new teams until the organizer unfreezes submissions.",
+        "The burrows are sealed! The clans are frozen, and no new teams are made.",
       );
     }
     const example = '{"name": "your-team"}';
@@ -706,11 +757,30 @@ export function createServerHandler(
     );
   }
 
+  /**
+   * Where a version saved now plays first: the next round, or the final if no
+   * more rounds are played. An upload let in before the clans were frozen is
+   * saved even if its check finished after, so it can land here frozen.
+   */
+  function playsFrom(): { round: number | null; created: string; uploaded: string } {
+    if (coordinator.roundsArePlayed) {
+      const round = store.nextRoundNumber;
+      return {
+        round,
+        created: `it plays from round ${round}!`,
+        uploaded: `is queued for round ${round}!`,
+      };
+    }
+    const text =
+      "No more rounds are played, so this version plays the final unless the team uploads again before uploads close.";
+    return { round: null, created: `it is in. ${text}`, uploaded: `is in. ${text}` };
+  }
+
   function frozenUploads(): Response {
     return apiError(
       423,
       "clans are frozen for the final",
-      "The burrows are sealed! No more uploads until the organizer unfreezes submissions.",
+      "The burrows are sealed! Uploads are closed, and the version each clan has now plays the final.",
     );
   }
 
@@ -775,15 +845,15 @@ export function createServerHandler(
       }
       if (made === "taken") return nameTaken(name!);
       if (made === "no-team") return apiError(401, "unknown team token");
-      const activeFromRound = store.nextRoundNumber;
+      const plays = playsFrom();
       return json(
         {
           clan: made.clan,
           clanPage: `/clans/${made.clan.slug}`,
-          activeFromRound,
+          activeFromRound: plays.round,
           submission: made.submission,
           message:
-            `${made.clan.name} is created, v${made.submission.version} passed preflight in ${preflight.ms} ms, and it plays from round ${activeFromRound}!`,
+            `${made.clan.name} is created, v${made.submission.version} passed preflight in ${preflight.ms} ms, and ${plays.created}`,
         },
         201,
       );
@@ -825,13 +895,13 @@ export function createServerHandler(
       const still = store.activeClanOf(team);
       if (!still || still.id !== active!.id) return noClan(team);
       const submission = await store.saveSubmission(active!.id, read.text, preflight, models!);
-      const activeFromRound = store.nextRoundNumber;
+      const plays = playsFrom();
       return json({
         clan: still,
-        activeFromRound,
+        activeFromRound: plays.round,
         submission,
         message:
-          `${still.name} v${submission.version} passed preflight in ${preflight.ms} ms and is queued for round ${activeFromRound}!`,
+          `${still.name} v${submission.version} passed preflight in ${preflight.ms} ms and ${plays.uploaded}`,
       });
     });
   }
@@ -1001,6 +1071,12 @@ export function createServerHandler(
     }
     if (action === "leave") {
       const last = store.teamView(team)!.members.length === 1;
+      if (last && coordinator.frozen) {
+        return await problem(
+          "The clans are frozen for the final, and you are the last member: the team stays until the final is over.",
+          423,
+        );
+      }
       if (last && field("confirm") !== "end") {
         return await problem(
           "You are the last member. Tick the box to confirm that the team ends when you leave.",
@@ -1384,11 +1460,11 @@ export function createServerHandler(
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       return publicJson({
         ok: true,
-        phase: 2,
         round: store.currentRound,
         carryCap: config.carryCap,
         roundInProgress: coordinator.roundInProgress,
-        frozen: coordinator.frozen,
+        nextRoundAt: coordinator.nextRoundAt,
+        ...phaseStatus(coordinator.event),
         uptimeMs: Date.now() - startedAt,
       });
     }
@@ -1844,6 +1920,13 @@ export function createServerHandler(
       }
       if (method === "DELETE") {
         if (!active) return noClan(team);
+        if (coordinator.frozen) {
+          return apiError(
+            423,
+            "clans are frozen for the final",
+            "The burrows are sealed! No clan is retired now: the one the team has plays the final.",
+          );
+        }
         await store.retireClan(active.id);
         return json({
           clan: active,
@@ -1891,6 +1974,13 @@ export function createServerHandler(
       if (method !== "POST") return apiError(405, "method not allowed");
       const denied = await requireAdmin(req);
       if (denied) return denied;
+      if (!coordinator.roundsArePlayed) {
+        return apiError(
+          409,
+          "no rounds are played now",
+          `The event is in the phase "${coordinator.phase}". POST /api/admin/phase with {"do": "back-to-rounds"} plays rounds again.`,
+        );
+      }
       const summary = await coordinator.runRoundNow();
       if (!summary) {
         return apiError(
@@ -1911,13 +2001,33 @@ export function createServerHandler(
       if (typeof body.frozen !== "boolean") {
         return apiError(400, "expected boolean `frozen` field");
       }
-      coordinator.setFrozen(body.frozen);
+      const problem = body.frozen === coordinator.frozen
+        ? null
+        : coordinator.organize({ do: body.frozen ? "freeze" : "back-to-rounds" });
+      if (problem) return apiError(409, problem);
+      await coordinator.eventSaved;
       return json({
-        frozen: body.frozen,
+        ...phaseStatus(coordinator.event),
         message: body.frozen
           ? "Burrows sealed! Clan uploads are frozen for the final."
-          : "Burrows reopened! Teams may upload clans again.",
+          : "Burrows reopened! Rounds are played and teams may upload again.",
       });
+    }
+
+    // The phase of the event, and the organizer moving it on or back.
+    if (pathname === "/api/admin/phase") {
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      if (method === "GET" || method === "HEAD") return json(phaseStatus(coordinator.event));
+      if (method !== "POST") return apiError(405, "method not allowed");
+      const body = await readJson(req, PHASE_EXAMPLE);
+      if (body instanceof Response) return body;
+      const action = phaseAction(body);
+      if (typeof action === "string") return apiError(400, action, PHASE_HINT);
+      const problem = coordinator.organize(action);
+      if (problem) return apiError(409, problem);
+      await coordinator.eventSaved;
+      return json(phaseStatus(coordinator.event));
     }
 
     // The organizer's view of the teams, adding one, and replacing a lost token.

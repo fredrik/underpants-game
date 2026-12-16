@@ -72,6 +72,8 @@ type ServerOptions = {
   clans?: boolean;
   /** Practice games side by side. 1 if left out, 0 for none. */
   practice?: number;
+  /** Milliseconds between rounds, played by the clock. Rounds only when asked for if left out. */
+  intervalMs?: number;
 };
 
 async function startTestServer(options: ServerOptions = {}): Promise<TestHarness> {
@@ -88,7 +90,7 @@ async function startTestServer(options: ServerOptions = {}): Promise<TestHarness
     budget: DEFAULT_BUDGET,
     references: [{ name: "house-starter", file: STARTER }],
     parallel: 4,
-    intervalMs: 0,
+    intervalMs: options.intervalMs ?? 0,
     seedBase: 101,
     backlog: {
       games: options.backlogGames ?? 0,
@@ -122,6 +124,7 @@ async function startTestServer(options: ServerOptions = {}): Promise<TestHarness
       await res.body?.cancel();
     }));
   }
+  if (options.intervalMs) coordinator.startScheduler();
   return {
     base,
     dataDir,
@@ -254,7 +257,7 @@ Deno.test("discovery, lobby HTML, playful headers, and public rules privacy", as
     const apiRes = await fetch(`${srv.base}/api`);
     assertEquals(apiRes.status, 200);
     const api = await apiRes.json();
-    assertEquals(api.phase, 2);
+    assertEquals(api.status.phase, "rounds");
     assertEquals(api.rules.size, FAST_CONFIG.size);
     // Internal laundry tuning stays a server detail, never leaked to contestants.
     assertEquals("laundry" in api.rules, false);
@@ -281,7 +284,7 @@ Deno.test("discovery, lobby HTML, playful headers, and public rules privacy", as
     // Accept: application/json on / returns the API index directly.
     const jsonRoot = await fetch(`${srv.base}/`, { headers: { accept: "application/json" } });
     assertEquals(jsonRoot.status, 200);
-    assertEquals((await jsonRoot.json()).phase, 2);
+    assertEquals((await jsonRoot.json()).status.phase, "rounds");
 
     const health = await fetch(`${srv.base}/api/health`);
     assertEquals((await health.json()).ok, true);
@@ -2837,5 +2840,390 @@ Deno.test("no practice game starts just before a round: it waits until the round
   } finally {
     await coordinator.stop();
     await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The phases of the event: rounds, last rounds, last call, frozen
+// ---------------------------------------------------------------------------
+
+const JSON_ADMIN = { ...ADMIN, "content-type": "application/json" };
+
+/** Asks the organizer's phase endpoint for something. */
+function organize(base: string, body: unknown) {
+  return getJson(`${base}/api/admin/phase`, {
+    method: "POST",
+    headers: JSON_ADMIN,
+    body: JSON.stringify(body),
+  });
+}
+
+async function phaseOf(base: string) {
+  return (await getJson(`${base}/api/rankings`)).body;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Waits until `done` answers true, looking every few milliseconds. */
+async function until(done: () => boolean | Promise<boolean>, what: string, ms = 20_000) {
+  const deadline = Date.now() + ms;
+  while (!(await done())) {
+    assert(Date.now() < deadline, `waited ${ms} ms for ${what}`);
+    await sleep(20);
+  }
+}
+
+Deno.test("the organizer ends the rounds: the last rounds, the last call, then the clans are frozen", async () => {
+  const srv = await startTestServer({ backlogGames: 1 });
+  try {
+    const start = await phaseOf(srv.base);
+    assertEquals(start.phase, "rounds");
+    assertEquals(start.frozen, false);
+    assertEquals(start.roundsLeft, null);
+    assertEquals(start.uploadsCloseAt, null);
+
+    // Only the organizer moves the event on.
+    const noToken = await fetch(`${srv.base}/api/admin/phase`, { method: "POST", body: "{}" });
+    assertEquals(noToken.status, 401);
+    await noToken.body?.cancel();
+    const wrong = await fetch(`${srv.base}/api/admin/phase`, {
+      method: "POST",
+      headers: { authorization: "Bearer tok-gnomads" },
+      body: "{}",
+    });
+    assertEquals(wrong.status, 403);
+    await wrong.body?.cancel();
+
+    // Two more rounds, then a last call of 0.6 seconds.
+    const ended = await organize(srv.base, { do: "end-rounds", rounds: 2, lastCallMinutes: 0.01 });
+    assertEquals(ended.status, 200);
+    assertEquals(ended.body.phase, "last-rounds");
+    assertEquals(ended.body.roundsLeft, 2);
+    assertEquals(ended.body.lastCallMinutes, 0.01);
+    assertStringIncludes(ended.body.phaseNote, "2 more rounds are played");
+    assertEquals((await organize(srv.base, { do: "end-rounds" })).status, 409);
+
+    // Rounds go on as usual, and an upload plays from the next one.
+    await runRound(srv.base);
+    assertEquals((await phaseOf(srv.base)).roundsLeft, 1);
+    const inRounds = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(inRounds.status, 200);
+    assertEquals((await inRounds.json()).activeFromRound, 2);
+    assertEquals((await teamOf(srv.base, "tok-gnomads")).phase, "last-rounds");
+    assertEquals((await getJson(`${srv.base}/api/health`)).body.roundsLeft, 1);
+
+    // The last of them starts the last call: no rounds, uploads and practice still open.
+    await runRound(srv.base);
+    const lastCall = await phaseOf(srv.base);
+    assertEquals(lastCall.phase, "last-call");
+    assertEquals(lastCall.frozen, false);
+    assertEquals(lastCall.roundsLeft, null);
+    assertEquals(lastCall.nextRoundAt, null);
+    const closes = Date.parse(lastCall.uploadsCloseAt);
+    assert(closes > Date.now() && closes <= Date.now() + 600, lastCall.uploadsCloseAt);
+    assertStringIncludes(lastCall.phaseNote, lastCall.uploadsCloseAt);
+
+    const noRound = await fetch(`${srv.base}/api/admin/round`, { method: "POST", headers: ADMIN });
+    assertEquals(noRound.status, 409);
+    assertStringIncludes((await noRound.json()).error, "no rounds are played");
+    assertEquals(await srv.coordinator.runRoundNow(), null);
+    assertEquals(srv.store.currentRound, 2);
+
+    // Given a minute more, so that the upload and the practice game below are in time.
+    assertEquals((await organize(srv.base, { do: "add-minute" })).status, 200);
+    const inLastCall = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(inLastCall.status, 200);
+    const saved = await inLastCall.json();
+    assertEquals(saved.activeFromRound, null);
+    assertStringIncludes(saved.message, "plays the final");
+    const practice = await practise(srv, "tok-gnomads", VALID_CLAN);
+    assertEquals(practice.status, 200);
+    await practice.body?.cancel();
+
+    // When its time is up the clans are frozen, with nobody having to say so.
+    assertEquals((await organize(srv.base, { do: "freeze" })).status, 200);
+    assertEquals((await organize(srv.base, { do: "reopen", lastCallMinutes: 0.002 })).status, 200);
+    assertEquals((await phaseOf(srv.base)).phase, "last-call");
+    await sleep(150);
+    const frozen = await phaseOf(srv.base);
+    assertEquals(frozen.phase, "frozen");
+    assertEquals(frozen.frozen, true);
+    assertEquals(frozen.uploadsCloseAt, null);
+    assertEquals(JSON.parse(await Deno.readTextFile(`${srv.dataDir}/event.json`)).phase, "frozen");
+
+    for (
+      const res of [
+        await upload(srv.base, "tok-gnomads", VALID_CLAN),
+        await practise(srv, "tok-gnomads", VALID_CLAN),
+        await fetch(`${srv.base}/api/clan`, {
+          method: "DELETE",
+          headers: { authorization: "Bearer tok-gnomads" },
+        }),
+        await createClan(srv.base, "tok-gnomads", "Too Late"),
+      ]
+    ) {
+      assertEquals(res.status, 423);
+      await res.body?.cancel();
+    }
+    // The clan that was not retired is the one that plays the final.
+    assertEquals((await teamOf(srv.base, "tok-gnomads")).clan.name, "gnomads");
+    assertEquals((await getJson(`${srv.base}/api/health`)).body.phase, "frozen");
+    assertEquals((await getJson(`${srv.base}/api`)).body.status.phase, "frozen");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a round already being played when the rounds are ended is not one of the last rounds", async () => {
+  const srv = await startTestServer();
+  try {
+    const { coordinator } = srv;
+    const running = coordinator.runRoundNow();
+    assertEquals(coordinator.organize({ do: "end-rounds", rounds: 1, lastCallMs: 60_000 }), null);
+    await running;
+    assertEquals(coordinator.event.phase, "last-rounds");
+    assertEquals(coordinator.event.roundsLeft, 1);
+    await coordinator.runRoundNow();
+    assertEquals(coordinator.phase, "last-call");
+
+    // With no more rounds asked for, the last call waits for the round in play.
+    assertEquals(coordinator.organize({ do: "back-to-rounds" }), null);
+    const second = coordinator.runRoundNow();
+    assertEquals(coordinator.organize({ do: "end-rounds", rounds: 0, lastCallMs: 60_000 }), null);
+    assertEquals(coordinator.event.phase, "last-rounds");
+    assertEquals(coordinator.event.roundsLeft, 0);
+    const beforeResults = Date.now();
+    await second;
+    assertEquals(coordinator.phase, "last-call");
+    // The last call is counted from when the round's results were out.
+    assert(Date.parse(coordinator.event.uploadsCloseAt!) >= beforeResults + 60_000);
+
+    // And with no round in play it starts at once; a last call of no length freezes.
+    assertEquals(coordinator.organize({ do: "back-to-rounds" }), null);
+    assertEquals(coordinator.organize({ do: "end-rounds", rounds: 0, lastCallMs: 0 }), null);
+    assertEquals(coordinator.phase, "frozen");
+    assert(coordinator.event.frozenAt !== null);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("until the final starts the organizer can add a round or a minute, freeze, reopen and go back", async () => {
+  const srv = await startTestServer();
+  try {
+    // Nothing to add to while rounds are simply being played.
+    for (const action of ["add-round", "add-minute", "reopen", "back-to-rounds"]) {
+      assertEquals((await organize(srv.base, { do: action })).status, 409, action);
+    }
+    // What cannot be read is a 400, with a hint.
+    for (
+      const body of [
+        {},
+        { do: "start-the-final" },
+        { do: "end-rounds", rounds: -1 },
+        { do: "end-rounds", rounds: 1.5 },
+        { do: "end-rounds", rounds: 1, lastCallMinutes: 999 },
+        { do: "reopen", lastCallMinutes: 0 },
+      ]
+    ) {
+      const res = await organize(srv.base, body);
+      assertEquals(res.status, 400, JSON.stringify(body));
+      assert(res.body.hint);
+    }
+    assertEquals((await phaseOf(srv.base)).phase, "rounds");
+
+    // Three rounds and two minutes unless said otherwise.
+    const ended = await organize(srv.base, { do: "end-rounds" });
+    assertEquals([ended.body.roundsLeft, ended.body.lastCallMinutes], [3, 2]);
+    const more = await organize(srv.base, { do: "add-round" });
+    assertEquals(more.body.roundsLeft, 4);
+    const longer = await organize(srv.base, { do: "add-minute" });
+    assertEquals(longer.body.lastCallMinutes, 3);
+
+    // Back to rounds, as if they had never been ended.
+    const back = await organize(srv.base, { do: "back-to-rounds" });
+    assertEquals([back.body.phase, back.body.roundsLeft, back.body.lastCallMinutes], [
+      "rounds",
+      null,
+      null,
+    ]);
+
+    // In the last call a minute more moves the deadline, and a round more goes back for one.
+    await organize(srv.base, { do: "end-rounds", rounds: 0, lastCallMinutes: 5 });
+    const first = await phaseOf(srv.base);
+    assertEquals(first.phase, "last-call");
+    const moved = await organize(srv.base, { do: "add-minute" });
+    assertEquals(Date.parse(moved.body.uploadsCloseAt) - Date.parse(first.uploadsCloseAt), 60_000);
+    const oneMore = await organize(srv.base, { do: "add-round" });
+    assertEquals([oneMore.body.phase, oneMore.body.roundsLeft, oneMore.body.uploadsCloseAt], [
+      "last-rounds",
+      1,
+      null,
+    ]);
+    await runRound(srv.base);
+    const again = await phaseOf(srv.base);
+    assertEquals(again.phase, "last-call");
+    // The last call starts over in full: the five minutes it was set to.
+    const left = Date.parse(again.uploadsCloseAt) - Date.now();
+    assert(left > 4.9 * 60_000 && left <= 5 * 60_000, String(left));
+
+    // Frozen now, then uploads open again for a while, then frozen by the old endpoint.
+    const frozen = await organize(srv.base, { do: "freeze" });
+    assertEquals(frozen.body.phase, "frozen");
+    assertEquals((await organize(srv.base, { do: "freeze" })).status, 409);
+    assertEquals((await organize(srv.base, { do: "add-minute" })).status, 409);
+    const reopened = await organize(srv.base, { do: "reopen", lastCallMinutes: 1 });
+    assertEquals(reopened.body.phase, "last-call");
+    const open = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(open.status, 200);
+    await open.body?.cancel();
+
+    const old = await getJson(`${srv.base}/api/admin/freeze`, {
+      method: "POST",
+      headers: JSON_ADMIN,
+      body: JSON.stringify({ frozen: true }),
+    });
+    assertEquals([old.status, old.body.phase, old.body.frozen], [200, "frozen", true]);
+    const thawed = await getJson(`${srv.base}/api/admin/freeze`, {
+      method: "POST",
+      headers: JSON_ADMIN,
+      body: JSON.stringify({ frozen: false }),
+    });
+    assertEquals([thawed.status, thawed.body.phase, thawed.body.frozen], [200, "rounds", false]);
+    await runRound(srv.base);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("an upload that reached the server before the freeze is saved, though its check finishes after", async () => {
+  const srv = await startTestServer();
+  try {
+    await organize(srv.base, { do: "end-rounds", rounds: 0, lastCallMinutes: 5 });
+    const before = (await teamOf(srv.base, "tok-gnomads")).phase;
+    assertEquals(before, "last-call");
+    const uploading = upload(srv.base, "tok-gnomads", VALID_CLAN);
+    // A second check is turned away while the first is running: the upload is in.
+    await until(async () => {
+      const probe = await fetch(`${srv.base}/api/clan/check`, {
+        method: "POST",
+        headers: { authorization: "Bearer tok-gnomads" },
+        body: VALID_CLAN,
+      });
+      await probe.body?.cancel();
+      return probe.status === 429;
+    }, "the upload's check to start");
+    assertEquals(srv.coordinator.organize({ do: "freeze" }), null);
+    const res = await uploading;
+    assertEquals(res.status, 200);
+    const body = await res.json();
+    assertEquals(body.submission.version, 2);
+    assertEquals(body.activeFromRound, null);
+    const late = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(late.status, 423);
+    await late.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a restart picks the event up in the phase it was in", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-phase-" });
+  try {
+    let srv = await startTestServer({ dir: dataDir });
+    await organize(srv.base, { do: "end-rounds", rounds: 2, lastCallMinutes: 0.01 });
+    await runRound(srv.base);
+    await srv.close();
+
+    // In the last rounds: the same number are still to be played.
+    srv = await startTestServer({ dir: dataDir, clans: false });
+    let now = await phaseOf(srv.base);
+    assertEquals([now.phase, now.roundsLeft, now.lastCallMinutes], ["last-rounds", 1, 0.01]);
+    await runRound(srv.base);
+    assertEquals((await organize(srv.base, { do: "add-minute" })).status, 200);
+    const closes = (await phaseOf(srv.base)).uploadsCloseAt;
+    await srv.close();
+
+    // In the last call: it counts down to the same deadline.
+    srv = await startTestServer({ dir: dataDir, clans: false });
+    now = await phaseOf(srv.base);
+    assertEquals([now.phase, now.uploadsCloseAt], ["last-call", closes]);
+    assertEquals((await organize(srv.base, { do: "freeze" })).status, 200);
+    assertEquals((await organize(srv.base, { do: "reopen", lastCallMinutes: 0.002 })).status, 200);
+    await srv.close();
+    await sleep(150);
+
+    // Stopped through the end of the last call: the clans are frozen, as of when it ended.
+    srv = await startTestServer({ dir: dataDir, clans: false });
+    now = await phaseOf(srv.base);
+    assertEquals(now.phase, "frozen");
+    const res = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(res.status, 423);
+    await res.body?.cancel();
+    await srv.close();
+
+    // A file that cannot be read stops the server, since guessing could unfreeze the clans.
+    await Deno.writeTextFile(`${dataDir}/event.json`, '{"phase": "afterparty"}');
+    let error: unknown = null;
+    try {
+      await ServerStore.open(dataDir, []);
+    } catch (err) {
+      error = err;
+    }
+    assert(error instanceof Error && error.message.includes("event.json"), String(error));
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("the clock plays the last rounds and then stops, and starts again when the organizer goes back", async () => {
+  const srv = await startTestServer({ intervalMs: 150, practice: 0 });
+  try {
+    const { coordinator, store } = srv;
+    assert(coordinator.nextRoundAt !== null);
+    await until(() => store.currentRound >= 1, "the first round");
+    assertEquals(coordinator.organize({ do: "end-rounds", rounds: 1, lastCallMs: 300 }), null);
+    await until(() => coordinator.phase !== "last-rounds", "the last round");
+    // A round in play when the rounds were ended is not counted, so one or two more were played.
+    const played = store.currentRound;
+    assertEquals(coordinator.phase, "last-call");
+    assertEquals(coordinator.nextRoundAt, null);
+    assertEquals(coordinator.roundInProgress, false);
+
+    // The last call runs out on its own, and no round is played in it or after it.
+    await until(() => coordinator.event.phase === "frozen", "the freeze", 2000);
+    await sleep(400);
+    assertEquals(store.currentRound, played);
+    assertEquals(coordinator.nextRoundAt, null);
+
+    assertEquals(coordinator.organize({ do: "back-to-rounds" }), null);
+    assert(coordinator.nextRoundAt !== null);
+    await until(() => store.currentRound > played, "a round after going back");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("after the freeze the last member cannot leave, so the final keeps its teams", async () => {
+  const srv = await startTestServer({ teams: [], behindProxy: true });
+  try {
+    const created = await teamForm(srv.base, "anna@example.com", { action: "create" });
+    assertEquals(created.status, 303);
+    await created.body?.cancel();
+    srv.coordinator.setFrozen(true);
+    const leave = await teamForm(srv.base, "anna@example.com", { action: "leave", confirm: "end" });
+    assertEquals(leave.status, 423);
+    assertStringIncludes(await leave.text(), "frozen for the final");
+    assert(srv.store.teamOfMember("anna@example.com") !== null);
+
+    srv.coordinator.setFrozen(false);
+    const left = await teamForm(srv.base, "anna@example.com", { action: "leave", confirm: "end" });
+    assertEquals(left.status, 303);
+    await left.body?.cancel();
+    assertEquals(srv.store.teamOfMember("anna@example.com"), null);
+  } finally {
+    await srv.close();
   }
 });

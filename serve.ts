@@ -13,6 +13,7 @@ import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
 import { patternLaundry } from "./engine/pattern/laundry.ts";
 import { plainMap, RoundCoordinator } from "./server/rounds.ts";
+import { phaseStatus } from "./server/phase.ts";
 import { Players } from "./server/players.ts";
 import { DEFAULT_RETAIN_ROUNDS, ServerStore } from "./server/store.ts";
 import type { TeamConfig } from "./server/types.ts";
@@ -271,6 +272,9 @@ const coordinator = new RoundCoordinator({
       }s — leader: ${leadText}, featured: ${round.featuredGameId}`,
     );
   },
+  onPhaseChange(event, before) {
+    console.log(`[phase] ${before} -> ${event.phase}: ${phaseStatus(event).phaseNote}`);
+  },
   onError(err) {
     console.error("[scheduler error]", err);
   },
@@ -304,8 +308,8 @@ async function createDemoClans(base: string): Promise<void> {
         body: JSON.stringify({ name: team.name, source, models: [] }),
       }),
     );
-    // 409: it has its clan from an earlier start.
-    if (res.status !== 201 && res.status !== 409) {
+    // 409: it has its clan from an earlier start. 423: the clans were frozen then.
+    if (res.status !== 201 && res.status !== 409 && res.status !== 423) {
       console.error(`  demo team ${team.name} could not create its clan: ${await res.text()}`);
     } else {
       await res.body?.cancel();
@@ -339,6 +343,7 @@ const server = Deno.serve(
             : "off"
         }`,
       );
+      console.log(`  phase:    ${coordinator.phase}`);
       if (usingDemoTeams) {
         console.log("  demo teams:");
         for (const t of teams) console.log(`    - ${t.name}  (token: ${t.token})`);

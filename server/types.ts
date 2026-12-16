@@ -214,8 +214,42 @@ export type RankingEntry = {
   kit?: KitColours;
 };
 
+/**
+ * Where the event is. The organizer moves it on by hand, always in this order:
+ * rounds, last rounds, last call, frozen, the final, results.
+ */
+export type Phase = "rounds" | "last-rounds" | "last-call" | "frozen" | "final" | "results";
+
+/** The phase and what goes with it, as kept in the data directory. */
+export type EventState = {
+  phase: Phase;
+  /** In the last rounds: how many are still to be played. */
+  roundsLeft: number | null;
+  /** From the last rounds on: how long the last call is, in milliseconds. */
+  lastCallMs: number | null;
+  /** In the last call: when uploads close. */
+  uploadsCloseAt: string | null;
+  /** Once frozen: when the clans were frozen. */
+  frozenAt: string | null;
+};
+
+/** The phase as every status answer of the API gives it. */
+export type PhaseStatus = {
+  phase: Phase;
+  /** In the last rounds: how many are still to be played. Null otherwise. */
+  roundsLeft: number | null;
+  /** In the last rounds and the last call: how many minutes the last call is. */
+  lastCallMinutes: number | null;
+  /** In the last call: when uploads close. Null otherwise. */
+  uploadsCloseAt: string | null;
+  /** True once uploads are closed for the final. */
+  frozen: boolean;
+  /** The same in a sentence, for an agent to pass on to its team. */
+  phaseNote: string;
+};
+
 /** Current rolling rankings plus round clock metadata. */
-export type RankingsSnapshot = {
+export type RankingsSnapshot = PhaseStatus & {
   currentRound: number;
   windowRounds: number;
   roundsIncluded: number[];
@@ -223,7 +257,6 @@ export type RankingsSnapshot = {
   carryCap: number;
   roundInProgress: boolean;
   nextRoundAt: string | null;
-  frozen: boolean;
   featuredGameId: string | null;
   standings: RankingEntry[];
 };
