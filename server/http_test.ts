@@ -2327,6 +2327,10 @@ Deno.test("the about page tells the game and its rules with the server's numbers
     assertStringIncludes(html, "for 13 turns");
     assertStringIncludes(html, "up to 2 underpants");
     assertStringIncludes(html, "over the last 5 rounds");
+    // How the day ends: the last rounds, the last call, the freeze and the two-stage final.
+    assertStringIncludes(html, "the organizer ends the rounds");
+    assertStringIncludes(html, "a short last call");
+    assertStringIncludes(html, "a grand final for the top four");
     // What the teams are left to find out is not on the page.
     assertEquals(/helper|worth 5|walk|washing machine|clothesline|clock hand/i.test(html), false);
     // It links on to the lobby, the welcome page and the API index.
@@ -2334,8 +2338,11 @@ Deno.test("the about page tells the game and its rules with the server's numbers
     assertStringIncludes(html, 'href="/welcome"');
     assertStringIncludes(html, 'href="/api"');
 
-    // The welcome page links to it, and the API index lists it.
-    assertStringIncludes(await (await fetch(`${srv.base}/welcome`)).text(), 'href="/about"');
+    // The welcome page links to it, tells how the day ends, and the API index lists it.
+    const welcome = (await (await fetch(`${srv.base}/welcome`)).text()).replace(/\s+/g, " ");
+    assertStringIncludes(welcome, 'href="/about"');
+    assertStringIncludes(welcome, "a short last call");
+    assertStringIncludes(welcome, "when the last call runs out");
     const api = await (await fetch(`${srv.base}/api`)).json();
     assertStringIncludes(api.endpoints.aboutPage, "GET /about");
 
