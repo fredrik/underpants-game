@@ -17,13 +17,14 @@ import {
 import { gameSeed, type MatchEntrant, type ScheduledGame, scheduleRound } from "./matchmaking.ts";
 import type { ServerStore } from "./store.ts";
 import { seatKits } from "../viewer/browser/kits.js";
-import { isFrozen, roundsArePlayed } from "./phase.ts";
+import { isFrozen, phaseStatus, roundsArePlayed } from "./phase.ts";
 import type {
   ClanRoundSummary,
   EventState,
   GameFeedbackDocument,
   GameSummary,
   Phase,
+  PhaseStatus,
   RoundSummary,
 } from "./types.ts";
 
@@ -226,6 +227,8 @@ export class RoundCoordinator {
   #eventSaved: Promise<void> = Promise.resolve();
   /** Closes the last call when its minutes run out. */
   #lastCallTimer: ReturnType<typeof setTimeout> | null = null;
+  /** One of the last rounds is being played. */
+  #lastRoundPlaying = false;
   #schedulerStarted = false;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #nextRoundAt: number | null = null;
@@ -269,6 +272,18 @@ export class RoundCoordinator {
   /** True while rounds are played: before the last call. */
   get roundsArePlayed(): boolean {
     return roundsArePlayed(this.phase);
+  }
+
+  /**
+   * The phase as the API and the pages tell it. In the last rounds `roundsLeft`
+   * is how many more rounds start: one being played is not left.
+   */
+  get status(): PhaseStatus {
+    const event = this.event;
+    if (event.phase === "last-rounds" && this.#lastRoundPlaying) {
+      event.roundsLeft = Math.max(0, (event.roundsLeft ?? 0) - 1);
+    }
+    return phaseStatus(event);
   }
 
   /** Done when the phase as it is now has been written to disk. */
@@ -515,12 +530,14 @@ export class RoundCoordinator {
     if (!this.roundsArePlayed) return Promise.resolve(null);
     // A round counts as one of the last rounds if it starts in them.
     const lastRound = this.#event.phase === "last-rounds";
+    this.#lastRoundPlaying = lastRound;
     let played = false;
     const task = this.#executeRound().then((summary) => {
       played = true;
       return summary;
     }).finally(() => {
       this.#inFlight = null;
+      this.#lastRoundPlaying = false;
       this.#roundOver(lastRound && played);
       this.#startWaitingPractice();
     });

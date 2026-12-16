@@ -2985,7 +2985,13 @@ Deno.test("a round already being played when the rounds are ended is not one of 
     await running;
     assertEquals(coordinator.event.phase, "last-rounds");
     assertEquals(coordinator.event.roundsLeft, 1);
-    await coordinator.runRoundNow();
+    assertEquals(coordinator.status.roundsLeft, 1);
+    // While the last of them is being played, none is left to start.
+    const last = coordinator.runRoundNow();
+    assertEquals(coordinator.status.roundsLeft, 0);
+    assertStringIncludes(coordinator.status.phaseNote, "the round being played now is the last");
+    assertEquals((await phaseOf(srv.base)).roundsLeft, 0);
+    await last;
     assertEquals(coordinator.phase, "last-call");
 
     // With no more rounds asked for, the last call waits for the round in play.
@@ -3223,6 +3229,27 @@ Deno.test("after the freeze the last member cannot leave, so the final keeps its
     assertEquals(left.status, 303);
     await left.body?.cancel();
     assertEquals(srv.store.teamOfMember("anna@example.com"), null);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the rankings page and the clan pages show the phase with one script", async () => {
+  const srv = await startTestServer();
+  try {
+    for (const path of ["/live", "/clans/gnomads"]) {
+      const html = await (await fetch(`${srv.base}${path}`)).text();
+      assertStringIncludes(html, '<script src="/phase.js"></script>', path);
+      assertStringIncludes(html, 'id="phase-banner"', path);
+      assertStringIncludes(html, "phaseView(", path);
+    }
+    const script = await fetch(`${srv.base}/phase.js`);
+    assertEquals(script.status, 200);
+    assertStringIncludes(script.headers.get("content-type")!, "text/javascript");
+    const js = await script.text();
+    for (const phase of ["last-rounds", "last-call", "frozen", "final", "results"]) {
+      assertStringIncludes(js, `case "${phase}"`);
+    }
   } finally {
     await srv.close();
   }

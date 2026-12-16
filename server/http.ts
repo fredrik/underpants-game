@@ -26,7 +26,6 @@ import {
   DEFAULT_LAST_ROUNDS,
   MAX_LAST_CALL_MINUTES,
   MAX_LAST_ROUNDS,
-  phaseStatus,
 } from "./phase.ts";
 import { runPreflight } from "./preflight.ts";
 import type { PhaseAction, PracticeEntrant, RoundCoordinator } from "./rounds.ts";
@@ -53,6 +52,7 @@ const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
 const COPY_JS = new URL("./web/copy.js", import.meta.url);
 const KIT_PICKER_JS = new URL("./web/kit-picker.js", import.meta.url);
+const PHASE_JS = new URL("./web/phase.js", import.meta.url);
 // The rounds a clan's profile lists. The day has about 60 rounds.
 const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
@@ -476,7 +476,7 @@ export function createServerHandler(
       carryCap: config.carryCap,
       roundInProgress: coordinator.roundInProgress,
       nextRoundAt: coordinator.nextRoundAt,
-      ...phaseStatus(coordinator.event),
+      ...coordinator.status,
       featuredGameId: latest?.featuredGameId ?? null,
       standings,
     };
@@ -552,7 +552,7 @@ export function createServerHandler(
       clanPage: active ? `/clans/${active.slug}` : null,
       currentRound: store.currentRound,
       nextRoundAt: coordinator.nextRoundAt,
-      ...phaseStatus(coordinator.event),
+      ...coordinator.status,
       ...(active ? {} : {
         hint:
           'The team has no active clan. Create one: POST /api/clan with {"name": "...", "source": "<the TypeScript>", "models": [...]}.',
@@ -568,7 +568,7 @@ export function createServerHandler(
         currentRound: store.currentRound,
         roundInProgress: coordinator.roundInProgress,
         nextRoundAt: coordinator.nextRoundAt,
-        ...phaseStatus(coordinator.event),
+        ...coordinator.status,
         clans: store.rankedClans().length,
         teams: behindProxy
           ? "made on the Your Team page (/team) by a logged-in person"
@@ -1393,6 +1393,16 @@ export function createServerHandler(
       });
     }
 
+    // What the rankings page and the clan pages show of the event's phase.
+    if (pathname === "/phase.js" && (method === "GET" || method === "HEAD")) {
+      return new Response(await Deno.readFile(PHASE_JS), {
+        headers: gnomeHeaders({
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+
     // A kit as a picture, for the Your Team page: `/kit.png?hat=red&tunic=navy`.
     if (pathname === "/kit.png") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
@@ -1464,7 +1474,7 @@ export function createServerHandler(
         carryCap: config.carryCap,
         roundInProgress: coordinator.roundInProgress,
         nextRoundAt: coordinator.nextRoundAt,
-        ...phaseStatus(coordinator.event),
+        ...coordinator.status,
         uptimeMs: Date.now() - startedAt,
       });
     }
@@ -2007,7 +2017,7 @@ export function createServerHandler(
       if (problem) return apiError(409, problem);
       await coordinator.eventSaved;
       return json({
-        ...phaseStatus(coordinator.event),
+        ...coordinator.status,
         message: body.frozen
           ? "Burrows sealed! Clan uploads are frozen for the final."
           : "Burrows reopened! Rounds are played and teams may upload again.",
@@ -2018,7 +2028,7 @@ export function createServerHandler(
     if (pathname === "/api/admin/phase") {
       const denied = await requireAdmin(req);
       if (denied) return denied;
-      if (method === "GET" || method === "HEAD") return json(phaseStatus(coordinator.event));
+      if (method === "GET" || method === "HEAD") return json(coordinator.status);
       if (method !== "POST") return apiError(405, "method not allowed");
       const body = await readJson(req, PHASE_EXAMPLE);
       if (body instanceof Response) return body;
@@ -2027,7 +2037,7 @@ export function createServerHandler(
       const problem = coordinator.organize(action);
       if (problem) return apiError(409, problem);
       await coordinator.eventSaved;
-      return json(phaseStatus(coordinator.event));
+      return json(coordinator.status);
     }
 
     // The organizer's view of the teams, adding one, and replacing a lost token.

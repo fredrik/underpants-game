@@ -236,7 +236,7 @@ export type EventState = {
 /** The phase as every status answer of the API gives it. */
 export type PhaseStatus = {
   phase: Phase;
-  /** In the last rounds: how many are still to be played. Null otherwise. */
+  /** In the last rounds: how many more start, not counting one being played. Null otherwise. */
   roundsLeft: number | null;
   /** In the last rounds and the last call: how many minutes the last call is. */
   lastCallMinutes: number | null;

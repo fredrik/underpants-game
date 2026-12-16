@@ -108,7 +108,7 @@ export function phaseStatus(event: EventState): PhaseStatus {
       const left = event.roundsLeft ?? 0;
       note =
         (left === 0
-          ? "The rounds are ending: the round being played is the last."
+          ? "The rounds are ending: the round being played now is the last."
           : `The rounds are ending: ${plural(left, "more round is", "more rounds are")} played.`) +
         ` Then comes the last call, ${
           lastCall ?? "a few minutes"
