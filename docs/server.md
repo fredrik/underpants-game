@@ -309,7 +309,7 @@ const MAP = plainMap;
 | `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`; `410` once expired). |
 | `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer, with every clan's moves. Needs `?ticket=`, which the viewer page `/games/:id/` carries, or the admin token; `401` otherwise (see [The viewer's ticket](#the-viewers-ticket)). |
 | `GET /welcome` | Welcome page for people who have just logged in: what the game is and what to do next, greeting by the login's `X-Auth-Request-Email` when there is one (see [Behind a login](#behind-a-login)). |
-| `GET /about` | About page for people: what the game is, how the hack is set up and the rules in short, with the numbers from the server's own settings (`server/web/about.html`, filled in by `server/about.ts`). |
+| `GET /about` | About page for people: a quick intro to the game and its rules, with the numbers from the server's own settings (`server/web/about.html`, filled in by `server/about.ts`). |
 | `POST /api/teams` | Only on a server without the login proxy: register a team, `{"name": "gnomads"}` (1 to 32 characters with a letter or digit). `201` with `team` (`id`, `name`) and its `token`. `400` for a name that cannot be used, `403` behind the proxy or with `--no-self-registration`, `409` if a team goes by that name, `423` if frozen. |
 
 ### Team Endpoints (`Authorization: Bearer <team-token>`)
@@ -499,7 +499,7 @@ The public server sits behind a reverse proxy, not part of this repo, that asks 
 
 `GET /welcome` (`server/web/welcome.html`, filled in by `server/welcome.ts`) is where the proxy sends someone back to after the login. It says in a few lines what the game is, then what to do, in order: create the team on Your Team or join it (behind the proxy; it says so when the person is on a team already), get the starter kit, start the agent in it, and improve the clan round after round. Without the proxy, the first step says that the agent registers the team through the API, or that the organizer hands out tokens. It links to the lobby and to `GET /api`, and the lobby links to it with a small "New here?" under the quickstart.
 
-`GET /about` (`server/web/about.html`, filled in by `server/about.ts`) is the page to read before any of that: what the game is, how the hack is set up (teams, clans, rounds, the ladder, feedback, the sandbox, the final) and the rules in short. The lobby's "New here?" line and the welcome page link to it.
+`GET /about` (`server/web/about.html`, filled in by `server/about.ts`) is the page to read before any of that: what the game is, how rounds and the ladder work, and the rules in short. The lobby's "New here?" line and the welcome page link to it.
 
 **One menu, one order.** The about page, the welcome page and the Your Team page carry the same menu in the same order: About, Welcome, Your Team, Live, API, with the page itself marked. The cards at the foot of a page follow that order too. The root page, `GET /` (`server/web/root.html`), is the way into the site: a list of the same five links in the same order, each with a line on what it is. On every page the gnome in the top left links to it. No page has a log-out link.
 

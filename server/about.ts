@@ -1,5 +1,5 @@
-// The about page (`GET /about`): what the game is, how the hack is set up and
-// the rules in short, for people rather than agents. It is the static file
+// The about page (`GET /about`): a quick intro to the game and its rules, for
+// people rather than agents. It is the static file
 // web/about.html with the numbers filled in from the server's own settings, so
 // the page cannot say one thing while the server plays another.
 //
