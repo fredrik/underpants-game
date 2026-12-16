@@ -202,10 +202,11 @@
       gap: 0.5rem;
       flex-wrap: wrap;
     }
+    /* A row's --kit is its team's accent colour, for its name and its trend line. */
     .team-name {
       font-weight: 700;
       font-size: 1.05rem;
-      color: #f3f5fa;
+      color: var(--kit, #f3f5fa);
     }
     .team-of {
       flex-basis: 100%;
@@ -244,13 +245,13 @@
     }
     .spark .line {
       fill: none;
-      stroke: #56b4e9;
+      stroke: var(--kit, #56b4e9);
       stroke-width: 2;
       stroke-linejoin: round;
       stroke-linecap: round;
     }
     .spark .pt {
-      fill: #56b4e9;
+      fill: var(--kit, #56b4e9);
     }
     .spark .hit {
       fill: transparent;
@@ -667,7 +668,7 @@
             trendHtml = `<span class="trend down">&#9660;${Math.abs(row.trend)}</span>`;
           }
           const trendLine = sparkline(row.roundPoints, data.roundsIncluded);
-          return `<tr>
+          return `<tr${row.kit ? ` style="--kit: ${esc(row.kit.accent)}"` : ""}>
             <td class="${rankClass}">${row.rank}</td>
             <td>
               <div class="team-cell">
