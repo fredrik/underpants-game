@@ -14,15 +14,15 @@
 // answers only a ticket that the viewer page hands out (server/viewer_ticket.ts),
 // so an agent that cannot open the page cannot download the stream either.
 
-import type { Config, TimeBudget } from "../engine/types.ts";
+import type { Config, Replay, TimeBudget } from "../engine/types.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
-import { clanArchiveLines } from "./archive.ts";
+import { archiveLines, clanArchiveLines } from "./archive.ts";
 import { publicFeedback } from "./feedback.ts";
 import { COLOURS, isKit } from "../viewer/browser/kits.js";
 import { kitPng } from "./kit_image.ts";
 import { computeRankings } from "./rankings.ts";
 import { runPreflight } from "./preflight.ts";
-import type { RoundCoordinator } from "./rounds.ts";
+import type { PracticeEntrant, RoundCoordinator } from "./rounds.ts";
 import { ViewerTickets } from "./viewer_ticket.ts";
 import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
@@ -228,6 +228,7 @@ export function createServerHandler(
   const startedAt = Date.now();
   /** Teams with an upload or a check being preflighted right now. */
   const inFlightPreflight = new Set<string>();
+  const inFlightPractice = new Set<string>();
   const adminHashPromise = adminToken ? sha256Hex(adminToken) : null;
   const viewerTickets = new ViewerTickets();
   let wisdomCounter = 0;
@@ -584,6 +585,8 @@ export function createServerHandler(
         retireClan:
           "DELETE /api/clan  (Authorization: Bearer <token>; your clan stops playing from the next round, keeps its games and page, and your team can create a new one)",
         dryRunCheck: "POST /api/clan/check  (Authorization: Bearer <token>, raw TypeScript body)",
+        practice:
+          "POST /api/practice?game=<n>&seat=<c>  (Authorization: Bearer <token>, raw TypeScript body; plays one game now on a finished game's map and laundry, against your active clan and two starter clans, and saves nothing)",
       },
       archive: {
         retention:
@@ -1022,6 +1025,203 @@ export function createServerHandler(
       return seeTeamPage("kit");
     }
     return await problem("The server does not know that form.");
+  }
+
+  /**
+   * A practice game: the clan in the body plays one game right now, against
+   * the team's active clan and house clans, on the map and laundry of a game
+   * that is in the archive. The answer carries all there is to know about it,
+   * and nothing is saved.
+   */
+  async function handlePractice(req: Request, team: string, url: URL): Promise<Response> {
+    const rival = coordinator.practiceRival;
+    if (!coordinator.practiceOffered || rival === null) {
+      return apiError(503, "practice games are off on this server");
+    }
+    if (coordinator.frozen) {
+      return apiError(
+        423,
+        "practice is closed for the final",
+        "The burrows are sealed! Clans are frozen, so there is nothing left to try out.",
+      );
+    }
+    if (inFlightPractice.has(team)) {
+      return apiError(
+        429,
+        "a practice game is already being played for your team",
+        "One at a time! Wait for the answer to your previous practice game.",
+      );
+    }
+    const active = store.activeClanOf(team);
+    if (!active) return noClan(team);
+    // Taken before the first wait, so that two requests sent at once cannot both pass.
+    inFlightPractice.add(team);
+    try {
+      return await playPracticeGame(req, team, active, url, rival);
+    } finally {
+      inFlightPractice.delete(team);
+    }
+  }
+
+  async function playPracticeGame(
+    req: Request,
+    team: string,
+    active: { id: string; name: string },
+    url: URL,
+    rival: { name: string; file: string },
+  ): Promise<Response> {
+    const gameArg = url.searchParams.get("game");
+    if (gameArg !== null && !/^[1-9][0-9]{0,8}$/.test(gameArg)) {
+      return apiError(
+        400,
+        "invalid game",
+        "Pass `game` as the number of a game in the archive, or leave it out for a random one.",
+      );
+    }
+    const seatArg = url.searchParams.get("seat");
+    if (seatArg !== null && !(/^[0-9]$/.test(seatArg) && Number(seatArg) < config.clans)) {
+      return apiError(
+        400,
+        "invalid seat",
+        `Pass \`seat\` as the clan number to play as, 0 to ${
+          config.clans - 1
+        }, or leave it out for a random one.`,
+      );
+    }
+
+    const read = await readBoundedText(req, maxUploadBytes);
+    if (!read.ok) {
+      return apiError(read.status, read.error, "Keep your single-file clan under 256 KB.");
+    }
+    const source = read.text;
+    if (source.trim().length === 0) {
+      return apiError(
+        400,
+        "empty clan",
+        "Send the raw TypeScript source of your clan in the request body (e.g. `curl --data-binary @clan.ts`).",
+      );
+    }
+
+    // The game to play on: one whose map and laundry the archive has shown already.
+    const archived = store.listArchive(0, Number.MAX_SAFE_INTEGER).entries;
+    let ground: { entry: (typeof archived)[number]; replay: Replay } | null = null;
+    if (gameArg !== null) {
+      const number = Number(gameArg);
+      const entry = archived.find((e) => e.game === number);
+      if (!entry) {
+        return number < store.nextGameNumber
+          ? apiError(
+            410,
+            `game ${number} is not in the archive any more`,
+            `Practice games are played on games the archive still holds: the last ${store.retainRounds} rounds and the backlog. See GET /api/archive.`,
+          )
+          : apiError(
+            404,
+            `game ${number} has not been played`,
+            "Pass the number of a finished game, or leave `game` out for a random one. See GET /api/archive.",
+          );
+      }
+      const replay = await store.readReplay(entry.id);
+      if (replay && coordinator.isPracticeGround(replay)) ground = { entry, replay };
+    } else {
+      const order = archived.map((entry) => ({ entry, at: Math.random() }))
+        .sort((a, b) => a.at - b.at);
+      for (const { entry } of order) {
+        const replay = await store.readReplay(entry.id);
+        if (replay && coordinator.isPracticeGround(replay)) {
+          ground = { entry, replay };
+          break;
+        }
+      }
+    }
+    if (ground === null) {
+      return apiError(
+        409,
+        gameArg !== null
+          ? `game ${gameArg} was played with other settings than the server has now`
+          : "no finished game to play a practice game on yet",
+        gameArg !== null
+          ? "Leave `game` out for a random one, or pick a later game."
+          : "Wait for the first round to finish, then try again.",
+      );
+    }
+    const { entry, replay } = ground;
+
+    return await store.withTempClanFile(source, async (path) => {
+      const teamName = store.teamName(team);
+      const clan = { id: active.id, name: active.name };
+      const preflight = await runPreflight(path, config, budget, { team: teamName, clan });
+      if (!preflight.ok) {
+        return json(
+          {
+            error: preflight.error ?? "clan failed preflight",
+            hint: preflight.hint,
+            preflight,
+            saved: false,
+          },
+          422,
+        );
+      }
+
+      const live = store.snapshotActiveClans().find((s) => s.clan.id === active.id);
+      if (!live) return noClan(team);
+      const seat = seatArg !== null ? Number(seatArg) : Math.floor(Math.random() * config.clans);
+      // The live clan sits across the map, and house clans take the rest. The
+      // clan in the body plays as the team's clan; its live version goes by
+      // the version, so that no two clans in the game share an id.
+      const liveSeat = (seat + Math.floor(config.clans / 2)) % config.clans;
+      const clans: (PracticeEntrant & { is: string; version?: number })[] = [];
+      for (let c = 0; c < config.clans; c++) {
+        if (c === seat) {
+          clans.push({ clan, team: teamName, file: path, is: "practice" });
+        } else if (c === liveSeat) {
+          clans.push({
+            clan: { id: `${clan.id}-v${live.version}`, name: `${clan.name} v${live.version}` },
+            team: teamName,
+            file: live.filePath,
+            is: "live",
+            version: live.version,
+          });
+        } else {
+          const nth = clans.filter((e) => e.is === "house").length + 1;
+          const name = nth === 1 ? rival.name : `${rival.name}-${nth}`;
+          clans.push({ clan: { id: name, name }, team: "house", file: rival.file, is: "house" });
+        }
+      }
+
+      const played = await coordinator.playPractice(replay, clans);
+      if (played === "frozen") {
+        return apiError(423, "practice is closed for the final");
+      }
+      if (played === "stopped" || played === "off") {
+        return apiError(503, "the server is not playing practice games right now");
+      }
+
+      const mine = played.feedback[seat];
+      const other = played.feedback[liveSeat];
+      return json({
+        team: teamName,
+        practice: true,
+        saved: false,
+        basedOn: { gameId: entry.id, game: entry.game, round: entry.round },
+        seat,
+        clans: clans.map(({ clan, team, is, version }, c) => ({ c, clan, team, is, version })),
+        // Both of the team's clans come with their error messages.
+        feedback: played.feedback.map((fb, c) =>
+          c === seat || c === liveSeat ? fb : publicFeedback(fb)
+        ),
+        waitedMs: played.waitedMs,
+        wallMs: played.wallMs,
+        events: archiveLines(played.replay, played.frames, {
+          game: entry.game,
+          round: entry.round,
+          practice: true,
+        }),
+        message:
+          `Practice game on the map and laundry of game ${entry.game}: your clan hauled home ${mine.stash} underpants (rank ${mine.rank}), ` +
+          `your active ${clan.name} v${live.version} ${other.stash} (rank ${other.rank}). Nothing was saved: PUT /api/clan to play it in the rounds.`,
+      });
+    });
   }
 
   return async (req: Request): Promise<Response> => {
@@ -1671,6 +1871,19 @@ export function createServerHandler(
       const team = await requireTeam(req);
       if (team instanceof Response) return team;
       return await handleUpload(req, team, false);
+    }
+
+    if (pathname === "/api/practice") {
+      if (method !== "POST") {
+        return apiError(
+          405,
+          "method not allowed",
+          "Use `POST /api/practice` with raw TypeScript source.",
+        );
+      }
+      const team = await requireTeam(req);
+      if (team instanceof Response) return team;
+      return await handlePractice(req, team, url);
     }
 
     // Admin endpoints (enabled only when `--admin-token` is set)

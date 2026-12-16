@@ -70,6 +70,8 @@ type ServerOptions = {
   backlogGames?: number;
   /** Whether each team given creates a clan named after it, with the starter clan. Yes by default. */
   clans?: boolean;
+  /** Practice games side by side. 1 if left out, 0 for none. */
+  practice?: number;
 };
 
 async function startTestServer(options: ServerOptions = {}): Promise<TestHarness> {
@@ -92,6 +94,7 @@ async function startTestServer(options: ServerOptions = {}): Promise<TestHarness
       games: options.backlogGames ?? 0,
       clans: [{ name: "house-starter", file: STARTER }, { name: "house-idle", file: IDLE }],
     },
+    practice: { parallel: options.practice ?? 1, rival: { name: "house-starter", file: STARTER } },
   });
   await coordinator.ensureBacklog();
   const stop = new AbortController();
@@ -2507,5 +2510,332 @@ Deno.test("a member picks the team's colours on Your Team, and no two teams wear
     assertStringIncludes(await teamPage(srv.base, bo), 'data-taken="red/navy"');
   } finally {
     await srv.close();
+  }
+});
+
+/** The lines of an archive file, or of a practice game's `events`. */
+function eventLines(ndjson: string): Record<string, unknown>[] {
+  return ndjson.trim().split("\n").map((line) => JSON.parse(line));
+}
+
+function practise(
+  srv: TestHarness,
+  token: string,
+  body: string,
+  query = "",
+): Promise<Response> {
+  return fetch(`${srv.base}/api/practice${query}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body,
+  });
+}
+
+Deno.test("a practice game is played at once on a finished game's map and laundry, and nothing is kept", async () => {
+  const srv = await startTestServer({ backlogGames: 2 });
+  try {
+    // Each team's clan was created with version 1, so the practice game has a live clan to meet.
+    const gnomads = srv.store.activeClanOf((await srv.store.authenticateTeam("tok-gnomads"))!)!;
+    const bandits = srv.store.activeClanOf((await srv.store.authenticateTeam("tok-bandits"))!)!;
+
+    const before = {
+      archive: srv.store.archiveSize,
+      nextGame: srv.store.nextGameNumber,
+      rankings: await (await fetch(`${srv.base}/api/rankings`)).text(),
+      games: [...Deno.readDirSync(`${srv.dataDir}/games`)].length,
+    };
+
+    const res = await practise(srv, "tok-gnomads", VALID_CLAN, "?game=2&seat=1");
+    assertEquals(res.status, 200);
+    const body = await res.json();
+    assertEquals(body.team, "gnomads");
+    assertEquals(body.practice, true);
+    assertEquals(body.saved, false);
+    assertEquals(body.basedOn, { gameId: "r0-g2", game: 2, round: 0 });
+    assertEquals(body.seat, 1);
+    const house = (name: string) => ({ id: name, name });
+    assertEquals(body.clans, [
+      { c: 0, clan: house("house-starter"), team: "house", is: "house" },
+      { c: 1, clan: { id: gnomads.id, name: "gnomads" }, team: "gnomads", is: "practice" },
+      { c: 2, clan: house("house-starter-2"), team: "house", is: "house" },
+      {
+        c: 3,
+        clan: { id: `${gnomads.id}-v1`, name: "gnomads v1" },
+        team: "gnomads",
+        is: "live",
+        version: 1,
+      },
+    ]);
+    assertEquals(body.feedback.length, 4);
+    assertEquals(body.feedback.map((f: { name: string }) => f.name), [
+      "house-starter",
+      "gnomads",
+      "house-starter-2",
+      "gnomads v1",
+    ]);
+    // The team's own two clans come with their errors, the house clans without.
+    assertEquals(Array.isArray(body.feedback[1].errors), true);
+    assertEquals(Array.isArray(body.feedback[3].errors), true);
+    assertEquals("errors" in body.feedback[0], false);
+    assertEquals(body.feedback[1].turns.ok, FAST_CONFIG.turns);
+    assertStringIncludes(body.message, "game 2");
+    // No seed in it, as in every other answer.
+    assertEquals(JSON.stringify(body).includes('"seed"'), false);
+
+    // The events are an archive file's lines: the same map and the same
+    // laundry as the game it was played on, which the archive has shown.
+    const events = eventLines(body.events);
+    const archived = eventLines(
+      await (await fetch(`${srv.base}/api/archive/games/r0-g2.ndjson`)).text(),
+    );
+    assertEquals(events[0], { ...archived[0], practice: true });
+    assertEquals("practice" in archived[0], false);
+    const drops = (lines: Record<string, unknown>[]) =>
+      lines.filter((l) => l.t === "laundry" || l.t === "giant").map((l) => JSON.stringify(l));
+    assert(drops(events).length > 0);
+    assertEquals(drops(events), drops(archived));
+    assertEquals(
+      events.filter((l) => l.t === "orders").length,
+      FAST_CONFIG.turns * FAST_CONFIG.clans,
+    );
+
+    // Nothing is kept: no game number, no archive entry, no version, no file.
+    assertEquals(srv.store.archiveSize, before.archive);
+    assertEquals(srv.store.nextGameNumber, before.nextGame);
+    assertEquals(await (await fetch(`${srv.base}/api/rankings`)).text(), before.rankings);
+    assertEquals([...Deno.readDirSync(`${srv.dataDir}/games`)].length, before.games);
+    assertEquals([...Deno.readDirSync(`${srv.dataDir}/preflight`)].length, 0);
+    assertEquals(srv.store.clanSubmissions(gnomads.id)!.active.version, 1);
+
+    // Left to the server, the game and the seat are picked at random.
+    const any = await practise(srv, "tok-bandits", VALID_CLAN);
+    assertEquals(any.status, 200);
+    const anyBody = await any.json();
+    assert([1, 2].includes(anyBody.basedOn.game));
+    assert(anyBody.seat >= 0 && anyBody.seat < FAST_CONFIG.clans);
+    assertEquals(anyBody.clans[anyBody.seat], {
+      c: anyBody.seat,
+      clan: { id: bandits.id, name: "bandits" },
+      team: "bandits",
+      is: "practice",
+    });
+    assertEquals(anyBody.clans[(anyBody.seat + 2) % 4].clan.name, "bandits v1");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a practice game is turned away without a token, a clan that runs, or a game to play on", async () => {
+  const srv = await startTestServer();
+  try {
+    const noToken = await fetch(`${srv.base}/api/practice`, { method: "POST", body: VALID_CLAN });
+    assertEquals(noToken.status, 401);
+    await noToken.body?.cancel();
+
+    const get = await fetch(`${srv.base}/api/practice`);
+    assertEquals(get.status, 405);
+    await get.body?.cancel();
+
+    // No backlog and no round yet: there is no finished game to play on.
+    const early = await practise(srv, "tok-gnomads", VALID_CLAN);
+    assertEquals(early.status, 409);
+    assertStringIncludes((await early.json()).error, "no finished game");
+
+    await srv.coordinator.runRoundNow();
+
+    for (const query of ["?game=0", "?game=abc", "?seat=4", "?seat=-1", "?seat=x"]) {
+      const bad = await practise(srv, "tok-gnomads", VALID_CLAN, query);
+      assertEquals(bad.status, 400, query);
+      await bad.body?.cancel();
+    }
+    const unplayed = await practise(srv, "tok-gnomads", VALID_CLAN, "?game=999");
+    assertEquals(unplayed.status, 404);
+    await unplayed.body?.cancel();
+
+    const empty = await practise(srv, "tok-gnomads", "  ");
+    assertEquals(empty.status, 400);
+    await empty.body?.cancel();
+
+    // A clan that does not run fails as an upload does, before any game.
+    const broken = await practise(srv, "tok-gnomads", THROWING_CLAN);
+    assertEquals(broken.status, 422);
+    const brokenBody = await broken.json();
+    assertEquals(brokenBody.saved, false);
+    assertEquals(brokenBody.preflight.ok, false);
+    assertStringIncludes(brokenBody.error, "gnome tripped");
+
+    // Frozen for the final: nothing left to try out.
+    srv.coordinator.setFrozen(true);
+    const frozen = await practise(srv, "tok-gnomads", VALID_CLAN);
+    assertEquals(frozen.status, 423);
+    await frozen.body?.cancel();
+    srv.coordinator.setFrozen(false);
+
+    const ok = await practise(srv, "tok-gnomads", VALID_CLAN);
+    assertEquals(ok.status, 200);
+    await ok.body?.cancel();
+
+    // The API index names the endpoint.
+    const api = await (await fetch(`${srv.base}/api`)).json();
+    assertStringIncludes(api.endpoints.practice, "POST /api/practice");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a game that has left the archive cannot be practised on", async () => {
+  const srv = await startTestServer({ retainRounds: 1 });
+  try {
+    await srv.coordinator.runRoundNow();
+    await srv.coordinator.runRoundNow();
+    // Round 1 held games 1 to 4, and only round 2 is kept.
+    const gone = await practise(srv, "tok-gnomads", VALID_CLAN, "?game=1");
+    assertEquals(gone.status, 410);
+    await gone.body?.cancel();
+    const kept = await practise(srv, "tok-gnomads", VALID_CLAN, "?game=5");
+    assertEquals(kept.status, 200);
+    assertEquals((await kept.json()).basedOn.round, 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a team without an active clan has nothing to practise against", async () => {
+  const srv = await startTestServer({ backlogGames: 1, clans: false });
+  try {
+    const res = await practise(srv, "tok-gnomads", VALID_CLAN);
+    assertEquals(res.status, 404);
+    assertStringIncludes((await res.json()).error, "no active clan");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("practice games are off on a server that plays none", async () => {
+  const srv = await startTestServer({ backlogGames: 1, practice: 0 });
+  try {
+    const res = await practise(srv, "tok-gnomads", VALID_CLAN);
+    assertEquals(res.status, 503);
+    await res.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a team plays one practice game at a time, teams take turns, and a round goes first", async () => {
+  const srv = await startTestServer({ backlogGames: 1 });
+  try {
+    // Two from one team at once: the second is turned away.
+    const [first, second] = await Promise.all([
+      practise(srv, "tok-gnomads", VALID_CLAN),
+      practise(srv, "tok-gnomads", VALID_CLAN),
+    ]);
+    assertEquals([first.status, second.status].sort(), [200, 429]);
+    await first.body?.cancel();
+    await second.body?.cancel();
+
+    // Four teams at once, with room for one game at a time: all are played.
+    const all = await Promise.all(
+      ["gnomads", "bandits", "lords", "goblins"].map((t) => practise(srv, `tok-${t}`, VALID_CLAN)),
+    );
+    assertEquals(all.map((r) => r.status), [200, 200, 200, 200]);
+    for (const res of all) await res.body?.cancel();
+
+    // Asked for while a round is being played, a practice game waits for the
+    // round to finish.
+    const round = srv.coordinator.runRoundNow();
+    assertEquals(srv.coordinator.roundInProgress, true);
+    const during = practise(srv, "tok-gnomads", VALID_CLAN).then(async (res) => ({
+      status: res.status,
+      body: await res.json(),
+      roundInProgress: srv.coordinator.roundInProgress,
+      roundSaved: srv.store.currentRound,
+    }));
+    const summary = await round;
+    const answer = await during;
+    assertEquals(answer.status, 200);
+    assertEquals(answer.roundInProgress, false);
+    assertEquals(answer.roundSaved, summary!.round);
+    assert(answer.body.waitedMs > 0);
+
+    // Asked of the coordinator directly, so that all three are in at once:
+    // the first holds the only slot and the others wait their turn, in order.
+    const ground = (await srv.store.readReplay("r0-g1"))!;
+    const four = ["a", "b", "c", "d"].map((name) => ({
+      clan: { id: name, name },
+      team: "house",
+      file: STARTER,
+    }));
+    const finished: number[] = [];
+    const three = await Promise.all([0, 1, 2].map(async (i) => {
+      const game = await srv.coordinator.playPractice(ground, four);
+      finished.push(i);
+      return game;
+    }));
+    assertEquals(finished, [0, 1, 2]);
+    assert(three.every((game) => typeof game === "object"));
+    const waits = three.map((game) => typeof game === "object" ? game.waitedMs : -1);
+    assertEquals(waits[0], 0);
+    assert(waits[1] > 0 && waits[2] > waits[1], waits.join());
+
+    // Freezing turns away the ones that wait, and the one being played finishes.
+    const racing = [0, 1, 2].map(() => srv.coordinator.playPractice(ground, four));
+    srv.coordinator.setFrozen(true);
+    const [played, ...turnedAway] = await Promise.all(racing);
+    assertEquals(typeof played, "object");
+    assertEquals(turnedAway, ["frozen", "frozen"]);
+    assertEquals(await srv.coordinator.playPractice(ground, four), "frozen");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("no practice game starts just before a round: it waits until the round is over", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-server-" });
+  const store = await ServerStore.open(dataDir, [{ name: "gnomads", token: "tok-gnomads" }]);
+  // A clan of its own, so that round 1 is played.
+  const team = (await store.authenticateTeam("tok-gnomads"))!;
+  const source = await Deno.readTextFile(STARTER);
+  await store.createClan(team, "gnomads", source, { ok: true, status: "ok", ms: 1 }, []);
+  const house = { name: "house-starter", file: STARTER };
+  const coordinator = new RoundCoordinator({
+    store,
+    config: FAST_CONFIG,
+    budget: DEFAULT_BUDGET,
+    references: [house],
+    parallel: 4,
+    // A quarter of the interval before each round is closed to practice games.
+    intervalMs: 2000,
+    seedBase: 101,
+    backlog: { games: 1, clans: [house] },
+    practice: { parallel: 1, rival: house },
+  });
+  try {
+    await coordinator.ensureBacklog();
+    const ground = (await store.readReplay("r0-g1"))!;
+    const four = ["a", "b", "c", "d"].map((name) => ({
+      clan: { id: name, name },
+      team: "house",
+      file: STARTER,
+    }));
+    coordinator.startScheduler();
+
+    // Long before the round: played at once.
+    const early = await coordinator.playPractice(ground, four);
+    assert(typeof early === "object");
+    assertEquals(early.waitedMs, 0);
+    assertEquals(store.currentRound, 0);
+
+    // Inside the last quarter: held back until round 1 has been played.
+    const due = new Date(coordinator.nextRoundAt!).getTime();
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - Date.now() - 250)));
+    assertEquals(store.currentRound, 0);
+    const late = await coordinator.playPractice(ground, four);
+    assert(typeof late === "object");
+    assert(late.waitedMs >= 100, String(late.waitedMs));
+    assertEquals(store.currentRound, 1);
+  } finally {
+    await coordinator.stop();
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
   }
 });

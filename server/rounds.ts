@@ -3,7 +3,7 @@
 // plays the backlog on first start, and manages the minute clock.
 
 import { generateMap } from "../engine/map.ts";
-import type { Config, Frame, GameMap, Replay, TimeBudget } from "../engine/types.ts";
+import type { ClanName, Config, Frame, GameMap, Replay, TimeBudget } from "../engine/types.ts";
 import { type LaundryChoice, PLAIN_LAUNDRY, playGame } from "../play/play_game.ts";
 import { replayFrames } from "../play/replay.ts";
 import { ClanRunner } from "../runner/clan_runner.ts";
@@ -49,6 +49,34 @@ export type BacklogOptions = {
   clans: { name: string; file: string }[];
 };
 
+/** Practice games: one team's clan against its live version and a house clan, kept nowhere. */
+export type PracticeOptions = {
+  /** How many practice games run side by side. */
+  parallel: number;
+  /** The house clan in the seats left over. */
+  rival: { name: string; file: string };
+};
+
+/** A clan in a practice game: its id and name, its team's name, and its file. */
+export type PracticeEntrant = { clan: ClanName; team: string; file: string };
+
+/** A practice game as it was played. Nothing of it is saved. */
+export type PracticeGame = {
+  replay: Replay;
+  frames: Frame[];
+  feedback: ClanGameFeedback[];
+  /** Time spent waiting for a free slot, and for a round to finish. */
+  waitedMs: number;
+  wallMs: number;
+};
+
+/**
+ * No practice game starts this close to the next round, so that it is over
+ * when the round begins. A game takes at most the turn-1 budget plus the time
+ * bank, and well under a second between clans that answer fast.
+ */
+const PRACTICE_LEAD_MS = 5000;
+
 export type RoundCoordinatorOptions = {
   store: ServerStore;
   config: Config;
@@ -67,6 +95,8 @@ export type RoundCoordinatorOptions = {
   map?: MapMaker;
   /** Games played with house clans on first start, before any round. None if left out. */
   backlog?: BacklogOptions;
+  /** Practice games, played on request between rounds. None if left out. */
+  practice?: PracticeOptions;
   /** Optional hook called whenever a round finishes (for logging). */
   onRoundComplete?: (round: RoundSummary) => void;
   /** Optional hook called on unexpected scheduler error. */
@@ -171,6 +201,12 @@ export class RoundCoordinator {
   #nextRoundAt: number | null = null;
   #stopped = false;
   #backlogRun: Promise<GameSummary[]> | null = null;
+  #backlogPlaying = false;
+  /** Practice games being played, and how many slots they and those just let in hold. */
+  #practiceRunning = new Set<Promise<unknown>>();
+  #practiceSlots = 0;
+  #practiceWaiting: ((go: "go" | "frozen" | "stopped") => void)[] = [];
+  #practiceTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: RoundCoordinatorOptions) {
     this.#options = options;
@@ -186,6 +222,7 @@ export class RoundCoordinator {
 
   setFrozen(frozen: boolean): void {
     this.#frozen = frozen;
+    if (frozen) this.#turnPracticeAway("frozen");
   }
 
   get nextRoundAt(): string | null {
@@ -206,9 +243,15 @@ export class RoundCoordinator {
       this.#timer = null;
     }
     this.#nextRoundAt = null;
+    if (this.#practiceTimer !== null) {
+      clearTimeout(this.#practiceTimer);
+      this.#practiceTimer = null;
+    }
+    this.#turnPracticeAway("stopped");
     if (this.#inFlight) {
       await this.#inFlight.catch(() => {});
     }
+    await Promise.allSettled([...this.#practiceRunning]);
   }
 
   #scheduleNext(delayMs: number): void {
@@ -242,6 +285,7 @@ export class RoundCoordinator {
     if (this.#inFlight) return this.#inFlight;
     const task = this.#executeRound().finally(() => {
       this.#inFlight = null;
+      this.#startWaitingPractice();
     });
     this.#inFlight = task;
     return task;
@@ -279,10 +323,21 @@ export class RoundCoordinator {
   }
 
   async #playBacklog(): Promise<GameSummary[]> {
-    const { store, backlog, config, parallel, seedBase } = this.#options;
+    const { store, backlog } = this.#options;
     if (store.hasBacklog || !backlog || backlog.games <= 0 || backlog.clans.length === 0) {
       return store.backlogGames();
     }
+    this.#backlogPlaying = true;
+    try {
+      return await this.#playBacklogGames(backlog);
+    } finally {
+      this.#backlogPlaying = false;
+      this.#startWaitingPractice();
+    }
+  }
+
+  async #playBacklogGames(backlog: BacklogOptions): Promise<GameSummary[]> {
+    const { store, config, parallel, seedBase } = this.#options;
     await store.discardUnfinishedBacklog();
     const firstNumber = await store.reserveGameNumbers(backlog.games);
     const played = await this.#playAll(
@@ -312,6 +367,9 @@ export class RoundCoordinator {
 
   async #executeRound(): Promise<RoundSummary | null> {
     if (this.#backlogRun) await this.#backlogRun.catch(() => {});
+    // A practice game still being played has the cores a round's games need.
+    // None starts from here on: this round is in flight.
+    await Promise.allSettled([...this.#practiceRunning]);
     const { store, config, references, parallel, seedBase } = this.#options;
     const snapshots = store.snapshotActiveClans();
     if (snapshots.length === 0) return null;
@@ -375,7 +433,7 @@ export class RoundCoordinator {
     number: number,
     scheduled: ScheduledGame,
   ): Promise<PlayedGame> {
-    const { config, budget, store } = this.#options;
+    const { config, store } = this.#options;
     const laundry = this.#options.laundry ?? PLAIN_LAUNDRY;
     const makeMap = this.#options.map ?? plainMap;
     const started = performance.now();
@@ -386,70 +444,204 @@ export class RoundCoordinator {
     const referenceSeats = scheduled.entrants.map((e) => e.isReference);
     const kits = seatKits(scheduled.entrants.map((e) => e.kit));
 
+    // The replay records the laundry's seed as its seed, and the map in full.
+    const { replay, frames, feedback: clansFeedback } = await this.#play(
+      scheduled.entrants.map((e) => e.file),
+      { seed: laundrySeed(), map, teams, clans, game: number },
+    );
+    const wallMs = Math.round(performance.now() - started);
+
+    const summary: GameSummary = {
+      id: gameId,
+      round,
+      game: number,
+      laundry: laundry.kind,
+      seed: scheduled.seed,
+      carryCap: config.carryCap,
+      clans,
+      teams,
+      referenceSeats,
+      kits,
+      versions,
+      stashes: clansFeedback.map((c) => c.stash),
+      points: clansFeedback.map((c) => c.points),
+      wallMs,
+    };
+    const feedbackDoc: GameFeedbackDocument = {
+      gameId,
+      round,
+      game: number,
+      seed: scheduled.seed,
+      carryCap: config.carryCap,
+      clans,
+      teams,
+      versions,
+      feedback: clansFeedback,
+    };
+    await store.saveGame(summary, replay, feedbackDoc);
+    const meta = { game: number, round };
+    await store.saveArchive(
+      summary,
+      archiveLines(replay, frames, meta),
+      archiveRoster(gameId, meta, clans, teams),
+    );
+
+    let knockouts = 0;
+    let delivered = 0;
+    for (const frame of frames) {
+      for (const event of frame.events) {
+        if (event.type === "knockout") knockouts++;
+        if (event.type === "deliver") delivered += event.count ?? 1;
+      }
+    }
+    return { summary, feedback: clansFeedback, knockouts, delivered };
+  }
+
+  /**
+   * Plays one game between clan files, each in a sandboxed process of its own,
+   * and plays it back. Saves nothing.
+   */
+  async #play(
+    files: string[],
+    setup: { seed: number; map: GameMap; teams: string[]; clans: ClanName[]; game: number },
+  ): Promise<{ replay: Replay; frames: Frame[]; feedback: ClanGameFeedback[] }> {
+    const { config, budget } = this.#options;
+    const laundry = this.#options.laundry ?? PLAIN_LAUNDRY;
     const runners = await Promise.all(
       // Clans get a random number generator of their own, not seeded from the game's seed,
       // so a clan cannot learn the seed from Math.random.
-      scheduled.entrants.map((e) => ClanRunner.start(e.file, { seed: clanSeed(), budget })),
+      files.map((file) => ClanRunner.start(file, { seed: clanSeed(), budget })),
     );
     const turnErrors: TurnError[][] = runners.map(() => []);
     const players = runners.map((runner, seat) => recordingPlayer(runner, turnErrors[seat]));
     try {
-      // The replay records the laundry's seed as its seed, and the map in full.
-      const replay = await playGame(
-        { seed: laundrySeed(), config, budget, map, teams, clans, game: number, laundry },
-        players,
-      );
+      const replay = await playGame({ ...setup, config, budget, laundry }, players);
       // Played back, as the viewer and anyone with the replay would see it.
       const frames = this.frames(replay);
-      const clansFeedback = clanFeedback(replay, frames, turnErrors);
-      const wallMs = Math.round(performance.now() - started);
-
-      const summary: GameSummary = {
-        id: gameId,
-        round,
-        game: number,
-        laundry: laundry.kind,
-        seed: scheduled.seed,
-        carryCap: config.carryCap,
-        clans,
-        teams,
-        referenceSeats,
-        kits,
-        versions,
-        stashes: clansFeedback.map((c) => c.stash),
-        points: clansFeedback.map((c) => c.points),
-        wallMs,
-      };
-      const feedbackDoc: GameFeedbackDocument = {
-        gameId,
-        round,
-        game: number,
-        seed: scheduled.seed,
-        carryCap: config.carryCap,
-        clans,
-        teams,
-        versions,
-        feedback: clansFeedback,
-      };
-      await store.saveGame(summary, replay, feedbackDoc);
-      const meta = { game: number, round };
-      await store.saveArchive(
-        summary,
-        archiveLines(replay, frames, meta),
-        archiveRoster(gameId, meta, clans, teams),
-      );
-
-      let knockouts = 0;
-      let delivered = 0;
-      for (const frame of frames) {
-        for (const event of frame.events) {
-          if (event.type === "knockout") knockouts++;
-          if (event.type === "deliver") delivered += event.count ?? 1;
-        }
-      }
-      return { summary, feedback: clansFeedback, knockouts, delivered };
+      return { replay, frames, feedback: clanFeedback(replay, frames, turnErrors) };
     } finally {
       await Promise.all(players.map((p) => p.close()));
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Practice games
+  // -------------------------------------------------------------------------
+
+  /** True when this server plays practice games at all. */
+  get practiceOffered(): boolean {
+    return this.#options.practice !== undefined && this.#options.practice.parallel > 0;
+  }
+
+  /** The house clan that fills a practice game's spare seats. */
+  get practiceRival(): { name: string; file: string } | null {
+    return this.#options.practice?.rival ?? null;
+  }
+
+  /**
+   * True if a practice game can be played on a finished game's map and laundry:
+   * it was played by the rules and with the laundry this server has now. A
+   * game from before a restart with other settings is not.
+   */
+  isPracticeGround(replay: Replay): boolean {
+    const laundry = this.#options.laundry ?? PLAIN_LAUNDRY;
+    return (replay.laundry ?? "plain") === laundry.kind &&
+      JSON.stringify(replay.config) === JSON.stringify(this.#options.config);
+  }
+
+  #practiceMayStart(): boolean {
+    const practice = this.#options.practice;
+    if (!practice || this.#stopped || this.#frozen) return false;
+    if (this.#inFlight || this.#backlogPlaying) return false;
+    if (this.#practiceSlots >= practice.parallel) return false;
+    return this.#msUntilPracticeOpens() === 0;
+  }
+
+  /** How long the coming round keeps practice games from starting. 0 if it does not. */
+  #msUntilPracticeOpens(): number {
+    if (this.#nextRoundAt === null) return 0;
+    // A short interval between rounds would otherwise leave no room at all.
+    const lead = Math.min(PRACTICE_LEAD_MS, this.#options.intervalMs / 4);
+    const left = this.#nextRoundAt - Date.now();
+    return left < lead ? Math.max(1, left) : 0;
+  }
+
+  /** Lets waiting practice games start, in the order they asked, while there is room. */
+  #startWaitingPractice(): void {
+    while (this.#practiceWaiting.length > 0 && this.#practiceMayStart()) {
+      // The slot is taken here, not when the game starts a moment later, so
+      // that this loop cannot let in more games than there is room for.
+      this.#practiceSlots++;
+      this.#practiceWaiting.shift()!("go");
+    }
+    // A round that is due lets the rest in when it is over. Should it be called
+    // off, nothing else would: look again when it was to have started.
+    const wait = this.#msUntilPracticeOpens();
+    if (this.#practiceWaiting.length > 0 && wait > 0 && this.#practiceTimer === null) {
+      this.#practiceTimer = setTimeout(() => {
+        this.#practiceTimer = null;
+        this.#startWaitingPractice();
+      }, wait + 50);
+    }
+  }
+
+  #turnPracticeAway(why: "frozen" | "stopped"): void {
+    for (const waiting of this.#practiceWaiting.splice(0)) waiting(why);
+  }
+
+  /**
+   * Plays a practice game on a finished game's map, laundry and game number,
+   * between other clans, and keeps nothing of it: no game number is used up,
+   * and nothing reaches the archive, the rankings or the disk.
+   *
+   * That game's laundry is public already, in its archive file, and laundry
+   * does not depend on what the gnomes do. So a practice game shows nothing of
+   * the hidden pattern that the archive has not shown.
+   *
+   * Practice games wait their turn: a few run side by side, and none starts
+   * during a round or just before one. Answers `frozen` or `stopped` instead
+   * of playing once clans are frozen or the server is shutting down.
+   */
+  async playPractice(
+    ground: Replay,
+    entrants: PracticeEntrant[],
+  ): Promise<PracticeGame | "frozen" | "stopped" | "off"> {
+    if (!this.practiceOffered) return "off";
+    if (this.#frozen) return "frozen";
+    if (this.#stopped) return "stopped";
+    if (entrants.length !== this.#options.config.clans) {
+      throw new Error(`a game needs ${this.#options.config.clans} clans`);
+    }
+    const asked = performance.now();
+    if (this.#practiceWaiting.length === 0 && this.#practiceMayStart()) {
+      this.#practiceSlots++;
+    } else {
+      const go = await new Promise<"go" | "frozen" | "stopped">((resolve) => {
+        this.#practiceWaiting.push(resolve);
+        this.#startWaitingPractice();
+      });
+      if (go !== "go") return go;
+    }
+    const started = performance.now();
+    const game = this.#play(entrants.map((e) => e.file), {
+      seed: ground.seed,
+      map: ground.map,
+      teams: entrants.map((e) => e.team),
+      clans: entrants.map((e) => e.clan),
+      game: ground.game ?? 0,
+    });
+    this.#practiceRunning.add(game);
+    try {
+      const played = await game;
+      return {
+        ...played,
+        waitedMs: Math.round(started - asked),
+        wallMs: Math.round(performance.now() - started),
+      };
+    } finally {
+      this.#practiceRunning.delete(game);
+      this.#practiceSlots--;
+      this.#startWaitingPractice();
     }
   }
 }

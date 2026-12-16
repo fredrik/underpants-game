@@ -279,6 +279,24 @@ const MAP = plainMap;
 
 ---
 
+### 15. Practice games (`POST /api/practice`)
+
+**Decision:** A team sends a clan as it would upload one, and the server plays one game with it right away and answers with everything there is to know about that game. Nothing is saved.
+
+**Why on the server:** the teams do not get the engine. Handing it out compiled or obfuscated would not keep it from an agent with a shell (`deno compile` keeps the source in the binary as text, and a container image is a directory of files). And an engine with the server's laundry in it, however well sealed, would answer where the laundry lands for any game number, which is the puzzle. A game played on the server gives the teams what they wanted from a local game: a result now, not at the next round, that nobody else sees and that does not touch the rankings.
+
+- **Who plays:** the clan in the request, the team's active clan as it plays in the rounds across the map from it, and the house starter clan in the other two seats. The active clan is there so that one game answers "is this better than what we have", so a team without one gets `404`. In the game the clan in the request goes by the active clan's id and name, the active clan by `<id>-v<version>` and `<name> v<version>`, so no two clans share an id, and the house clans by `house-starter` and `house-starter-2`, of the team `house`.
+- **Played on a finished game:** the map, the laundry seed and the game number come from the replay of a game in the archive: `?game=<n>` picks it, and left out the server picks one at random. So practice has the server's real laundry and a real game number in `state.game`, and the same game can be practised on again with another clan or from another seat (`?seat=<c>`, random if left out).
+- **It gives nothing away:** that game's laundry is in the viewer for anyone to watch, and in the archive file of every team that played it, and laundry does not look at the gnomes, so the baskets of a practice game are the ones already shown. A test holds this: the laundry lines of a practice game equal those of the game it was played on. A game not in the archive cannot be practised on, so no laundry is shown before its game has been played. Only games played with the config and laundry the server has now are used, so a game from before a restart with other settings answers `409`.
+- **Nothing kept:** no game number is used up, and no replay, archive entry, feedback file, version or point in the rankings is written. The clan's source lives in a temp file for the length of the request. So there is no viewer link either: the answer is all there is.
+- **The answer:** `basedOn` (the game it was played on), `seat`, `clans` (who sat where: the `clan` id and name, the `team`, and what it `is`: `practice`, `live` or `house`), `feedback` for all four clans as a round gives it, with error messages for the team's own two clans, `waitedMs`, `wallMs`, and `events`: the game as NDJSON text, line for line what its archive file would hold, with `"practice": true` on the first line. It is in full, every clan's orders and positions included, since each clan in it is the team's own or a house clan. `jq -r .events` writes it out as a file the team's archive tooling reads unchanged.
+- **Preflight first:** the clan goes through the upload's preflight, and a clan that fails it answers `422` as an upload does, with no game played.
+- **Rounds come first:** practice games are played `--practice N` at a time (default 1, 0 turns them off) and wait their turn in the order they were asked for. None starts while a round or the backlog is being played, nor in the last 5 seconds before a round is due (a quarter of the interval if that is shorter), and a round waits for a practice game that is still going. A waiting request stays open: `waitedMs` says how long it waited. A game between quick clans takes about a third of a second, so the queue moves fast.
+- **One per team at a time (`429`):** like the preflight, so one team's loop cannot fill the queue.
+- **Closed for the final (`423`):** once clans are frozen there is nothing left to try out, and the final gets the cores. Waiting requests are turned away at the freeze.
+
+---
+
 ## HTTP API Reference
 
 ### Public Endpoints
@@ -328,6 +346,7 @@ const MAP = plainMap;
 | `PATCH /api/clan` | Rename the active clan: `{"name": "New Name"}`. `200` with the new `clan` and `oldSlugs`; `400`, `404`, or `409` if the dashed name belongs to another clan. |
 | `DELETE /api/clan` | Retire the active clan: it stops playing from the next round and leaves the rankings; its games, archive, page and name stay. `200`; `404` without an active clan. |
 | `POST /api/clan/check` | Dry-run sandboxed preflight (raw TypeScript body), with or without an active clan. Returns `200` on pass or `422` with diagnostics; never saves. |
+| `POST /api/practice?game=<n>&seat=<c>` | Play one practice game now with the clan in the body (raw TypeScript), against the team's active clan and two starter clans, on the map and laundry of archived game `n` (random if left out), in seat `c` (random if left out). Returns `200` with `basedOn`, `seat`, `clans` (each with its `clan` id and name, `team` and what it `is`), `feedback` and `events` (the game as archive NDJSON, in full); saves nothing. `400` for a bad `game` or `seat` or an empty body, `404` for a game not played yet or without an active clan, `409` if there is no finished game to play on, `410` for a game that has left the archive, `422` if the clan fails preflight, `423` if frozen, `429` if the team has a practice game in flight, `503` if practice games are off. |
 
 ### Admin Endpoints (`Authorization: Bearer <admin-token>`, opt-in via `--admin-token`)
 
@@ -373,6 +392,13 @@ curl -s -X PUT "$SERVER/api/clan" \
 # Rename the clan, or retire it (only when the team asks)
 curl -s -X PATCH "$SERVER/api/clan" -H "Authorization: Bearer $TOKEN" -d '{"name": "Gnome Sweet Gnome"}' | jq
 curl -s -X DELETE "$SERVER/api/clan" -H "Authorization: Bearer $TOKEN" | jq
+
+# Play a practice game now: nothing is saved, so keep the answer
+curl -s -X POST "$SERVER/api/practice" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-binary @clan.ts -o practice.json
+jq 'del(.events)' practice.json
+jq -r .events practice.json > practice.ndjson
 
 # Invite a teammate: they press Join on their own Your Team page
 curl -s -X POST "$SERVER/api/team/members" -H "Authorization: Bearer $TOKEN" -d '{"email": "anna@example.com"}' | jq
@@ -439,6 +465,7 @@ deno task serve \
   --data ./event-data \
   --interval 60 \
   --parallel 2 \
+  --practice 1 \
   --window 5 \
   --retain 10 \
   --backlog 8 \

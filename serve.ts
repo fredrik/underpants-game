@@ -57,6 +57,7 @@ const USAGE = `usage: deno task serve [options]
   --team NAME:TOKEN    register one team (may be repeated)
   --interval SEC       seconds between rounds; 0 disables auto rounds (default: 60)
   --parallel N         games played side by side per round (default: 2)
+  --practice N         practice games played side by side between rounds; 0 turns them off (default: 1)
   --window N           rounds counted on the rolling rankings (default: 5)
   --retain N           rounds whose archive, replays and feedback are kept (default: ${DEFAULT_RETAIN_ROUNDS})
   --backlog N          games played by house clans on first start (default: 8, 0 for none)
@@ -126,6 +127,7 @@ let hostname = "127.0.0.1";
 let dataDir = "server-data";
 let intervalSec = 60;
 let parallel = 2;
+let practiceParallel = 1;
 let windowRounds = 5;
 let retainRounds = DEFAULT_RETAIN_ROUNDS;
 let backlogGames = 8;
@@ -171,6 +173,8 @@ while (args.length) {
     intervalSec = num("--interval");
   } else if (arg === "--parallel") {
     parallel = Math.max(1, Math.floor(num("--parallel")));
+  } else if (arg === "--practice") {
+    practiceParallel = Math.floor(num("--practice"));
   } else if (arg === "--window") {
     windowRounds = Math.max(1, Math.floor(num("--window")));
   } else if (arg === "--retain") {
@@ -257,6 +261,7 @@ const coordinator = new RoundCoordinator({
   laundry: LAUNDRY,
   map: MAP,
   backlog: { games: backlogGames, clans: BACKLOG_CLANS },
+  practice: { parallel: practiceParallel, rival: REFERENCES[0] },
   onRoundComplete(round) {
     const leader = round.clans.find((t) => !t.isReference) ?? round.clans[0];
     const leadText = leader ? `${leader.name} (${leader.points} pts)` : "none";
@@ -326,6 +331,13 @@ const server = Deno.serve(
         `  rounds:   ${
           intervalSec > 0 ? `every ${intervalSec}s` : "manual only"
         } (parallel=${parallel}, window=${windowRounds}, retain=${retainRounds}, carryCap=${config.carryCap})`,
+      );
+      console.log(
+        `  practice: ${
+          practiceParallel > 0
+            ? `POST /api/practice, ${practiceParallel} at a time, between rounds`
+            : "off"
+        }`,
       );
       if (usingDemoTeams) {
         console.log("  demo teams:");
