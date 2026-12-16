@@ -122,21 +122,74 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 - The company is about 40 people, in teams of 2 to 4, so perhaps 10 to 20 teams. Every active clan adds a game to each round. The server takes as many teams as come: there is no limit, and a round simply takes longer with more clans.
 - The hack is 60 to 90 minutes, so a team gets perhaps 10 to 15 improvements in. Nothing can be spent on setup.
 - A team creates itself on the web page, and its agent creates its clan within a minute or two, starting from the starter clan, so the rankings are live from the first rounds.
-- Rounds are practice and feed the live rankings. The final decides the ranking: teams are ranked by the clan they have active when the clans are frozen.
+- Rounds are practice and feed the live rankings. The final decides the ranking: teams are ranked by the clan they have active when the clans are frozen (see "The final").
+- Nothing on the day runs on a timer of its own. The organizer ends the rounds and starts the final by hand, so the times below are a plan, not a schedule.
 
-| When (75 minutes) | What |
+| When (80 minutes) | What |
 |---|---|
 | 0 to 5 | Intro: the rules in one slide, the rankings on the big screen |
-| 5 to 65 | A round every minute, 60 in all |
+| 5 to 60 | A round every minute |
+| 60 | The organizer ends the rounds: three more are played |
+| 63 to 65 | Last call: no rounds, uploads still open |
 | 65 | Clans are frozen |
-| 65 to 70 | Final on unseen maps, 20 games per clan, last game on the big screen |
-| 70 to 75 | Results |
+| 65 to 75 | The final: the qualifier, then the grand final, on the big screen |
+| 75 to 80 | Results |
 
 ### Before the day
 
 - Each team installs Deno, clones the starter kit and plays one local game.
 - A dry run with two or three people, on the real server, at least a few days ahead.
 - The rules are frozen after the dry run. Nothing changes during the hack.
+
+## The final
+
+The event goes through six phases, always in this order: rounds, last rounds, last call, frozen, the final, results. The organizer moves it on from the admin page.
+
+| Phase | Rounds | Uploads | Ends when |
+|---|---|---|---|
+| Rounds | every minute | open | the organizer ends the rounds |
+| Last rounds | a set number more | open | the last of them has finished |
+| Last call | none | open | its minutes run out |
+| Frozen | none | closed | the organizer starts the final |
+| The final | the final's games | closed | the last game has been shown |
+| Results | none | closed | |
+
+### Winding down
+
+- **Ending the rounds:** the organizer ends the rounds and says how many more are played and how long the last call is. Three rounds and two minutes unless changed.
+- **Last rounds:** rounds go on as usual until that many have been played. A round already running when the organizer ends the rounds does not count as one of them.
+- **Last call:** no rounds are played, and uploads stay open. It starts when the last round's results are out, so a slow round does not eat into it. It is for acting on the last round, usually by uploading the best version again. Anything new uploaded now goes into the final unplayed.
+- **Frozen:** when the last call runs out, the clans are frozen. An upload counts if it reached the server before the deadline, even if its check finishes after. Each team's active clan, at its latest version, is what plays the final. Nothing more happens until the organizer starts the final.
+- **Everyone is told:** the rankings page shows how many rounds are left, then counts the last call down, then says the burrows are sealed. The API says the same (the phase, the rounds left and when uploads close), since an agent waiting for a round that never comes needs to know why.
+- **Stepping back:** until the final starts, the organizer can add a round, add a minute to the last call, or go back a phase, so a mistake or a team in trouble on the day can be put right. Once the final has started there is no way back.
+- **Restarts:** the phase, the rounds left and the deadline are kept with the rest of the server's state. A server restarted in the last call counts down to the same deadline, and one restarted in the final plays only the games it had not finished.
+
+### The qualifier
+
+- Every frozen clan plays 20 games on maps nobody has played: five rounds' worth of matchmaking, so each clan sits in each seat five times. A game gives points as in a round.
+- The clans are ordered by points, then by total stash over the 20 games, then by their place in the rankings when they were frozen. The top four go on to the grand final. Places five and down are final.
+- **Five waves:** the qualifier is played and shown in five waves of four games per clan, so that after every wave each clan has played as many games as the others and the table is fair to read.
+- **On the big screen:** every clan is a row in its team's colours. In a wave the games come in fast, one card each: four clans, their stashes counting up, underpants flying from the card to the rows and points landing on them. When the wave is in, the rows move to their new places. A line under fourth place shows who is through. After the fifth wave the top four are lifted out.
+- **At least a minute:** a wave is on the screen for at least 15 seconds, so the qualifier takes at least 75 seconds however few clans there are. With many clans it takes as long as the games take to play.
+- **Nothing ahead of the screen:** no result of the final is given out anywhere (the rankings, the clan pages, the feedback, the archive) before the big screen has shown it. The server sets the time each wave is shown from, so every open page shows the same thing and a reloaded page picks the show up where it is.
+
+### The grand final
+
+- The top four play four games, each clan in each seat once. With fewer than four clans, house clans fill the seats as in a round and take no place.
+- The organizer starts each game from the admin page. The big screen plays it from start to end, and its result is given out when the organizer shows it, not before.
+- Points over the four games decide places one to four. Ties go to the bigger total stash over the four games, then to the better place in the qualifier.
+- **Why two stages:** a fair ranking needs many games and a show needs few. One game is not fair, since a seat can be worth over a point (see "Starter clan"). Twenty games per clan cannot be watched. So the qualifier ranks everyone, and the four best play for the podium in games the whole room watches.
+
+### Results
+
+- The big screen shows the podium and then the whole table: the grand final's four, then the qualifier's order from fifth place down.
+- The rankings page shows the final ranking from then on. No more rounds are played.
+
+### The admin page
+
+- `/admin` is for the organizer only. Behind the login proxy the server is told the organizer's login email when it starts, and the page and everything it does answer to that login alone. The admin token still works for the admin API, and is how the page is used on a development laptop, where there is no login.
+- It shows the phase and one button for the next step, with the numbers that step takes, and asks before a step that cannot be undone. It shows what is running: the round or wave in play, the rounds left, the countdown.
+- It lists every team with its active clan, its latest version and when that was uploaded, and marks a team that has no clan, so the organizer can see who is not ready before the clans are frozen.
 
 ## For the teams
 
@@ -153,7 +206,7 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 - **Teams are made on the web:** a logged-in person creates a team on the Your Team page with one button, becomes its first member, and gets the team's token. Every member sees the token on the Your Team page, with one line: give this to your agent. So a teammate who starts an agent of their own, or the one who lost it, just looks it up. There is no API for creating a team, so every team has a person behind it, two teammates cannot both register, and the team sees the site before it starts working with its agent. A team cannot replace its own token: the organizer replaces one that has leaked, through the admin API, and the old one stops working at once, for the team's agents too. The web page never changes a clan.
 - **Clans are made through the API:** the team's agent creates and renames the clan with the team's token, naming it with the team and uploading its first version, usually the kit's `clan.ts`. The clan plays from the next round. Creating takes the name, the source and the models in one JSON body; later uploads send the source as is, with the models in a header. Creating while a clan is active, or with a dashed name that is taken, is refused (`409`); uploading to, renaming or retiring a clan the team does not have finds nothing (`404`). The agent finds out where it stands from `GET /api/team`: for its token, the team's id and current name, its members and invitations, and its active clan (id, display name, dashed name) or none. The token is all the agent needs to keep. Every team gets its clan this way, with no exceptions: one created by the organizer or on a development server too.
 - **Retiring a clan:** the team's agent retires the clan through the API when the team asks it to. A retired clan stops playing from the next round and leaves the live rankings. Its games, archive and page stay, and its name stays taken, so a name never stands for two clans. The team can then create a new clan, which starts a history of its own. No clan is ever deleted. A team ends only when its last member leaves.
-- **After the freeze:** no clan is created or retired. A team without an active clan is not in the final.
+- **After the freeze:** no clan is created, uploaded to or retired, from the moment the last call runs out (see "The final"). A team without an active clan is not in the final.
 - **Team names:** a team does not pick a name. It is named after its members, in the order they joined: "Anna's team", "Anna & Fredrik & Erik's team". A member's name is their first name from the list of people (see below), with the first letter of their last name added when two members share a first name. Someone not on the list goes by the first name the welcome page greets them by, or the part of their address before the `@`. The name changes as people join and leave; a game keeps the names its teams had when it started, in the clans' state and in the archive's roster. The clan's name is the one that stays: it is chosen, and it is what the rankings show first. A team added by the organizer or on a development server, with no members, keeps the name it was given.
 - **The list of people:** the organizer gives the server the company's list of people, about 40 names with their emails, as a `name,email` CSV file named at startup (`--players FILE`, like the teams file), or as `players.csv` in the data directory when the flag is not given. The server reads it once and will not start if it is malformed; a change to the list takes a restart, which loses nothing. In the container it is mounted read-only rather than copied into the data volume. Without a list, the server still runs. Names and emails are matched without regard to case or accents. It never goes in this repo or the kit. On the Your Team page, inviting a teammate is a field that matches what is typed against names and emails in the list, and shows who is already on a team. Any email can be invited, on the list or not.
 - **Teammates:** a team is several people, and the server knows who they are by their login email. A member invites teammates by email on the Your Team page, straight after creating the team, so nobody has to pass the token around to get the team together. An invited person is not on the team until they press Join on their own Your Team page, which shows their invitations the first time they log in, since they may not have signed in yet. Until then they do not count towards the team's name and do not see its token, and any member can withdraw the invitation. A person can have several invitations and accepts one. A person can also join by entering the team's token, and the team's agent can invite by email through the API (`/api/team/members`): an invitation all the same. The agent cannot remove the last member, so it can never end its team. A member can leave the team on the same page, after ticking a box to confirm it. A person is on one team at a time: someone on a team can be invited elsewhere, but to join they leave their team first. A member is warned before leaving if they are the last one. When the last member leaves, the team no longer exists: its token stops working and its clan is abandoned. An abandoned clan stops playing and leaves the live rankings just as a retired one does, and keeps its games, page and name, but its page says it was abandoned: its team left it, rather than retiring it. After the freeze the last member cannot leave, so the final keeps its teams. Being on a team is what makes Your Team show the team, its token and its error messages.
@@ -190,6 +243,7 @@ Clans talk to the engine as JSON over stdin and stdout, so the engine does not d
 - A game needs four cores while its clans think. How many games the VM can run side by side without the time budget becoming unfair is measured at the dry run. Even two at a time finishes a full round of 10 games in under 20 seconds, and 20 games in under 40, inside the minute between rounds. If a round still runs when the next is due, the next waits.
 - The server serves a root page that lists what is on the site (`/`), the rankings (`/live`), the event archive (`/api/archive`), the browser replay viewer (`/games/:id/`), the clan pages (`/clans/:clan`), the about, welcome and Your Team pages, the clan endpoints (`POST`, `PUT`, `PATCH` and `DELETE /api/clan` to create, upload to, rename and retire the team's clan) and practice games (`POST /api/practice`) over one public address.
 - Creating a team needs only a login, whether or not the person is on the list of people. The game server cannot check the login itself: the login proxy sets the email header. So teams are created on the web, and members are shown their token and errors, only when the server is told it runs behind that proxy. That is safe only if nothing reaches the server around the proxy, since anyone who reaches its port directly can send any email: behind the proxy, the server listens only where the proxy can reach it. To show a token without storing it, the server works each one out as an HMAC of the team's id and a generation number, keyed by a secret it creates in its data directory on first start. Replacing a token bumps the generation. Without the proxy, as on a development laptop, `POST /api/teams` registers a team and the web form is off. The local playground's demo teams create their clans through the API like everyone else when the server starts. Either way there is no limit on teams and no join code: the login already keeps strangers out. Creating teams closes when the clans are frozen. The organizer can still add a team or replace a lost token through the admin API.
+- The organizer runs the day from the admin page (`/admin`, see "The final"). Behind the login proxy it answers to the organizer's login email, which the server is given when it starts and which is kept out of the repo; without the proxy it takes the admin token.
 - Archive files, replays and per-game feedback older than the last 10 rounds are deleted after each round and answer `410 Gone`; the backlog, round summaries and the rankings stay.
 - Uploads run a synchronous sandboxed turn-1 preflight via `ClanRunner`: broken uploads fail fast (`422`) with diagnostics and never overwrite the team's previous working clan.
 - State (versioned submissions, rounds, replays, precomputed feedback, the archive and the game counter) is persisted atomically as plain files under a data directory so restarts mid-event lose nothing.
