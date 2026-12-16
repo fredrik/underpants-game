@@ -24,6 +24,7 @@ import type { RoundCoordinator } from "./rounds.ts";
 import { ViewerTickets } from "./viewer_ticket.ts";
 import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
+import { pageFooter, withFooter } from "./footer.ts";
 import { renderYourTeam, type YourTeamNote } from "./your_team.ts";
 import {
   cleanName,
@@ -272,6 +273,28 @@ export function createServerHandler(
         ...extra,
       }),
     });
+  }
+
+  /**
+   * A web page for people, with the footer that says who is logged in and, behind
+   * the login proxy, which team they are on. A page with a footer is one
+   * person's, so no cache may keep it for another.
+   */
+  function page(
+    req: Request,
+    body: string | Uint8Array<ArrayBuffer>,
+    extra: Record<string, string> = {},
+    status = 200,
+  ): Response {
+    const email = trustedEmail(req);
+    const team = email ? store.teamOfMember(email) : null;
+    const footer = pageFooter({
+      email: loggedInEmail(req),
+      team: team ? store.teamName(team) : null,
+    });
+    if (footer === "") return html(body, extra, status);
+    const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+    return html(withFooter(text, footer), { ...extra, "cache-control": "no-store" }, status);
   }
 
   /** 410 for a game whose files have been deleted under the retention rule. */
@@ -820,6 +843,7 @@ export function createServerHandler(
   // ---------------------------------------------------------------------------
 
   async function yourTeamPage(
+    req: Request,
     email: string | null,
     extra: { note?: YourTeamNote | null; problem?: string | null; status?: number } = {},
   ): Promise<Response> {
@@ -833,7 +857,7 @@ export function createServerHandler(
       note: extra.note ?? null,
       problem: extra.problem ?? null,
     });
-    return html(body, {
+    return page(req, body, {
       // The page is one person's, so no cache may keep it for another.
       "cache-control": "no-store",
       "content-security-policy": YOUR_TEAM_CSP,
@@ -877,17 +901,18 @@ export function createServerHandler(
       return apiError(403, "this form can only be sent from the Your Team page");
     }
     const email = trustedEmail(req);
-    if (email === null) return await yourTeamPage(null, { status: 403 });
+    if (email === null) return await yourTeamPage(req, null, { status: 403 });
     let form: FormData;
     try {
       form = await req.formData();
     } catch {
-      return await yourTeamPage(email, { problem: "That was not a form.", status: 400 });
+      return await yourTeamPage(req, email, { problem: "That was not a form.", status: 400 });
     }
     const field = (name: string) => String(form.get(name) ?? "").trim();
     const action = field("action");
     const team = store.teamOfMember(email);
-    const problem = (text: string, status = 400) => yourTeamPage(email, { problem: text, status });
+    const problem = (text: string, status = 400) =>
+      yourTeamPage(req, email, { problem: text, status });
 
     if (action === "create") {
       if (coordinator.frozen) return await problem("Creating teams is closed for the final.", 423);
@@ -998,7 +1023,7 @@ export function createServerHandler(
       if (isRoot && accept.includes("application/json") && !accept.includes("text/html")) {
         return publicJson(buildApiIndex());
       }
-      return html(await Deno.readFile(isRoot ? ROOT_HTML : LOBBY_HTML));
+      return page(req, await Deno.readFile(isRoot ? ROOT_HTML : LOBBY_HTML));
     }
 
     // A clan's page: its standing and round feedback, for its people. An old
@@ -1017,7 +1042,7 @@ export function createServerHandler(
           headers: gnomeHeaders({ location: `/clans/${found.clan.slug}${url.search}` }),
         });
       }
-      return html(await Deno.readFile(CLAN_PAGE_HTML));
+      return page(req, await Deno.readFile(CLAN_PAGE_HTML));
     }
 
     // The Your Team page. See server/your_team.ts for what the login email is
@@ -1031,10 +1056,10 @@ export function createServerHandler(
     if (pathname === "/team" || pathname === "/team/") {
       if (method === "GET" || method === "HEAD") {
         const done = url.searchParams.get("done") as YourTeamNote | null;
-        return await yourTeamPage(trustedEmail(req), { note: done });
+        return await yourTeamPage(req, trustedEmail(req), { note: done });
       }
       if (method !== "POST") return apiError(405, "method not allowed");
-      if (!behindProxy) return await yourTeamPage(null, { status: 403 });
+      if (!behindProxy) return await yourTeamPage(req, null, { status: 403 });
       return await handleYourTeamPost(req);
     }
 
@@ -1057,7 +1082,7 @@ export function createServerHandler(
           ? store.teamOfMember(normalizeEmail(email)!)
           : null,
       });
-      return html(body, {
+      return page(req, body, {
         // The page greets one person, so no cache may keep it for another.
         "cache-control": "no-store",
         // Nothing on it runs a script or loads anything but the gnome sprite.
@@ -1070,7 +1095,7 @@ export function createServerHandler(
     if (pathname === "/about") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       const body = await renderAbout({ rules: publicRules(config), budget, windowRounds });
-      return html(body, {
+      return page(req, body, {
         // Nothing on it runs a script or loads anything but the gnome sprite.
         "content-security-policy": STATIC_PAGE_CSP,
       });

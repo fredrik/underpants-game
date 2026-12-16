@@ -1,7 +1,8 @@
 // The welcome page (`GET /welcome`): where people land after the login in
 // front of the public server. It is the static file web/welcome.html with a
-// few markers filled in on the server: the greeting, who is logged in and how
-// a team gets going on this server.
+// few markers filled in on the server: the greeting and how
+// a team gets going on this server. Who is logged in is in the footer every
+// page gets: see server/footer.ts.
 //
 // Who is logged in comes from the `X-Auth-Request-Email` header, which the
 // login proxy sets. Without that proxy anyone can send it, so here it is used
@@ -89,9 +90,6 @@ export async function renderWelcome(ctx: WelcomeContext): Promise<string> {
   const name = ctx.email ? greetingName(ctx.email) : null;
   const values: Record<string, string> = {
     greeting: name ? `Welcome to the burrows, ${escapeHtml(name)}!` : "Welcome to the burrows!",
-    who: ctx.email
-      ? `<span class="who">Logged in as <strong>${escapeHtml(ctx.email)}</strong></span>`
-      : "",
     team: teamStep(ctx),
   };
   return fillMarkers(template, values);

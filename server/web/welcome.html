@@ -212,8 +212,13 @@
 
     .onward {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(2, 1fr);
       gap: 0.75rem;
+    }
+    @media (max-width: 520px) {
+      .onward {
+        grid-template-columns: 1fr;
+      }
     }
     .onward a {
       display: block;
@@ -232,23 +237,11 @@
       color: #56b4e9;
     }
     .onward span {
+      display: block;
+      margin-top: 0.2rem;
       font-size: 0.85rem;
+      line-height: 1.45;
       color: #9aa3b5;
-    }
-
-    footer {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 0.5rem 1rem;
-      font-size: 0.82rem;
-      color: #8c95a8;
-      padding-top: 0.4rem;
-    }
-    footer strong {
-      color: #b4bccb;
-      font-weight: 600;
-      word-break: break-all;
     }
     </style>
   </head>
@@ -350,10 +343,6 @@
           <span>Every endpoint and the rules, as JSON. This is where your agent starts.</span>
         </a>
       </section>
-
-      <footer>
-        {{ who }}
-      </footer>
     </main>
   </body>
 </html>

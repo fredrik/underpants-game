@@ -5,7 +5,7 @@ import type { Config, Replay } from "../engine/types.ts";
 import { replayFrames } from "../play/replay.ts";
 import { createServerHandler } from "./http.ts";
 import { Players } from "./players.ts";
-import { greetingName } from "./welcome.ts";
+import { escapeHtml, greetingName } from "./welcome.ts";
 import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
 import type { GameSummary, TeamConfig } from "./types.ts";
@@ -1671,6 +1671,51 @@ Deno.test("the welcome page says how a team gets going on this server", async ()
     assertStringIncludes(html, "the organizer hands out the tokens");
   } finally {
     await closed.close();
+  }
+});
+
+Deno.test("every page has a footer saying who is logged in and, behind the proxy, their team", async () => {
+  const PAGES = ["/", "/live", "/welcome", "/about", "/team"];
+  const srv = await startTestServer({ teams: [], behindProxy: true });
+  try {
+    for (const path of PAGES) {
+      const anon = await (await fetch(`${srv.base}${path}`)).text();
+      assertEquals(anon.includes("page-footer"), false, path);
+    }
+    const LOGIN = { "x-auth-request-email": "Anna.Svensson@Example.com" };
+    for (const path of PAGES) {
+      const res = await fetch(`${srv.base}${path}`, { headers: LOGIN });
+      assertEquals(res.headers.get("cache-control"), "no-store", path);
+      const html = await res.text();
+      assertStringIncludes(html, "Logged in as <strong>anna.svensson@example.com</strong>", path);
+      assertEquals(html.includes("You are in team"), false, path);
+      // Once, in front of the end of the body.
+      assertEquals(html.split('class="page-footer"').length, 2, path);
+      assertEquals(html.indexOf("</footer>") < html.lastIndexOf("</body>"), true, path);
+    }
+
+    const made = await teamForm(srv.base, "anna.svensson@example.com", { action: "create" });
+    await made.body?.cancel();
+    const team = srv.store.teamName(srv.store.teamOfMember("anna.svensson@example.com")!);
+    for (const path of PAGES) {
+      const html = await (await fetch(`${srv.base}${path}`, { headers: LOGIN })).text();
+      assertStringIncludes(html, `You are in team '<strong>${escapeHtml(team)}</strong>'`, path);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the footer names no team without the login proxy", async () => {
+  const srv = await startTestServer();
+  try {
+    const html = await (await fetch(`${srv.base}/about`, {
+      headers: { "x-auth-request-email": "anna.svensson@example.com" },
+    })).text();
+    assertStringIncludes(html, "Logged in as <strong>anna.svensson@example.com</strong>");
+    assertEquals(html.includes("You are in team"), false);
+  } finally {
+    await srv.close();
   }
 });
 
