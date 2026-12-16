@@ -212,8 +212,13 @@
 
     .onward {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(2, 1fr);
       gap: 0.75rem;
+    }
+    @media (max-width: 520px) {
+      .onward {
+        grid-template-columns: 1fr;
+      }
     }
     .onward a {
       display: block;
@@ -232,23 +237,11 @@
       color: #56b4e9;
     }
     .onward span {
+      display: block;
+      margin-top: 0.2rem;
       font-size: 0.85rem;
+      line-height: 1.45;
       color: #9aa3b5;
-    }
-
-    footer {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 0.5rem 1rem;
-      font-size: 0.82rem;
-      color: #8c95a8;
-      padding-top: 0.4rem;
-    }
-    footer strong {
-      color: #b4bccb;
-      font-weight: 600;
-      word-break: break-all;
     }
     </style>
   </head>
@@ -306,11 +299,10 @@
             </p>
           </li>
           <li>
-            <h3>Start your agent and talk to it</h3>
+            <h3>Start your agent</h3>
             <p>
-              Start your agent in that directory. Most agents read <code>AGENTS.md</code> on
-              their own. If yours has not, ask it to. What you say to it is up to you: steering it
-              well is most of the game.
+              Start your agent in the cloned directory. What you say to it is up to you: steering
+              it well is most of the game.
             </p>
             <p>
               It asks for the team's token, then for a name for your clan, and creates the clan.
@@ -318,15 +310,21 @@
             </p>
           </li>
           <li>
-            <h3>Watch the ladder</h3>
+            <h3>Improve and iterate on your clan of gnomes</h3>
             <p>
               Tell your agent what kind of clan you want, then watch your gnomes climb the
               <a href="/live">ladder</a>. Every game has a replay, and people often spot in a replay
               what the figures hide, such as gnomes walking right past underpants.
             </p>
             <p>
-              Everyone on the team can follow along: <a href="/team">Your Team</a> leads to your
-              clan's page, and shows your team the error messages from its clan's code.
+              Work as a team, and keep the loop short: change one thing, upload it, see how it does
+              in the next rounds, then decide what to try next.
+            </p>
+            <p>
+              Everyone can run an agent with the team's token. One can watch replays, another can
+              read the feedback and the errors, another can try out an idea. Agree on who uploads:
+              every upload replaces your clan's code, so two agents that upload overwrite each
+              other's work.
             </p>
           </li>
         </ol>
@@ -335,7 +333,7 @@
       <section class="onward" aria-label="Where to go next">
         <a href="/about">
           <strong>About the game &rarr;</strong>
-          <span>The game, the setup and the rules in short.</span>
+          <span>The game and its rules in short.</span>
         </a>
         <a href="/team">
           <strong>Your team &rarr;</strong>
@@ -350,10 +348,6 @@
           <span>Every endpoint and the rules, as JSON. This is where your agent starts.</span>
         </a>
       </section>
-
-      <footer>
-        {{ who }}
-      </footer>
     </main>
   </body>
 </html>
