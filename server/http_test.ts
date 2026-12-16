@@ -234,7 +234,7 @@ async function teamPage(base: string, email: string | null): Promise<string> {
 
 /** The token the Your Team page shows a member, or null. */
 async function shownToken(base: string, email: string): Promise<string | null> {
-  return /class="token">([0-9a-f]+)</.exec(await teamPage(base, email))?.[1] ?? null;
+  return /class="token" data-copy-text>([0-9a-f]+)</.exec(await teamPage(base, email))?.[1] ?? null;
 }
 
 Deno.test("discovery, lobby HTML, playful headers, and public rules privacy", async () => {
@@ -1728,6 +1728,45 @@ Deno.test("the lobby points newcomers at the about page, the welcome page and th
     assertStringIncludes(html, 'href="/welcome"');
     assertStringIncludes(html, 'href="/about"');
     assertStringIncludes(html, 'href="/team"');
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the clone command and the team's token have copy buttons", async () => {
+  const srv = await startTestServer({ teams: [], behindProxy: true });
+  try {
+    const script = await fetch(`${srv.base}/copy.js`);
+    assertEquals(script.status, 200);
+    assertStringIncludes(script.headers.get("content-type")!, "text/javascript");
+    assertStringIncludes(await script.text(), "navigator.clipboard");
+
+    const copyable =
+      /<div class="copyable">\s*<(pre|code)[^>]*data-copy-text[^>]*>([^<]*)<\/\1>\s*<button type="button" class="copy" data-copy hidden>Copy<\/button>/;
+    for (const path of ["/", "/welcome"]) {
+      const res = await fetch(`${srv.base}${path}`);
+      assertStringIncludes(
+        res.headers.get("content-security-policy") ?? "script-src 'self'",
+        "script-src 'self'",
+      );
+      const html = await res.text();
+      assertStringIncludes(html, '<script src="/copy.js" defer></script>', path);
+      assertEquals(
+        copyable.exec(html)?.[2],
+        "git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git our-team",
+        path,
+      );
+    }
+
+    const anna = "anna.svensson@example.com";
+    const made = await teamForm(srv.base, anna, { action: "create" });
+    await made.body?.cancel();
+    const token = await srv.store.tokenFor(srv.store.teamOfMember(anna)!);
+    const res = await fetch(`${srv.base}/team`, { headers: { "x-auth-request-email": anna } });
+    assertStringIncludes(res.headers.get("content-security-policy")!, "script-src 'self'");
+    const html = await res.text();
+    assertStringIncludes(html, '<script src="/copy.js" defer></script>');
+    assertEquals(copyable.exec(html)?.[2], token);
   } finally {
     await srv.close();
   }

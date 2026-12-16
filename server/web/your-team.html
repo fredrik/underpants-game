@@ -307,7 +307,38 @@
       background: #0d3b2f;
       color: #7fe0c0;
     }
+
+    /* A copy button in the corner of a command or a token. copy.js shows it. */
+    .copyable {
+      position: relative;
+      margin: 0.5rem 0 0;
+    }
+    .copyable > [data-copy-text] {
+      margin: 0;
+      padding-right: 4.6rem;
+    }
+    button.copy {
+      position: absolute;
+      top: 0.5rem;
+      right: 0.5rem;
+      padding: 0.3rem 0.6rem;
+      border: 1px solid #333b4c;
+      border-radius: 6px;
+      background: #1f2430;
+      color: #c9cfdb;
+      font: 600 0.75rem/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      cursor: pointer;
+    }
+    button.copy:hover,
+    button.copy:focus-visible {
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+    button.copy[hidden] {
+      display: none;
+    }
     </style>
+    <script src="/copy.js" defer></script>
   </head>
   <body>
     <header>

@@ -207,7 +207,10 @@ function teamCards(ctx: YourTeamContext, team: string, email: string): string {
     `<div class="card-body">
           <p><strong>Give this to your agent.</strong> It is the key to your team: whoever has it
           can upload to your clan. Keep it out of git and out of chat channels.</p>
-          <code class="token">${e(ctx.token ?? "")}</code>
+          <div class="copyable">
+            <code class="token" data-copy-text>${e(ctx.token ?? "")}</code>
+            <button type="button" class="copy" data-copy hidden>Copy</button>
+          </div>
         </div>`,
   );
 

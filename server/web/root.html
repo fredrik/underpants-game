@@ -93,7 +93,37 @@
       color: #9aa3b5;
       font-size: 0.9rem;
     }
+
+    /* A copy button in the corner of a command or a token. copy.js shows it. */
+    .copyable {
+      position: relative;
+    }
+    .copyable > [data-copy-text] {
+      margin: 0;
+      padding-right: 4.6rem;
+    }
+    button.copy {
+      position: absolute;
+      top: 0.5rem;
+      right: 0.5rem;
+      padding: 0.3rem 0.6rem;
+      border: 1px solid #333b4c;
+      border-radius: 6px;
+      background: #1f2430;
+      color: #c9cfdb;
+      font: 600 0.75rem/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      cursor: pointer;
+    }
+    button.copy:hover,
+    button.copy:focus-visible {
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+    button.copy[hidden] {
+      display: none;
+    }
     </style>
+    <script src="/copy.js" defer></script>
   </head>
   <body>
     <main>
@@ -103,7 +133,11 @@
       </a>
       <section class="start" aria-label="Get started">
         <p class="what">Get started: create your team on Your Team, then clone the starter kit.</p>
-        <pre>git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git our-team</pre>
+        <div class="copyable">
+          <pre
+            data-copy-text>git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git our-team</pre>
+          <button type="button" class="copy" data-copy hidden>Copy</button>
+        </div>
       </section>
       <ul>
         <li>
