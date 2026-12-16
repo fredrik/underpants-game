@@ -19,11 +19,14 @@ async function refresh() {
   } catch {
     return; // The server is away for a moment: try again on the next turn.
   }
-  if (!res.ok) {
+  if (res.status === 401 || res.status === 403) {
     // No longer let in: show what the server says now.
     location.reload();
     return;
   }
+  // Anything else that is not the page, such as a proxy's error while the
+  // server restarts: keep what is shown and try again on the next turn.
+  if (!res.ok) return;
   const fresh = new DOMParser().parseFromString(await res.text(), "text/html");
   for (const id of ["status", "step", "teams"]) {
     const now = document.getElementById(id);

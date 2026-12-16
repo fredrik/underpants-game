@@ -227,8 +227,10 @@ export class RoundCoordinator {
   #eventSaved: Promise<void> = Promise.resolve();
   /** Closes the last call when its minutes run out. */
   #lastCallTimer: ReturnType<typeof setTimeout> | null = null;
-  /** One of the last rounds is being played. */
-  #lastRoundPlaying = false;
+  /** How many times the rounds have been ended: which last rounds a round belongs to. */
+  #endings = 0;
+  /** The last rounds that the round being played is one of, or null if it is not one. */
+  #countedRound: number | null = null;
   #schedulerStarted = false;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #nextRoundAt: number | null = null;
@@ -280,10 +282,20 @@ export class RoundCoordinator {
    */
   get status(): PhaseStatus {
     const event = this.event;
-    if (event.phase === "last-rounds" && this.#lastRoundPlaying) {
+    if (event.phase === "last-rounds" && this.#countedRound === this.#endings) {
       event.roundsLeft = Math.max(0, (event.roundsLeft ?? 0) - 1);
     }
     return phaseStatus(event);
+  }
+
+  /**
+   * True if another round starts after the one being played, if any: while
+   * rounds are simply played, and in the last rounds until the last has begun.
+   */
+  get anotherRoundStarts(): boolean {
+    const status = this.status;
+    return status.phase === "rounds" ||
+      (status.phase === "last-rounds" && (status.roundsLeft ?? 0) > 0);
   }
 
   /** Done when the phase as it is now has been written to disk. */
@@ -315,6 +327,8 @@ export class RoundCoordinator {
         if (!(rounds >= 0) || !(action.lastCallMs >= 0)) {
           return "Say how many more rounds are played and how long the last call is.";
         }
+        // A round in play now belongs to no last rounds, these or earlier ones.
+        this.#endings++;
         this.#setEvent({
           ...event,
           phase: "last-rounds",
@@ -469,6 +483,13 @@ export class RoundCoordinator {
     if (this.#stopped) return;
     this.#schedulerStarted = this.#options.intervalMs > 0;
     this.#closeLastCallIfDue();
+    // Stopped after the last round and before the last call was written down:
+    // there is no round left to wait for.
+    if (
+      this.#event.phase === "last-rounds" && (this.#event.roundsLeft ?? 0) === 0 && !this.#inFlight
+    ) {
+      this.#beginLastCall();
+    }
     this.#arm();
   }
 
@@ -529,16 +550,16 @@ export class RoundCoordinator {
     // No rounds from the last call on.
     if (!this.roundsArePlayed) return Promise.resolve(null);
     // A round counts as one of the last rounds if it starts in them.
-    const lastRound = this.#event.phase === "last-rounds";
-    this.#lastRoundPlaying = lastRound;
+    const lastRounds = this.#event.phase === "last-rounds" ? this.#endings : null;
+    this.#countedRound = lastRounds;
     let played = false;
     const task = this.#executeRound().then((summary) => {
       played = true;
       return summary;
     }).finally(() => {
       this.#inFlight = null;
-      this.#lastRoundPlaying = false;
-      this.#roundOver(lastRound && played);
+      this.#countedRound = null;
+      this.#roundOver(played && lastRounds === this.#endings);
       this.#startWaitingPractice();
     });
     this.#inFlight = task;
@@ -625,6 +646,10 @@ export class RoundCoordinator {
     // None starts from here on: this round is in flight.
     await Promise.allSettled([...this.#practiceRunning]);
     const { store, config, references, parallel, seedBase } = this.#options;
+    // The organizer may have frozen the clans or started the last call while
+    // this round waited: then it is not played. One that has started is played
+    // to its end.
+    if (!this.roundsArePlayed) return null;
     const snapshots = store.snapshotActiveClans();
     if (snapshots.length === 0) return null;
 

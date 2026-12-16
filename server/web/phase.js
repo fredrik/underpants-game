@@ -5,7 +5,8 @@
 (function () {
   /** Minutes and seconds left until a time: "1:05". */
   function countdown(until, now) {
-    const sec = Math.max(0, Math.ceil((Date.parse(until) - now) / 1000));
+    const left = Date.parse(until) - now;
+    const sec = Number.isFinite(left) ? Math.max(0, Math.ceil(left / 1000)) : 0;
     return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
   }
 
@@ -22,7 +23,8 @@
    * `banner` (its class, title and text, or null for none).
    */
   function phaseView(status, now = Date.now()) {
-    switch (status.phase) {
+    // A server from before the phases says only whether the clans are frozen.
+    switch (status.phase ?? (status.frozen ? "frozen" : "rounds")) {
       case "last-rounds": {
         const left = status.roundsLeft ?? 0;
         const title = left === 0

@@ -243,8 +243,11 @@ const PHASE_HINT =
 export function phaseAction(body: Record<string, unknown>): PhaseAction | string {
   const number = (key: string, fallback: number, max: number): number | string => {
     const raw = body[key];
-    if (raw === undefined || raw === null || raw === "") return fallback;
-    const n = typeof raw === "string" ? Number(raw.replace(",", ".")) : raw;
+    if (raw === undefined || raw === null) return fallback;
+    const text = typeof raw === "string" ? raw.trim().replace(",", ".") : null;
+    if (text === "") return fallback;
+    // Plain decimal figures only: "0x10" and "1e1" are slips, not numbers.
+    const n = text === null ? raw : /^\d+(\.\d+)?$/.test(text) ? Number(text) : NaN;
     if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > max) {
       return `"${key}" is a number from 0 to ${max}`;
     }
@@ -789,7 +792,8 @@ export function createServerHandler(
    * saved even if its check finished after, so it can land here frozen.
    */
   function playsFrom(): { round: number | null; created: string; uploaded: string } {
-    if (coordinator.roundsArePlayed) {
+    // The round being played has its clans already, so another must start.
+    if (coordinator.anotherRoundStarts) {
       const round = store.nextRoundNumber;
       return {
         round,
@@ -845,6 +849,8 @@ export function createServerHandler(
     const example = '{"name": "Laundry Lords", "source": "<TypeScript>", "models": ["model-a"]}';
     const body = await readJson(req, example, maxUploadBytes * 2 + MAX_SMALL_BODY_BYTES);
     if (body instanceof Response) return body;
+    // A clan is in time if all of it has arrived, not if its first bytes have.
+    if (coordinator.frozen) return frozenUploads();
     const name = cleanName(body.name);
     const bad = badName(name);
     if (bad) return bad;
@@ -898,6 +904,9 @@ export function createServerHandler(
     if (!read.ok) {
       return apiError(read.status, read.error, "Keep your single-file clan under 256 KB.");
     }
+    // An upload is in time if all of it has arrived, not if its first bytes
+    // have. Once it is in, its check may finish after the freeze.
+    if (save && coordinator.frozen) return frozenUploads();
     const clan = active ? { id: active.id, name: active.name } : undefined;
     return await preflightSource(team, read.text, clan, async (preflight) => {
       if (!preflight.ok) {
@@ -2101,8 +2110,9 @@ export function createServerHandler(
         return json({
           clan: active,
           retired: true,
-          message:
-            `${active.name} is retired: it stops playing from round ${store.nextRoundNumber}. ` +
+          message: `${active.name} is retired: ` + (coordinator.anotherRoundStarts
+            ? `it stops playing from round ${store.nextRoundNumber}. `
+            : "it plays no more, and no more rounds are played. A team without an active clan is not in the final: create a new one before uploads close. ") +
             "Its games, archive and page stay, and its name stays taken. Your team can create a new clan with POST /api/clan.",
         });
       }
@@ -2171,7 +2181,9 @@ export function createServerHandler(
       if (typeof body.frozen !== "boolean") {
         return apiError(400, "expected boolean `frozen` field");
       }
-      const problem = body.frozen === coordinator.frozen
+      // As it always did: frozen at once, or rounds and uploads as on any other minute.
+      const wanted = body.frozen ? coordinator.frozen : coordinator.phase === "rounds";
+      const problem = wanted
         ? null
         : coordinator.organize({ do: body.frozen ? "freeze" : "back-to-rounds" });
       if (problem) return apiError(409, problem);

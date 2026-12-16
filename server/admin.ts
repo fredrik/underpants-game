@@ -106,7 +106,7 @@ function nowCard(ctx: AdminContext, now: number): string {
   const round = store.currentRound;
   const played = round === 0 ? "No round played yet" : `Round ${round} has been played`;
   const next = playing
-    ? `Round ${store.nextRoundNumber - 1} is being played.`
+    ? "A round is being played."
     : nextAt
     ? `Next round in ${countdown(nextAt, now)}.`
     : ctx.intervalMs > 0
