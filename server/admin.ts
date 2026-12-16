@@ -1,0 +1,351 @@
+// The admin page (`GET /admin`): where the organizer runs the day. It shows
+// the phase of the event and the one step that comes next, with what can be
+// taken back, and every team with its clan and its last upload, so that a
+// team that is not ready is seen before the clans are frozen.
+//
+// Who may use it is decided in server/http.ts: behind the login proxy the
+// organizer's login email, and on a server without the login the admin token,
+// typed once into the page. This file only draws the page.
+
+import { kitColours } from "../viewer/browser/kits.js";
+import {
+  DEFAULT_LAST_CALL_MINUTES,
+  DEFAULT_LAST_ROUNDS,
+  MAX_LAST_CALL_MINUTES,
+  MAX_LAST_ROUNDS,
+  PHASE_NAMES,
+  PHASES,
+  sayMinutes,
+} from "./phase.ts";
+import type { RoundCoordinator } from "./rounds.ts";
+import type { ServerStore } from "./store.ts";
+import { escapeHtml, fillMarkers } from "./welcome.ts";
+
+const ADMIN_HTML = new URL("./web/admin.html", import.meta.url);
+
+const e = escapeHtml;
+
+/** Why the page is shown as it is. */
+export type AdminAccess =
+  /** The organizer: the whole page. */
+  | "organizer"
+  /** A server without the login: the page asks for the admin token. */
+  | "ask-token"
+  /** Someone else behind the login. */
+  | "not-organizer"
+  /** Nobody can be the organizer on this server as it was started. */
+  | "off";
+
+export type AdminContext = {
+  access: AdminAccess;
+  store: ServerStore;
+  coordinator: RoundCoordinator;
+  /** Milliseconds between rounds, 0 when rounds are played only when asked for. */
+  intervalMs: number;
+  /** Something that could not be done, to say at the top. */
+  problem: string | null;
+  now?: number;
+};
+
+function card(id: string, title: string, key: string, ...bodies: string[]): string {
+  return `<section class="card" id="${id}" data-key="${e(key)}">
+        <div class="card-head"><h2>${title}</h2></div>
+        ${bodies.join("\n        ")}
+      </section>`;
+}
+
+function body(...parts: string[]): string {
+  return `<div class="card-body">${parts.join("\n")}</div>`;
+}
+
+/** A one-button form that asks for one thing. */
+function button(action: string, label: string, cls = ""): string {
+  return `<form method="post" action="/admin"><input type="hidden" name="action" value="${action}">` +
+    `<button type="submit"${cls ? ` class="${cls}"` : ""}>${label}</button></form>`;
+}
+
+function clock(iso: string): string {
+  return new Date(iso).toLocaleTimeString("sv-SE", { timeZone: "Europe/Stockholm" });
+}
+
+/** How long ago, in the words a glance takes in. */
+export function ago(iso: string, now: number): string {
+  const sec = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
+  if (sec < 60) return `${sec} s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)} min ago`;
+  return `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min ago`;
+}
+
+/** A countdown the page's script keeps ticking: minutes and seconds until a time. */
+function countdown(iso: string, now: number): string {
+  const sec = Math.max(0, Math.ceil((Date.parse(iso) - now) / 1000));
+  const text = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  return `<span data-until="${e(iso)}">${text}</span>`;
+}
+
+function phaseStrip(ctx: AdminContext): string {
+  const phase = ctx.coordinator.phase;
+  const at = PHASES.indexOf(phase);
+  const frozen = at >= PHASES.indexOf("frozen");
+  const items = PHASES.map((p, i) => {
+    const cls = i < at ? "done" : i === at ? `now${frozen ? " frozen" : ""}` : "";
+    return `<li${cls ? ` class="${cls}"` : ""}${i === at ? ' aria-current="step"' : ""}>${
+      PHASE_NAMES[p]
+    }</li>`;
+  });
+  return `<ol class="phases">${items.join("")}</ol>`;
+}
+
+/** What is happening right now, in one large line and one small. */
+function nowCard(ctx: AdminContext, now: number): string {
+  const { coordinator, store } = ctx;
+  const event = coordinator.event;
+  const status = coordinator.status;
+  const playing = coordinator.roundInProgress;
+  const nextAt = coordinator.nextRoundAt;
+  const round = store.currentRound;
+  const played = round === 0 ? "No round played yet" : `Round ${round} has been played`;
+  const next = playing
+    ? `Round ${store.nextRoundNumber - 1} is being played.`
+    : nextAt
+    ? `Next round in ${countdown(nextAt, now)}.`
+    : ctx.intervalMs > 0
+    ? "The next round is about to start."
+    : "Rounds are played only when asked for (POST /api/admin/round).";
+  let line: string;
+  let sub: string;
+  switch (event.phase) {
+    case "rounds":
+      line = played;
+      sub = next;
+      break;
+    case "last-rounds": {
+      const left = status.roundsLeft ?? 0;
+      line = left === 0
+        ? "The last round is being played"
+        : `${left} more ${left === 1 ? "round" : "rounds"}`;
+      sub = `${left === 0 ? "" : next + " "}Then a last call of ${
+        sayMinutes(event.lastCallMs ?? 0)
+      }, and then the clans are frozen.`;
+      break;
+    }
+    case "last-call":
+      line = `Uploads close in ${countdown(event.uploadsCloseAt!, now)}`;
+      sub = `At ${clock(event.uploadsCloseAt!)}. No rounds are played${
+        round === 0 ? "" : `: round ${round} was the last`
+      }.`;
+      break;
+    case "frozen":
+      line = "The clans are frozen";
+      sub = `Since ${
+        event.frozenAt ? clock(event.frozenAt) : "a while"
+      }. Uploads are closed, and no rounds are played.`;
+      break;
+    case "final":
+      line = "The final is being played";
+      sub = "Uploads are closed.";
+      break;
+    case "results":
+      line = "The final has been played";
+      sub = "The results are out.";
+      break;
+  }
+  return card(
+    "status",
+    "Now",
+    event.phase,
+    body(phaseStrip(ctx)),
+    body(`<p class="now-line">${line}</p>`, `<p class="now-sub">${sub}</p>`),
+  );
+}
+
+function numberField(name: string, label: string, value: number, max: number, step = "1"): string {
+  return `<label>${label}<input type="number" name="${name}" value="${value}" min="0" max="${max}" step="${step}" inputmode="decimal" required></label>`;
+}
+
+/** The step that comes next, and what can be taken back. */
+function stepCard(ctx: AdminContext): string {
+  const event = ctx.coordinator.event;
+  const back = button("back-to-rounds", "Back to rounds");
+  const takenBack =
+    `<p class="muted">Everything up to the start of the final can be taken back.</p>`;
+  let title: string;
+  let bodies: string[];
+  switch (event.phase) {
+    case "rounds":
+      title = "Next: end the rounds";
+      bodies = [
+        body(
+          `<form class="step" method="post" action="/admin">
+            <input type="hidden" name="action" value="end-rounds">
+            ${numberField("rounds", "More rounds", DEFAULT_LAST_ROUNDS, MAX_LAST_ROUNDS)}
+            ${
+            numberField(
+              "lastCallMinutes",
+              "Last call, minutes",
+              DEFAULT_LAST_CALL_MINUTES,
+              MAX_LAST_CALL_MINUTES,
+              "any",
+            )
+          }
+            <button type="submit" class="go">End the rounds</button>
+          </form>`,
+        ),
+        body(
+          `<p>That many more rounds are played. Then comes the last call: no rounds, uploads still open. When it runs out, the clans are frozen for the final.</p>`,
+          `<p class="muted">A round being played when you press does not count as one of them. Everything up to the start of the final can be taken back.</p>`,
+        ),
+      ];
+      break;
+    case "last-rounds":
+      title = "Next: the last call, when the last round is over";
+      bodies = [
+        body(
+          `<div class="buttons">${button("add-round", "One more round")}${
+            button("add-minute", "One more minute of last call")
+          }${back}</div>`,
+        ),
+        body(
+          `<p>The last call starts by itself when the last round's results are out, and lasts ${
+            sayMinutes(event.lastCallMs ?? 0)
+          }.</p>`,
+          takenBack,
+        ),
+      ];
+      break;
+    case "last-call":
+      title = "Next: the clans are frozen, when the last call runs out";
+      bodies = [
+        body(
+          `<div class="buttons">${button("add-minute", "One more minute")}${
+            button("add-round", "One more round")
+          }${button("freeze", "Freeze now", "seal")}${back}</div>`,
+        ),
+        body(
+          `<p>The clans are frozen by themselves when the time is up. One more round goes back to the last rounds for that round, and then the last call starts over in full.</p>`,
+          takenBack,
+        ),
+      ];
+      break;
+    case "frozen":
+      title = "Next: the final";
+      bodies = [
+        body(
+          `<p>The final starts from here. It is not built yet: until it is, this is as far as the page goes.</p>`,
+        ),
+        body(
+          `<form class="step" method="post" action="/admin">
+            <input type="hidden" name="action" value="reopen">
+            ${numberField("lastCallMinutes", "Minutes", 1, MAX_LAST_CALL_MINUTES, "any")}
+            <button type="submit">Open uploads again</button>
+          </form>`,
+          `<p class="muted">For a team in trouble: a new last call of that many minutes, open to every team, and then the clans are frozen again.</p>`,
+        ),
+        body(`<div class="buttons">${back}</div>`, takenBack),
+      ];
+      break;
+    default:
+      title = "The final";
+      bodies = [body(`<p>The final has started, and there is no way back from it.</p>`)];
+  }
+  return card("step", title, event.phase, ...bodies);
+}
+
+/** Every team with its clan and its last upload, the ones without a clan first. */
+function teamsCard(ctx: AdminContext, now: number): string {
+  const { store } = ctx;
+  const teams = store.liveTeamIds().map((id) => {
+    const view = store.teamView(id)!;
+    const clan = store.activeClanOf(id);
+    const version = clan ? store.clanSubmissions(clan.id)?.active ?? null : null;
+    const kit = store.kitOf(id);
+    return { id, name: view.name, members: view.members.length, clan, version, kit };
+  });
+  teams.sort((a, b) =>
+    Number(a.clan !== null) - Number(b.clan !== null) ||
+    Date.parse(b.version?.uploadedAt ?? "") - Date.parse(a.version?.uploadedAt ?? "") ||
+    a.name.localeCompare(b.name)
+  );
+  const without = teams.filter((t) => t.clan === null).length;
+  const summary = teams.length === 0
+    ? "No teams yet."
+    : `${teams.length} ${teams.length === 1 ? "team" : "teams"}, ` +
+      (without === 0
+        ? "every one with a clan."
+        : `${without} without a clan: ${
+          without === 1 ? "it is" : "they are"
+        } not in the final as things stand.`);
+  const rows = teams.map((t) => {
+    const colours = t.kit ? kitColours(t.kit) : null;
+    const swatch = colours
+      ? `<span class="kit" style="background: linear-gradient(${e(colours.hat)} 40%, ${
+        e(colours.tunic)
+      } 40%)" aria-hidden="true"></span>`
+      : "";
+    const people = t.members === 0
+      ? `<span class="muted">nobody</span>`
+      : `${t.members} ${t.members === 1 ? "person" : "people"}`;
+    if (!t.clan || !t.version) {
+      return `<tr class="missing"><td>${swatch}${
+        e(t.name)
+      }</td><td>${people}</td><td colspan="3"><span class="flag">No clan</span></td></tr>`;
+    }
+    return `<tr><td>${swatch}${e(t.name)}</td><td>${people}</td>` +
+      `<td><a href="/clans/${encodeURIComponent(t.clan.slug)}">${e(t.clan.name)}</a></td>` +
+      `<td class="num">v${t.version.version}</td>` +
+      `<td class="num">${clock(t.version.uploadedAt)} <span class="muted">${
+        ago(t.version.uploadedAt, now)
+      }</span></td></tr>`;
+  });
+  const table = teams.length === 0 ? "" : `<table class="teams">
+          <thead><tr><th>Team</th><th>People</th><th>Clan</th><th>Version</th><th>Last upload</th></tr></thead>
+          <tbody>
+            ${rows.join("\n            ")}
+          </tbody>
+        </table>`;
+  return card("teams", "Teams", "teams", body(`<p>${summary}</p>`), table);
+}
+
+/** The whole page, as the person asking may see it. */
+export async function renderAdmin(ctx: AdminContext): Promise<string> {
+  const template = await Deno.readTextFile(ADMIN_HTML);
+  const now = ctx.now ?? Date.now();
+  const problem = ctx.problem ? `<p class="note" role="alert">${e(ctx.problem)}</p>` : "";
+  if (ctx.access === "organizer") {
+    return fillMarkers(template, {
+      title: "Run the day",
+      lead:
+        `<p>The event goes through its phases in order, and only you move it on. The <a href="/live">rankings page</a> tells everyone what you do here.</p>`,
+      problem,
+      cards: [nowCard(ctx, now), stepCard(ctx), teamsCard(ctx, now)].join("\n\n      "),
+    });
+  }
+  if (ctx.access === "ask-token") {
+    return fillMarkers(template, {
+      title: "Run the day",
+      lead:
+        `<p>This page is for the organizer. This server has no login in front of it, so it asks for the admin token it was started with.</p>`,
+      problem,
+      cards: card(
+        "login",
+        "The admin token",
+        "login",
+        body(
+          `<form class="step" method="post" action="/admin">
+            <input type="hidden" name="action" value="login">
+            <label>Token<input type="password" name="token" autocomplete="off" required autofocus></label>
+            <button type="submit" class="go">Open</button>
+          </form>`,
+        ),
+      ),
+    });
+  }
+  return fillMarkers(template, {
+    title: "For the organizer",
+    lead: ctx.access === "not-organizer"
+      ? `<p>This page is where the organizer runs the day, and it answers to the organizer's login alone. Yours is not it.</p>`
+      : `<p>This page is where the organizer runs the day. This server was started with nobody to answer to: it needs the organizer's login email behind the login proxy (<code>--admin-email</code>), or an admin token without it (<code>--admin-token</code>).</p>`,
+    problem,
+    cards: "",
+  });
+}

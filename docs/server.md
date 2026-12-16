@@ -314,6 +314,20 @@ const MAP = plainMap;
 
 ---
 
+### 17. The admin page (`/admin`)
+
+**Decision:** the organizer runs the day from a web page, not from `curl`: the phase of the event with the six phases in a row, what is happening right now in one large line, the one step that comes next with what can be taken back, and every team with its clan, its version and its last upload. A team without a clan is listed first and marked, since it is not in the final as things stand. `server/admin.ts` draws it and `server/http.ts` decides who sees it.
+
+- **Behind the login proxy, the organizer's login:** the server is given the organizer's login email at startup (`--admin-email`, or `UNDERPANTS_ADMIN_EMAILS` with commas between several, so that the address is in the deployment and not in the repo). The page and its forms answer to that login and no other: anyone else gets `403` and a page that shows nothing. The admin token is no second way in there, as a cookie or as a form, so on the public server there is one way to be the organizer. With no email given the page is off (`403`).
+- **Without the proxy, the admin token:** nobody is logged in on a development laptop, and the email header is anyone's to send, so it lets nobody in. The page asks for the admin token instead (`401` until it has it), checks it as the admin API does, and keeps it in a cookie for the browser session: `HttpOnly`, `SameSite=Strict`, and for `/admin` only. Without `--admin-token` the page is off.
+- **Forms, like Your Team:** every step is a form that posts to `/admin`, answered with `303` back to the page, or with the page and a sentence at the top when something cannot be read (`400`) or cannot be done in this phase (`409`). A form sent from another site is refused (`403`, by `Sec-Fetch-Site`). The page is outside `/api`, where the proxy requires the login and sets the email header itself.
+- **The same steps as the API:** a form's fields go through the same reader as the body of `POST /api/admin/phase`, and through `RoundCoordinator.organize()`, so the page can do nothing the API cannot and the other way round.
+- **It keeps itself current:** a small script of the server's own (`/admin.js`) ticks the countdowns every second and fetches the page again every two seconds, swapping in the cards that changed. A card with a number being typed in is left alone until the phase changes under it. The page's Content-Security-Policy lets it fetch from the server itself and nowhere else.
+- **A link for the organizer:** behind the proxy the footer of every page says who is logged in; the organizer's also links to `/admin`. Nothing else on the site points there.
+- **Not yet:** starting the final. In the frozen phase the page says that the final starts from there and offers what can still be done: opening uploads again for a team in trouble, or going back to rounds.
+
+---
+
 ## HTTP API Reference
 
 ### Public Endpoints
@@ -322,6 +336,8 @@ const MAP = plainMap;
 |---|---|
 | `GET /` | The root page: the command that clones the starter kit, then a list of what is on the site, with links to the about page, the welcome page, Your Team, the rankings and the API (returns API index JSON if `Accept: application/json`). |
 | `GET /live` | Big-screen Web Lobby & Rankings. |
+| `GET /admin` | The admin page (decision 17), for the organizer: `200` for the organizer's login behind the proxy, or with the admin token's cookie without it; `401` with a form for the token on a server without the login; `403` for anyone else, and where nobody can be the organizer. |
+| `POST /admin` | The admin page's forms: `action` is `end-rounds` (with `rounds` and `lastCallMinutes`), `add-round`, `add-minute`, `freeze`, `reopen` (with `lastCallMinutes`) or `back-to-rounds`, as `POST /api/admin/phase` takes them, or `login` (with `token`) without the proxy. `303` back to the page; `400`, `409` with the page and a sentence; `403` from another site or another person. |
 | `GET /clans/:clan` | A clan's page, by its dashed name: its standing, each round it played with its four games, and its versions side by side, each with when it was uploaded, how long it was live and its first places as a share of its games. An id or an old dashed name answers `301` to the current one; `404` for no clan. |
 | `GET /kit.png?hat=…&tunic=…` | A kit as a picture: two gnomes and a burrow in those colours, 320 × 96. The colours are the ids in `viewer/browser/kits.js`. |
 | `GET /team` | The Your Team page (decision 14). Behind the login proxy: a person's team, members, invitations, token and clans, or the forms to create or join one. Without it: how teams get going on this server. |
@@ -463,8 +479,11 @@ deno task serve \
   --no-demo-teams \
   --players ./players.csv \
   --data ./event-data \
-  --admin-token "$ADMIN_TOKEN"
+  --admin-token "$ADMIN_TOKEN" \
+  --admin-email "$ORGANIZER_EMAIL"
 ```
+
+The organizer then runs the day from the admin page, `/admin`: it answers to that login alone (decision 17).
 
 The list of people may instead be `players.csv` in the data directory. The organizer can still add a team with a name and no members (`POST /api/admin/teams`), or give teams at startup in a `teams.json` file (never commit real tokens!):
 
@@ -495,7 +514,7 @@ deno task serve \
 
 Each such team's agent creates its clan with `POST /api/clan`, like every team's.
 
-When it is time to end the rounds, three more are played, then comes a last call of two minutes with uploads still open, and then the clans are frozen for the final:
+When it is time to end the rounds, the organizer presses End the rounds on the admin page: three more are played, then comes a last call of two minutes with uploads still open, and then the clans are frozen for the final. The same through the API:
 
 ```sh
 curl -s -X POST "http://127.0.0.1:8080/api/admin/phase" \
@@ -517,6 +536,7 @@ podman run --rm -p 127.0.0.1:8080:8080 \
   -v ./players.csv:/data/players.csv:ro \
   -e UNDERPANTS_ADMIN_TOKEN="$ADMIN_TOKEN" \
   -e UNDERPANTS_BEHIND_PROXY=1 \
+  -e UNDERPANTS_ADMIN_EMAILS="$ORGANIZER_EMAIL" \
   underpants-game
 ```
 
@@ -526,6 +546,7 @@ podman run --rm -p 127.0.0.1:8080:8080 \
 - **Only the proxy reaches it:** inside the container the server listens on every address, so publish its port where only the proxy can reach it (`-p 127.0.0.1:8080:8080` with the proxy on the same host), never on a public address. Anyone who reaches the port around the proxy can send any login email.
 - **The list of people:** mount it read-only as `/data/players.csv`, as above, or anywhere with `--players`. It is not copied into the data volume, and it is not in the image.
 - **Admin token:** set `UNDERPANTS_ADMIN_TOKEN` rather than passing `--admin-token`, which would show in the process list. If the variable is unset or empty, the admin routes stay disabled.
+- **The organizer's login:** set `UNDERPANTS_ADMIN_EMAILS` to the organizer's login email (several with commas between them), or pass `--admin-email`. Behind the proxy that login gets the admin page, `/admin`; without it nobody does.
 - **Behind the proxy:** `UNDERPANTS_BEHIND_PROXY` set to `1` or `true` turns it on; `0`, `false`, empty or unset leave it off, and any other value stops the server.
 - **Data:** everything the server keeps is under `/data`, including `token-secret`, which the tokens are worked out from. Mount a volume there, or it is gone with the container.
 - **Lockdown:** the image runs as the unprivileged `deno` user (uid 1993) and writes only to `/data`, so it works with a read-only root filesystem and all capabilities dropped (`--read-only --cap-drop ALL`).

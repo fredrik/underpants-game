@@ -161,7 +161,7 @@ The event goes through six phases, always in this order: rounds, last rounds, la
 - **Last call:** no rounds are played, and uploads stay open. It starts when the last round's results are out, so a slow round does not eat into it. It is for acting on the last round, usually by uploading the best version again. Anything new uploaded now goes into the final unplayed.
 - **Frozen:** when the last call runs out, the clans are frozen. An upload counts if it reached the server before the deadline, even if its check finishes after. Each team's active clan, at its latest version, is what plays the final. Nothing more happens until the organizer starts the final.
 - **Everyone is told:** the rankings page shows how many rounds are left, then counts the last call down, then says the burrows are sealed. The API says the same (the phase, the rounds left and when uploads close), since an agent waiting for a round that never comes needs to know why.
-- **Stepping back:** until the final starts, the organizer can add a round, add a minute to the last call, or go back a phase, so a mistake or a team in trouble on the day can be put right. Once the final has started there is no way back.
+- **Stepping back:** until the final starts, the organizer can add a round, add a minute to the last call, freeze the clans at once, open uploads again after the freeze for a last call of a minute or so, or go back to rounds, so a mistake or a team in trouble on the day can be put right. One more round asked for in the last call goes back to the last rounds for that round, and the last call then starts over in full. Once the final has started there is no way back.
 - **Restarts:** the phase, the rounds left and the deadline are kept with the rest of the server's state. A server restarted in the last call counts down to the same deadline, and one restarted in the final plays only the games it had not finished.
 
 ### The qualifier
@@ -194,7 +194,8 @@ The event goes through six phases, always in this order: rounds, last rounds, la
 
 ### The admin page
 
-- `/admin` is for the organizer only. Behind the login proxy the server is told the organizer's login email when it starts, and the page and everything it does answer to that login alone. The admin token still works for the admin API, and is how the page is used on a development laptop, where there is no login.
+- `/admin` is for the organizer only. Behind the login proxy the server is told the organizer's login email when it starts, and the page and everything it does answer to that login alone: the admin token is no second way in there. The admin token still works for the admin API, and on a development laptop, where there is no login, the page asks for it once and remembers it for the browser session.
+- The page keeps itself current: its countdowns tick, and a team's upload shows within a couple of seconds, with nobody reloading it.
 - It shows the phase and one button for the next step, with the numbers that step takes, and asks before a step that cannot be undone. It shows what is running: the round or wave in play, the rounds left, the countdown.
 - It lists every team with its active clan, its latest version and when that was uploaded, and marks a team that has no clan, so the organizer can see who is not ready before the clans are frozen.
 

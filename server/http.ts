@@ -32,6 +32,7 @@ import type { PhaseAction, PracticeEntrant, RoundCoordinator } from "./rounds.ts
 import { ViewerTickets } from "./viewer_ticket.ts";
 import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
+import { type AdminAccess, renderAdmin } from "./admin.ts";
 import { pageFooter, withFooter } from "./footer.ts";
 import { renderYourTeam, type YourTeamNote } from "./your_team.ts";
 import {
@@ -53,6 +54,10 @@ const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
 const COPY_JS = new URL("./web/copy.js", import.meta.url);
 const KIT_PICKER_JS = new URL("./web/kit-picker.js", import.meta.url);
 const PHASE_JS = new URL("./web/phase.js", import.meta.url);
+const ADMIN_JS = new URL("./web/admin.js", import.meta.url);
+
+/** The cookie that holds the admin token on a server without the login. */
+const ADMIN_COOKIE = "underpants_admin";
 // The rounds a clan's profile lists. The day has about 60 rounds.
 const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
@@ -83,6 +88,14 @@ export type HttpServerOptions = {
   budget: TimeBudget;
   windowRounds: number;
   adminToken?: string;
+  /**
+   * The organizer's login email, or several: behind the login proxy, the admin
+   * page answers to these logins and no other. Without the proxy they mean
+   * nothing, since anyone could send the header.
+   */
+  adminEmails?: string[];
+  /** Milliseconds between rounds, for the admin page to say. 0 if rounds are only asked for. */
+  intervalMs?: number;
   /**
    * The server runs behind the login proxy, which requires a login, sets the
    * `X-Auth-Request-Email` header itself and removes any value a client sent.
@@ -160,6 +173,13 @@ async function readBoundedText(
   }
   return { ok: true, text: new TextDecoder().decode(merged) };
 }
+
+/**
+ * For the admin page: forms that post back to the page, and a script of the
+ * server's own that fetches the page again to keep it current.
+ */
+const ADMIN_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** For the Your Team page, whose forms post back to the page itself. */
 const YOUR_TEAM_CSP =
@@ -281,6 +301,11 @@ export function createServerHandler(
   const inFlightPreflight = new Set<string>();
   const inFlightPractice = new Set<string>();
   const adminHashPromise = adminToken ? sha256Hex(adminToken) : null;
+  const adminEmails = new Set(
+    (options.adminEmails ?? []).map((email) => normalizeEmail(email)).filter((email) =>
+      email !== null
+    ),
+  );
   const viewerTickets = new ViewerTickets();
   let wisdomCounter = 0;
 
@@ -350,6 +375,7 @@ export function createServerHandler(
     const footer = pageFooter({
       email: loggedInEmail(req),
       team: team ? store.teamName(team) : null,
+      organizer: email !== null && adminEmails.has(email),
     });
     if (footer === "") return html(body, extra, status);
     const text = typeof body === "string" ? body : new TextDecoder().decode(body);
@@ -925,6 +951,123 @@ export function createServerHandler(
   }
 
   // ---------------------------------------------------------------------------
+  // The admin page
+  // ---------------------------------------------------------------------------
+
+  function cookie(req: Request, name: string): string | null {
+    for (const part of (req.headers.get("cookie") ?? "").split(";")) {
+      const at = part.indexOf("=");
+      if (at > 0 && part.slice(0, at).trim() === name) {
+        try {
+          return decodeURIComponent(part.slice(at + 1).trim());
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
+  async function isAdminToken(token: string | null): Promise<boolean> {
+    if (!adminHashPromise || !token) return false;
+    return constantTimeEqual(await sha256Hex(token), await adminHashPromise);
+  }
+
+  /**
+   * Who is asking for the admin page. Behind the login proxy, the organizer's
+   * login and nothing else: a token there would be a second way in. Without the
+   * proxy nobody is logged in, so the page takes the admin token, kept in a
+   * cookie for the session once it has been typed in.
+   */
+  async function adminAccess(req: Request): Promise<AdminAccess> {
+    if (behindProxy) {
+      if (adminEmails.size === 0) return "off";
+      const email = trustedEmail(req);
+      return email !== null && adminEmails.has(email) ? "organizer" : "not-organizer";
+    }
+    if (!adminHashPromise) return "off";
+    return (await isAdminToken(cookie(req, ADMIN_COOKIE))) ? "organizer" : "ask-token";
+  }
+
+  async function adminPage(
+    req: Request,
+    access: AdminAccess,
+    extra: { problem?: string | null; status?: number } = {},
+  ): Promise<Response> {
+    const body = await renderAdmin({
+      access,
+      store,
+      coordinator,
+      intervalMs: options.intervalMs ?? 0,
+      problem: extra.problem ?? null,
+    });
+    const status = extra.status ??
+      (access === "organizer" ? 200 : access === "ask-token" ? 401 : 403);
+    return page(req, body, {
+      // The page is the organizer's, so no cache may keep it for another.
+      "cache-control": "no-store",
+      "content-security-policy": ADMIN_CSP,
+    }, status);
+  }
+
+  function seeAdminPage(extra: Record<string, string> = {}): Response {
+    return new Response(null, {
+      status: 303,
+      headers: gnomeHeaders({ location: "/admin", "cache-control": "no-store", ...extra }),
+    });
+  }
+
+  async function handleAdminPost(req: Request): Promise<Response> {
+    // A form on another site cannot send these for the organizer.
+    const site = req.headers.get("sec-fetch-site");
+    if (site !== null && site !== "same-origin" && site !== "none") {
+      return apiError(403, "this form can only be sent from the admin page");
+    }
+    const access = await adminAccess(req);
+    let form: FormData;
+    try {
+      form = await req.formData();
+    } catch {
+      return await adminPage(req, access, { problem: "That was not a form.", status: 400 });
+    }
+    const field = (name: string) => String(form.get(name) ?? "").trim();
+    const action = field("action");
+
+    if (action === "login" && access === "ask-token") {
+      const token = field("token");
+      if (!(await isAdminToken(token))) {
+        return await adminPage(req, access, {
+          problem: "That is not the admin token this server was started with.",
+          status: 403,
+        });
+      }
+      // For this browser session and this page only, and never sent from another site.
+      return seeAdminPage({
+        "set-cookie": `${ADMIN_COOKIE}=${
+          encodeURIComponent(token)
+        }; Path=/admin; HttpOnly; SameSite=Strict`,
+      });
+    }
+    if (access !== "organizer") return await adminPage(req, access);
+
+    const asked = phaseAction({
+      do: action,
+      rounds: field("rounds"),
+      lastCallMinutes: field("lastCallMinutes"),
+    });
+    if (typeof asked === "string") {
+      return await adminPage(req, access, {
+        problem: `That could not be read: ${asked}.`,
+        status: 400,
+      });
+    }
+    const problem = coordinator.organize(asked);
+    if (problem) return await adminPage(req, access, { problem, status: 409 });
+    await coordinator.eventSaved;
+    return seeAdminPage();
+  }
+
+  // ---------------------------------------------------------------------------
   // The Your Team page
   // ---------------------------------------------------------------------------
 
@@ -1371,6 +1514,23 @@ export function createServerHandler(
       if (method !== "POST") return apiError(405, "method not allowed");
       if (!behindProxy) return await yourTeamPage(req, null, { status: 403 });
       return await handleYourTeamPost(req);
+    }
+
+    // The admin page, where the organizer runs the day. See server/admin.ts.
+    if (pathname === "/admin" || pathname === "/admin/") {
+      if (method === "GET" || method === "HEAD") {
+        return await adminPage(req, await adminAccess(req));
+      }
+      if (method !== "POST") return apiError(405, "method not allowed");
+      return await handleAdminPost(req);
+    }
+    if (pathname === "/admin.js" && (method === "GET" || method === "HEAD")) {
+      return new Response(await Deno.readFile(ADMIN_JS), {
+        headers: gnomeHeaders({
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
     }
 
     // The script behind the copy buttons on the root, welcome and Your Team pages.

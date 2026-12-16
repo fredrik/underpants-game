@@ -74,6 +74,10 @@ type ServerOptions = {
   practice?: number;
   /** Milliseconds between rounds, played by the clock. Rounds only when asked for if left out. */
   intervalMs?: number;
+  /** The organizer's login emails, for the admin page behind the login proxy. */
+  adminEmails?: string[];
+  /** The admin token. "admin-secret" if left out, none if null. */
+  adminToken?: string | null;
 };
 
 async function startTestServer(options: ServerOptions = {}): Promise<TestHarness> {
@@ -106,7 +110,9 @@ async function startTestServer(options: ServerOptions = {}): Promise<TestHarness
     config,
     budget: DEFAULT_BUDGET,
     windowRounds: 5,
-    adminToken: "admin-secret",
+    adminToken: options.adminToken === null ? undefined : options.adminToken ?? "admin-secret",
+    adminEmails: options.adminEmails,
+    intervalMs: options.intervalMs ?? 0,
     selfRegistration: options.selfRegistration ?? false,
     behindProxy: options.behindProxy ?? false,
     signal: stop.signal,
@@ -3252,5 +3258,219 @@ Deno.test("the rankings page and the clan pages show the phase with one script",
     }
   } finally {
     await srv.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The admin page
+// ---------------------------------------------------------------------------
+
+/** Sends a form on the admin page, with the headers given: a cookie, or a login's email. */
+function adminForm(base: string, fields: Record<string, string>, headers: HeadersInit = {}) {
+  return fetch(`${base}/admin`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+    body: new URLSearchParams(fields),
+  });
+}
+
+async function adminPage(base: string, headers: HeadersInit = {}) {
+  const res = await fetch(`${base}/admin`, { headers });
+  return { status: res.status, html: await res.text(), headers: res.headers };
+}
+
+Deno.test("without the login the admin page takes the admin token, and then runs the day", async () => {
+  const teams = [...DEFAULT_TEAMS, { name: "latecomers", token: "tok-late" }];
+  const srv = await startTestServer({ teams: [], clans: false });
+  try {
+    for (const team of teams) await srv.store.registerConfiguredTeam(team);
+    for (const team of DEFAULT_TEAMS) {
+      await (await createClan(srv.base, team.token, team.name)).body?.cancel();
+    }
+
+    // Nobody is let in without the token: the page asks for it and shows nothing.
+    const closed = await adminPage(srv.base);
+    assertEquals(closed.status, 401);
+    assertStringIncludes(closed.html, 'name="token"');
+    assertEquals(closed.html.includes("gnomads"), false);
+    assertEquals(closed.html.includes('id="status"'), false);
+    assertStringIncludes(closed.headers.get("content-security-policy")!, "connect-src 'self'");
+    assertEquals(closed.headers.get("cache-control"), "no-store");
+
+    const notLetIn = await adminForm(srv.base, { action: "end-rounds", rounds: "1" });
+    assertEquals(notLetIn.status, 401);
+    await notLetIn.body?.cancel();
+    assertEquals(srv.coordinator.phase, "rounds");
+
+    const wrong = await adminForm(srv.base, { action: "login", token: "tok-gnomads" });
+    assertEquals(wrong.status, 403);
+    assertEquals(wrong.headers.get("set-cookie"), null);
+    assertStringIncludes(await wrong.text(), "not the admin token");
+
+    const login = await adminForm(srv.base, { action: "login", token: "admin-secret" });
+    assertEquals(login.status, 303);
+    assertEquals(login.headers.get("location"), "/admin");
+    const setCookie = login.headers.get("set-cookie")!;
+    assertStringIncludes(setCookie, "HttpOnly");
+    assertStringIncludes(setCookie, "SameSite=Strict");
+    assertStringIncludes(setCookie, "Path=/admin");
+    await login.body?.cancel();
+    const cookie = { cookie: setCookie.split(";")[0] };
+    const forged = await adminPage(srv.base, { cookie: "underpants_admin=guess" });
+    assertEquals(forged.status, 401);
+
+    // The page: the phase, the next step, and every team, the one without a clan first.
+    const open = await adminPage(srv.base, cookie);
+    assertEquals(open.status, 200);
+    assertStringIncludes(open.html, "Run the day");
+    assertStringIncludes(open.html, '<li class="now" aria-current="step">Rounds</li>');
+    assertStringIncludes(open.html, 'name="action" value="end-rounds"');
+    assertStringIncludes(open.html, 'name="rounds" value="3"');
+    assertStringIncludes(open.html, 'name="lastCallMinutes" value="2"');
+    assertStringIncludes(open.html, "5 teams, 1 without a clan");
+    assert(
+      open.html.indexOf("latecomers") < open.html.indexOf("gnomads"),
+      "the team without a clan comes first",
+    );
+    assertStringIncludes(open.html, '<span class="flag">No clan</span>');
+    assertStringIncludes(open.html, '<a href="/clans/gnomads">gnomads</a>');
+    assertStringIncludes(open.html, '<script src="/admin.js" defer></script>');
+    assertEquals(/tok-|admin-secret/.test(open.html), false, "no token on the page");
+
+    // A form from another site is refused, whatever cookie comes with it.
+    const crossSite = await adminForm(srv.base, { action: "freeze" }, {
+      ...cookie,
+      "sec-fetch-site": "cross-site",
+    });
+    assertEquals(crossSite.status, 403);
+    await crossSite.body?.cancel();
+    assertEquals(srv.coordinator.phase, "rounds");
+
+    // What cannot be read or done is said on the page, and changes nothing.
+    const unreadable = await adminForm(srv.base, { action: "end-rounds", rounds: "many" }, cookie);
+    assertEquals(unreadable.status, 400);
+    assertStringIncludes(await unreadable.text(), "could not be read");
+    const tooEarly = await adminForm(srv.base, { action: "add-minute" }, cookie);
+    assertEquals(tooEarly.status, 409);
+    assertStringIncludes(await tooEarly.text(), "only in the last rounds and the last call");
+    assertEquals(srv.coordinator.phase, "rounds");
+
+    // End the rounds: one more, then a last call of half a minute.
+    const ended = await adminForm(srv.base, {
+      action: "end-rounds",
+      rounds: "1",
+      lastCallMinutes: "0,5",
+    }, cookie);
+    assertEquals(ended.status, 303);
+    await ended.body?.cancel();
+    assertEquals(srv.coordinator.event.roundsLeft, 1);
+    assertEquals(srv.coordinator.event.lastCallMs, 30_000);
+    const lastRounds = await adminPage(srv.base, cookie);
+    assertStringIncludes(lastRounds.html, 'aria-current="step">Last rounds</li>');
+    assertStringIncludes(lastRounds.html, "1 more round");
+    assertStringIncludes(lastRounds.html, "30 seconds");
+    assertStringIncludes(lastRounds.html, 'value="add-round"');
+
+    await runRound(srv.base);
+    const lastCall = await adminPage(srv.base, cookie);
+    assertStringIncludes(lastCall.html, 'aria-current="step">Last call</li>');
+    assertStringIncludes(lastCall.html, "Uploads close in <span data-until=");
+    assertStringIncludes(lastCall.html, 'value="freeze"');
+
+    const frozen = await adminForm(srv.base, { action: "freeze" }, cookie);
+    assertEquals(frozen.status, 303);
+    await frozen.body?.cancel();
+    const sealed = await adminPage(srv.base, cookie);
+    assertStringIncludes(sealed.html, '<li class="now frozen" aria-current="step">Frozen</li>');
+    assertStringIncludes(sealed.html, "The clans are frozen");
+    assertStringIncludes(sealed.html, 'value="reopen"');
+
+    const back = await adminForm(srv.base, { action: "back-to-rounds" }, cookie);
+    assertEquals(back.status, 303);
+    await back.body?.cancel();
+    assertEquals(srv.coordinator.phase, "rounds");
+
+    const script = await fetch(`${srv.base}/admin.js`);
+    assertEquals(script.status, 200);
+    assertStringIncludes(await script.text(), 'fetch("/admin"');
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("behind the login proxy the admin page answers to the organizer's login and no other", async () => {
+  const srv = await startTestServer({
+    teams: [],
+    behindProxy: true,
+    adminEmails: ["Organizer@Example.com"],
+  });
+  try {
+    const organizer = { "x-auth-request-email": "organizer@example.com" };
+    const anna = { "x-auth-request-email": "anna@example.com" };
+
+    const mine = await adminPage(srv.base, organizer);
+    assertEquals(mine.status, 200);
+    assertStringIncludes(mine.html, "Run the day");
+    assertStringIncludes(mine.html, "No teams yet.");
+
+    // Anyone else, logged in or not, is told whose page it is and shown nothing.
+    for (const headers of [anna, {}]) {
+      const res = await adminPage(srv.base, headers);
+      assertEquals(res.status, 403);
+      assertStringIncludes(res.html, "answers to the organizer's login alone");
+      assertEquals(res.html.includes('id="status"'), false);
+      assertEquals(res.html.includes('name="token"'), false);
+      const post = await adminForm(srv.base, { action: "freeze" }, headers);
+      assertEquals(post.status, 403);
+      await post.body?.cancel();
+    }
+    // The admin token is no second way in behind the proxy.
+    const withToken = await adminForm(srv.base, { action: "login", token: "admin-secret" }, anna);
+    assertEquals(withToken.status, 403);
+    assertEquals(withToken.headers.get("set-cookie"), null);
+    await withToken.body?.cancel();
+    const withCookie = await adminPage(srv.base, { cookie: "underpants_admin=admin-secret" });
+    assertEquals(withCookie.status, 403);
+    assertEquals(srv.coordinator.phase, "rounds");
+
+    const freeze = await adminForm(srv.base, { action: "freeze" }, organizer);
+    assertEquals(freeze.status, 303);
+    await freeze.body?.cancel();
+    assertEquals(srv.coordinator.phase, "frozen");
+
+    // The organizer's footer links to the page; nobody else's does.
+    const footer = async (headers: HeadersInit) =>
+      (await (await fetch(`${srv.base}/about`, { headers })).text()).includes('href="/admin"');
+    assertEquals(await footer(organizer), true);
+    assertEquals(await footer(anna), false);
+    assertEquals(await footer({}), false);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the admin page is off on a server started with nobody to answer to", async () => {
+  for (
+    const options of [
+      { behindProxy: true },
+      { behindProxy: false, adminToken: null },
+      // Without the proxy the email header is anyone's to send, so it lets nobody in.
+      { behindProxy: false, adminToken: null, adminEmails: ["organizer@example.com"] },
+    ]
+  ) {
+    const srv = await startTestServer({ teams: [], ...options });
+    try {
+      const headers = { "x-auth-request-email": "organizer@example.com" };
+      const res = await adminPage(srv.base, headers);
+      assertEquals(res.status, 403, JSON.stringify(options));
+      assertStringIncludes(res.html, "nobody to answer to");
+      const post = await adminForm(srv.base, { action: "freeze" }, headers);
+      assertEquals(post.status, 403);
+      await post.body?.cancel();
+      assertEquals(srv.coordinator.phase, "rounds");
+    } finally {
+      await srv.close();
+    }
   }
 });

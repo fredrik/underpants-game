@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>Underpants Game — Admin</title>
+    <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: #111318;
+      color: #e8eaf0;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    a {
+      color: #56b4e9;
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem 1rem;
+      padding: 1rem 1.4rem;
+      background: #161922;
+      border-bottom: 1px solid #262c38;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      color: inherit;
+    }
+    a.brand:hover {
+      text-decoration: none;
+    }
+    .gnome-badge {
+      width: 44px;
+      height: 44px;
+      background-image: url("/sprites/gnomes.png");
+      background-size: 1200% 400%;
+      background-position: 90.9% 0%;
+      background-repeat: no-repeat;
+      image-rendering: pixelated;
+      flex: none;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .brand .tagline {
+      margin: 0;
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+    .header-links {
+      margin-left: auto;
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: #1f2430;
+      border: 1px solid #333b4c;
+      color: #c9cfdb;
+    }
+    a.pill:hover {
+      text-decoration: none;
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+    a.pill[aria-current="page"] {
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+
+    main {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 1.6rem 1.2rem 2.4rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.2rem;
+    }
+    .hello h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1.7rem;
+      line-height: 1.2;
+      color: #f3f5fa;
+    }
+    .hello p {
+      margin: 0.5rem 0 0;
+      color: #c9cfdb;
+    }
+    .card {
+      background: #171b24;
+      border: 1px solid #262c38;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .card-head {
+      padding: 0.85rem 1.15rem;
+      border-bottom: 1px solid #242a36;
+      background: #1a1f2a;
+    }
+    .card-head h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #b4bccb;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.88em;
+      padding: 0.05rem 0.35rem;
+      border-radius: 4px;
+      background: #242b3a;
+      color: #d6dde8;
+    }
+    .note {
+      margin: 0;
+      padding: 0.7rem 1rem;
+      background: #1d222e;
+      border-left: 3px solid #e05263;
+      border-radius: 0 8px 8px 0;
+      color: #e8eaf0;
+    }
+    .card-body {
+      padding: 1rem 1.15rem;
+    }
+    .card-body + .card-body {
+      border-top: 1px solid #242a36;
+    }
+    .card-body p {
+      margin: 0;
+      color: #c9cfdb;
+    }
+    .card-body p + p {
+      margin-top: 0.6rem;
+    }
+    .muted {
+      color: #8a93a6;
+    }
+
+    /* The six phases in a row, with the one the event is in lit. */
+    ol.phases {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: phase;
+    }
+    ol.phases li {
+      counter-increment: phase;
+      flex: 1 1 7rem;
+      padding: 0.5rem 0.7rem;
+      border: 1px solid #262c38;
+      border-radius: 8px;
+      background: #171b24;
+      color: #6f7889;
+      font-weight: 650;
+      font-size: 0.9rem;
+    }
+    ol.phases li::before {
+      content: counter(phase) " ";
+      font-variant-numeric: tabular-nums;
+      opacity: 0.7;
+    }
+    ol.phases li.done {
+      color: #8fa39b;
+      border-color: #1f3a31;
+    }
+    ol.phases li.now {
+      color: #111318;
+      background: #e69f00;
+      border-color: #e69f00;
+    }
+    ol.phases li.now.frozen {
+      background: #e05263;
+      border-color: #e05263;
+      color: #fff;
+    }
+
+    /* What is happening right now, readable from across the table. */
+    .now-line {
+      margin: 0;
+      font-size: 2rem;
+      font-weight: 700;
+      line-height: 1.2;
+      color: #f3f5fa;
+      font-variant-numeric: tabular-nums;
+    }
+    .now-sub {
+      margin: 0.35rem 0 0;
+      color: #c9cfdb;
+    }
+
+    form.step {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 0.75rem;
+    }
+    form.step label {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #9aa3b5;
+    }
+    form.step input {
+      width: 9rem;
+      font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 0.45rem 0.6rem;
+      color: #e8eaf0;
+      background: #0f1218;
+      border: 1px solid #333b4c;
+      border-radius: 6px;
+    }
+    form.step input[type="password"] {
+      width: 18rem;
+    }
+    form.step input:focus {
+      outline: 2px solid #56b4e9;
+      outline-offset: 1px;
+    }
+    .buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+    }
+    .buttons form {
+      margin: 0;
+    }
+    button {
+      font: inherit;
+      font-weight: 700;
+      padding: 0.5rem 1.1rem;
+      color: #e8eaf0;
+      background: #1f2430;
+      border: 1px solid #333b4c;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: #56b4e9;
+    }
+    button.go {
+      color: #111318;
+      background: #e69f00;
+      border-color: #e69f00;
+    }
+    button.go:hover {
+      background: #ffb92e;
+      border-color: #ffb92e;
+    }
+    button.seal {
+      color: #fff;
+      background: #b53a4a;
+      border-color: #b53a4a;
+    }
+    button.seal:hover {
+      background: #e05263;
+      border-color: #e05263;
+    }
+
+    table.teams {
+      width: 100%;
+      border-collapse: collapse;
+      font-variant-numeric: tabular-nums;
+    }
+    table.teams th,
+    table.teams td {
+      padding: 0.55rem 1.15rem;
+      text-align: left;
+      vertical-align: baseline;
+    }
+    table.teams th {
+      font-size: 0.75rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #8a93a6;
+      border-bottom: 1px solid #242a36;
+    }
+    table.teams tr + tr td {
+      border-top: 1px solid #222836;
+    }
+    table.teams td.num {
+      white-space: nowrap;
+    }
+    table.teams tr.missing td {
+      background: #2a171c;
+    }
+    .flag {
+      display: inline-block;
+      padding: 0.05rem 0.5rem;
+      border-radius: 999px;
+      background: #b53a4a;
+      color: #fff;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .kit {
+      display: inline-block;
+      width: 0.7rem;
+      height: 1rem;
+      margin-right: 0.5rem;
+      border-radius: 3px;
+      vertical-align: -0.12rem;
+    }
+    </style>
+    <script src="/admin.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/">
+        <span class="gnome-badge" aria-hidden="true"></span>
+        <div>
+          <h1>Underpants Game</h1>
+          <p class="tagline">
+            Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit
+          </p>
+        </div>
+      </a>
+      <nav class="header-links">
+        <a class="pill" href="/about">About</a>
+        <a class="pill" href="/welcome">Welcome</a>
+        <a class="pill" href="/team">Your Team</a>
+        <a class="pill" href="/live">Live</a>
+        <a class="pill" href="/api">API</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hello">
+        <h2>{{ title }}</h2>
+        {{ lead }}
+      </section>
+
+      {{ problem }}
+      {{ cards }}
+    </main>
+  </body>
+</html>
