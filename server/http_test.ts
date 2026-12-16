@@ -2057,8 +2057,14 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
       assertEquals(refusedToken.status, 409);
       await refusedToken.body?.cancel();
 
+      // Leaving takes a ticked box: without it, Erik stays.
+      const unticked = await teamForm(srv.base, erik, { action: "leave" });
+      assertEquals(unticked.status, 400);
+      await unticked.body?.cancel();
+      assert(srv.store.teamOfMember(erik) !== null);
+
       // Leaving: the token stays, and the page suggests replacing it.
-      const left = await teamForm(srv.base, erik, { action: "leave" });
+      const left = await teamForm(srv.base, erik, { action: "leave", confirm: "leave" });
       assertEquals(left.headers.get("location"), "/team?done=left");
       await left.body?.cancel();
       assertEquals((await teamOf(srv.base, token)).team.name, "Anna S, Anna B's team");

@@ -1003,6 +1003,9 @@ export function createServerHandler(
           "You are the last member. Tick the box to confirm that the team ends when you leave.",
         );
       }
+      if (!last && field("confirm") !== "leave") {
+        return await problem("Tick the box to confirm that you are leaving the team.");
+      }
       const outcome = await store.removeMember(team, email, { allowLast: true });
       return seeTeamPage(outcome === "ended" ? "ended" : "left");
     }
