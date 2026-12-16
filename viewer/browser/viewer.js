@@ -1513,6 +1513,11 @@ function ranks(stashes) {
   return stashes.map((s) => 1 + stashes.filter((o) => o > s).length);
 }
 
+/** Clan indices in rank order, tied clans in seat order. @param {number[]} place */
+function byRank(place) {
+  return place.map((_, c) => c).sort((a, b) => place[a] - place[b] || a - b);
+}
+
 /**
  * Sees the game through clan `c`'s eyes, or everything for -1 or a seat that
  * is not in this game. The address keeps `?view=N` so the view can be linked to.
@@ -1561,7 +1566,7 @@ function buildPanel() {
     const row = document.createElement("div");
     row.className = "clan";
     row.style.setProperty("--clan", CLAN_COLORS[c]);
-    row.title = `See the game as ${name} sees it (${c + 1}); again for everything (0)`;
+    row.title = `See the game as ${name} sees it; again for everything (0)`;
     row.onclick = () => setView(view === c ? -1 : c);
     const rank = document.createElement("div");
     rank.className = "rank";
@@ -1608,6 +1613,12 @@ function updatePanel() {
     row.stash.textContent = String(f.stashes[c] ?? 0);
     setStats(row.stats, [[awake.length, "awake"], [asleep, "asleep"], [carried, "carried"]]);
   });
+  // Rows stand in rank order, tied clans in seat order. Moved only when the
+  // order changes, so a row under the pointer is not taken away every frame.
+  const order = byRank(place);
+  if (order.some((c, i) => clansEl.children[i] !== rows[c].row)) {
+    clansEl.append(...order.map((c) => rows[c].row));
+  }
   turnEl.textContent = String(f.turn);
   turnsEl.textContent = `/ ${game.config.turns}`;
   liveEl.hidden = ended;
@@ -1622,7 +1633,6 @@ function updatePanel() {
   const over = ended && pos === lastIndex();
   finalBox.hidden = !over;
   if (over) {
-    const order = game.teams.map((_, c) => c).sort((a, b) => place[a] - place[b] || a - b);
     ranking.replaceChildren(...order.map((c) => {
       const li = document.createElement("li");
       // Every clan sharing first place stands out, not only the first listed.
@@ -1815,12 +1825,6 @@ window.addEventListener("keydown", (e) => {
     case "0":
     case "Escape":
       setView(-1);
-      break;
-    case "1":
-    case "2":
-    case "3":
-    case "4":
-      if (Number(e.key) <= game.teams.length) setView(Number(e.key) - 1);
       break;
     case "f":
     case "F":
