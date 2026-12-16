@@ -1566,7 +1566,7 @@ function buildPanel() {
     const row = document.createElement("div");
     row.className = "clan";
     row.style.setProperty("--clan", CLAN_COLORS[c]);
-    row.title = `See the game as ${name} sees it (${c + 1}); again for everything (0)`;
+    row.title = `See the game as ${name} sees it; again for everything (0)`;
     row.onclick = () => setView(view === c ? -1 : c);
     const rank = document.createElement("div");
     rank.className = "rank";
@@ -1825,12 +1825,6 @@ window.addEventListener("keydown", (e) => {
     case "0":
     case "Escape":
       setView(-1);
-      break;
-    case "1":
-    case "2":
-    case "3":
-    case "4":
-      if (Number(e.key) <= game.teams.length) setView(Number(e.key) - 1);
       break;
     case "f":
     case "F":
