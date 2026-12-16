@@ -728,7 +728,9 @@
         return `<article class="game-card ${isFeatured ? "featured" : ""}">
           <div class="game-top">
             <strong>${g.game ? `Game ${g.game}` : esc(g.id)}</strong>
-            <span>seed ${g.seed}${isFeatured ? " &middot; featured" : ""}</span>
+            <span>${
+          [g.game ? esc(g.id) : "", isFeatured ? "featured" : ""].filter(Boolean).join(" &middot; ")
+        }</span>
           </div>
           <ul class="seat-list">${seats}</ul>
           <div class="game-links">${
