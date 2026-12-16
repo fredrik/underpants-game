@@ -112,12 +112,16 @@ Deno.test("event types the archive does not know pass through with their fields"
   ]);
 });
 
-Deno.test("the roster maps clan numbers to team names", () => {
-  assertEquals(archiveRoster("r2-g1", { game: 9, round: 2 }, ["x", "y"]), {
+Deno.test("the roster maps clan numbers to clan ids, clan names and team names", () => {
+  const clans = [{ id: "id-x", name: "Clan X" }, { id: "id-y", name: "Clan Y" }];
+  assertEquals(archiveRoster("r2-g1", { game: 9, round: 2 }, clans, ["x", "y"]), {
     id: "r2-g1",
     game: 9,
     round: 2,
-    clans: [{ c: 0, team: "x" }, { c: 1, team: "y" }],
+    clans: [
+      { c: 0, id: "id-x", name: "Clan X", team: "x" },
+      { c: 1, id: "id-y", name: "Clan Y", team: "y" },
+    ],
   });
 });
 

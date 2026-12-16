@@ -52,13 +52,24 @@ export async function runPreflight(
   filePath: string,
   config: Config,
   budget: TimeBudget,
-  options: { startupMs?: number; memoryMb?: number; team?: string } = {},
+  options: {
+    startupMs?: number;
+    memoryMb?: number;
+    /** The team's name, and the clan's id and name when it has them, as the clan will see them. */
+    team?: string;
+    clan?: { id: string; name: string };
+  } = {},
 ): Promise<PreflightResult> {
   const map = generateMap(PREFLIGHT_SEED, config);
-  // The clan sits in seat 0 and sees team names as it will in a real game.
-  const teams = [options.team ?? "you", ...PREFLIGHT_RIVALS].slice(0, config.clans);
-  while (teams.length < config.clans) teams.push(`house-${teams.length}`);
-  const game = new Game(map, config, PREFLIGHT_SEED, undefined, { game: 0, teams });
+  // The clan sits in seat 0 and sees clan and team names as it will in a real game.
+  const rivals = [...PREFLIGHT_RIVALS];
+  while (rivals.length < config.clans - 1) rivals.push(`house-${rivals.length + 1}`);
+  const clans = [
+    options.clan ?? { id: "", name: options.team ?? "you" },
+    ...rivals.map((name) => ({ id: name, name })),
+  ].slice(0, config.clans);
+  const teams = clans.map((_, c) => (c === 0 ? options.team ?? "you" : "house"));
+  const game = new Game(map, config, PREFLIGHT_SEED, undefined, { game: 0, teams, clans });
   const state = game.state(0);
 
   const runner = await ClanRunner.start(filePath, {

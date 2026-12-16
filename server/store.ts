@@ -1,98 +1,141 @@
-// Filesystem-backed store for teams, versioned clan uploads, rounds, and games.
+// Filesystem-backed store for teams, clans, versioned clan uploads, rounds and games.
 //
 // Everything lives under `dataDir` as plain TypeScript and JSON files written
 // atomically (temp file + rename), so a restart mid-event loses nothing and
 // every replay works directly with `deno task view`.
 //
-// Teams come from two places. Those given at startup are registered again on
-// every start, so the startup configuration stays the source of truth for
-// them. Those added while the server runs, by the admin or by the team itself,
-// are remembered in `registered-teams.json`, as a hash of the token and never
-// the token itself.
+// A team is the people; a clan is what plays. Teams, with their members and
+// invitations, are kept in `teams.json`. Each clan has a directory of its own,
+// `clans/<id>/`, with its uploads and a `meta.json` that holds its names,
+// whether it still plays, and its versions. No clan is ever deleted.
+//
+// No token is stored. A team's token is an HMAC of its id and a generation
+// number, keyed by a secret the server makes in the data directory on first
+// start, so the server can show it to the team's members without keeping it.
+// Replacing the token bumps the generation. Teams given at startup keep the
+// token they are given, until it is replaced.
 
-import type { Replay } from "../engine/types.ts";
+import type { ClanName, Replay } from "../engine/types.ts";
+import { memberNames, normalizeEmail, Players, teamNameFrom } from "./players.ts";
 import type {
   ArchiveEntry,
+  ClanRef,
+  ClanRoundSummary,
   GameFeedbackDocument,
   GameSummary,
   PreflightResult,
   RoundSummary,
+  StoredClan,
   StoredSubmission,
+  StoredTeam,
+  SubmissionMeta,
   TeamConfig,
-  TeamLedger,
-  TeamSubmissionMeta,
 } from "./types.ts";
 
-const TEAM_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export { normalizeEmail };
+
 const GAME_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-
-/** The teams added while the server runs, as kept in `registered-teams.json`. */
-type RememberedTeams = {
-  version: 1;
-  teams: Record<string, { tokenHash: string }>;
-};
-
-/** Who is on which team, as kept in `members.json`: a person's login email to their team. */
-type RememberedMembers = {
-  version: 1;
-  members: Record<string, string>;
-};
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** A team is a handful of people. The cap keeps a stolen token from filling the disk. */
 export const MAX_TEAM_MEMBERS = 12;
+/** Open invitations a team can have at once, for the same reason. */
+export const MAX_INVITATIONS = 20;
+/** The longest display name a clan or a given team name can have, in characters. */
+export const MAX_NAME_LENGTH = 32;
 
-// Longer than any real address (RFC 5321 caps a path at 256).
-const MAX_EMAIL_LENGTH = 320;
-const EMAIL_RE = /^[^\s@<>"'`]+@[^\s@<>"'`]+\.[^\s@<>"'`]+$/;
-
-/**
- * An email address as the members list keeps it: trimmed and in lower case,
- * since a login may spell it either way. Null if it is not an address.
- */
-export function normalizeEmail(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const email = raw.trim().toLowerCase();
-  return email.length <= MAX_EMAIL_LENGTH && EMAIL_RE.test(email) ? email : null;
-}
-
-export function isValidTeamName(name: string): boolean {
-  return TEAM_NAME_RE.test(name);
-}
+/** The house clans that fill empty seats go by names starting with this. */
+export const HOUSE_PREFIX = "house";
 
 export function isValidGameId(id: string): boolean {
   return GAME_ID_RE.test(id);
 }
 
+export function isUuid(text: string): boolean {
+  return UUID_RE.test(text);
+}
+
+/**
+ * A display name as it is kept: trimmed, with runs of spaces made one, 1 to 32
+ * characters, with at least one letter or digit, since it goes on the big
+ * screen. Null if it cannot be one.
+ */
+export function cleanName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const name = raw.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (name.length === 0 || [...name].length > MAX_NAME_LENGTH) return null;
+  if (/[\p{C}]/u.test(name)) return null;
+  if (!/[\p{L}\p{N}]/u.test(name)) return null;
+  return name;
+}
+
+/**
+ * The dashed name for URLs made from a display name: "Laundry Lords!" gives
+ * `laundry-lords`, "Åsa's Gnomes" `asas-gnomes`. Empty if nothing is left.
+ */
+export function dashedName(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[øØ]/g, "o")
+    .replace(/[æÆ]/g, "ae")
+    .replace(/ß/g, "ss")
+    .replace(/[łŁ]/g, "l")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/, "");
+}
+
+/** Why a dashed name cannot be used, or null if it can. */
+export function slugProblem(slug: string): string | null {
+  if (!SLUG_RE.test(slug)) return "it needs at least one letter (a to z) or digit";
+  if (slug === HOUSE_PREFIX || slug.startsWith(`${HOUSE_PREFIX}-`)) {
+    return `names starting with "${HOUSE_PREFIX}" are for the house clans`;
+  }
+  if (UUID_RE.test(slug)) return "it looks like a clan id";
+  return null;
+}
+
 export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return hex(new Uint8Array(digest));
 }
 
-/** Constant-time equality over two fixed-length hex digests. */
-function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function atomicWrite(path: string, content: string): Promise<void> {
+async function atomicWrite(path: string, content: string, mode?: number): Promise<void> {
   const slash = path.lastIndexOf("/");
   if (slash > 0) await Deno.mkdir(path.slice(0, slash), { recursive: true });
   const tmp = `${path}.tmp.${crypto.randomUUID()}`;
-  await Deno.writeTextFile(tmp, content);
+  await Deno.writeTextFile(tmp, content, mode === undefined ? undefined : { mode });
   await Deno.rename(tmp, path);
 }
 
-function publicMeta(sub: StoredSubmission): TeamSubmissionMeta {
+function publicMeta(sub: StoredSubmission): SubmissionMeta {
   return {
     version: sub.version,
     sha256: sub.sha256,
     bytes: sub.bytes,
     uploadedAt: sub.uploadedAt,
+    models: sub.models ?? [],
     preflight: sub.preflight,
   };
+}
+
+function activeSubmission(clan: StoredClan): StoredSubmission {
+  return clan.history.find((s) => s.version === clan.activeVersion) ??
+    clan.history[clan.history.length - 1];
+}
+
+function clanRef(clan: StoredClan): ClanRef {
+  return { id: clan.id, name: clan.name, slug: clan.slug };
 }
 
 /** Rounds of archive files, replays and per-game feedback kept by default. */
@@ -105,6 +148,8 @@ export type StoreOptions = {
    * (round 0) is always kept, and so are the round summaries the ladder needs.
    */
   retainRounds?: number;
+  /** The company's list of people, for team names. Empty if left out. */
+  players?: Players;
 };
 
 type ArchiveIndex = {
@@ -121,23 +166,45 @@ type ArchiveIndex = {
 /** A game file's name: its round, then the rest of its id. */
 const GAME_FILE_RE = /^r([0-9]+)-[a-zA-Z0-9_-]+\.(?:replay|feedback)\.json$/;
 
+/** An active clan as a round plays it: what it is called and which file is its latest upload. */
 export type ActiveClanSnapshot = {
+  clan: ClanRef;
+  /** The name of its team when the round starts. */
   team: string;
   version: number;
   filePath: string;
 };
 
+/** A team as the API and the pages show it, never with its token. */
+export type TeamView = {
+  id: string;
+  name: string;
+  /** Members by email, in the order they joined, with what the team's name calls them. */
+  members: { email: string; name: string; joinedAt: string }[];
+  invitations: { email: string; invitedAt: string }[];
+  /** When the current token was made. */
+  tokenSince: string;
+  /** True when a member has left since the token was made. */
+  leftSinceToken: boolean;
+  ended: boolean;
+};
+
+export type InviteOutcome = "invited" | "member" | "already-invited" | "full";
+export type JoinOutcome = "joined" | "on-a-team" | "no-invitation" | "full" | "no-team";
+
 export class ServerStore {
   readonly dataDir: string;
-  #starterSource: string;
-  #starterSha: string;
-  #tokenHashes = new Map<string, string>(); // team -> sha256(token)
-  #remembered = new Map<string, string>(); // team added while running -> sha256(token)
-  #rememberedWrite: Promise<void> = Promise.resolve();
-  #claiming = new Set<string>(); // names being registered by claimTeam right now
-  #members = new Map<string, string>(); // a person's email -> their team
-  #membersWrite: Promise<void> = Promise.resolve();
-  #ledgers = new Map<string, TeamLedger>();
+  readonly players: Players;
+  #secretKey: CryptoKey | null = null;
+  #teams = new Map<string, StoredTeam>();
+  /** Startup tokens of the teams given at startup, by team id. Never written down. */
+  #configuredTokens = new Map<string, string>();
+  /** sha256 of every live team's current token, to its id. */
+  #tokenIndex = new Map<string, string>();
+  #teamsWrite: Promise<void> = Promise.resolve();
+  #clans = new Map<string, StoredClan>();
+  /** Every dashed name in use or reserved, current and old, to its clan's id. */
+  #slugs = new Map<string, string>();
   #rounds: RoundSummary[] = [];
   #games = new Map<string, GameSummary>();
   #backlog: GameSummary[] | null = null;
@@ -150,179 +217,602 @@ export class ServerStore {
   #writes: Promise<void> = Promise.resolve();
   readonly retainRounds: number;
 
-  private constructor(
-    dataDir: string,
-    starterSource: string,
-    starterSha: string,
-    retainRounds: number,
-  ) {
+  private constructor(dataDir: string, retainRounds: number, players: Players) {
     this.dataDir = dataDir;
-    this.#starterSource = starterSource;
-    this.#starterSha = starterSha;
     this.retainRounds = retainRounds;
+    this.players = players;
   }
 
   /**
-   * Opens `dataDir`, reloads any existing rounds and submissions, brings back
-   * the teams added while the server ran, and ensures every configured team
-   * has at least v0 (the starter clan) ready to play.
+   * Opens `dataDir`: reloads the teams, clans, rounds and archive, makes the
+   * token secret on first start, and registers the teams given at startup.
    */
   static async open(
     dataDir: string,
     teams: TeamConfig[],
-    starterPath: string,
     options: StoreOptions = {},
   ): Promise<ServerStore> {
-    await Deno.mkdir(`${dataDir}/submissions`, { recursive: true });
+    await Deno.mkdir(`${dataDir}/clans`, { recursive: true });
     await Deno.mkdir(`${dataDir}/rounds`, { recursive: true });
     await Deno.mkdir(`${dataDir}/games`, { recursive: true });
     await Deno.mkdir(`${dataDir}/archive`, { recursive: true });
 
-    const starterSource = await Deno.readTextFile(starterPath);
-    const starterSha = await sha256Hex(starterSource);
     const retain = Math.max(1, Math.floor(options.retainRounds ?? DEFAULT_RETAIN_ROUNDS));
-    const store = new ServerStore(dataDir, starterSource, starterSha, retain);
+    const store = new ServerStore(dataDir, retain, options.players ?? new Players());
 
+    await store.#loadSecret();
     await store.#loadRounds();
-    await store.#loadRememberedTeams();
-    await store.#loadMembers();
-    // After the remembered teams, so a configured team's token wins.
+    await store.#loadTeams();
+    await store.#loadClans();
     await store.#loadBacklog();
     await store.#loadCounters();
     await store.#loadArchive();
     await store.#discardUnfinishedRounds();
     await store.#prune(0);
     for (const team of teams) {
-      await store.registerTeam(team);
+      await store.registerConfiguredTeam(team);
     }
     return store;
   }
 
-  get #rememberedPath(): string {
-    return `${this.dataDir}/registered-teams.json`;
+  // ---------------------------------------------------------------------------
+  // The token secret
+  // ---------------------------------------------------------------------------
+
+  async #loadSecret(): Promise<void> {
+    const path = `${this.dataDir}/token-secret`;
+    let secret: string;
+    try {
+      secret = (await Deno.readTextFile(path)).trim();
+    } catch (e) {
+      if (!(e instanceof Deno.errors.NotFound)) throw e;
+      secret = hex(crypto.getRandomValues(new Uint8Array(32)));
+      await atomicWrite(path, secret + "\n", 0o600);
+    }
+    if (!/^[0-9a-f]{64}$/.test(secret)) {
+      throw new Error(`${path} is not a token secret (64 hex digits)`);
+    }
+    this.#secretKey = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
   }
 
-  async #loadRememberedTeams(): Promise<void> {
+  /** The token a team has now: given at startup, or worked out from the secret. */
+  async tokenFor(teamId: string): Promise<string | null> {
+    const team = this.#teams.get(teamId);
+    if (!team || team.endedAt) return null;
+    const given = this.#configuredTokens.get(teamId);
+    if (given !== undefined && team.generation === 0) return given;
+    const mac = await crypto.subtle.sign(
+      "HMAC",
+      this.#secretKey!,
+      new TextEncoder().encode(`team:${team.id}:${team.generation}`),
+    );
+    return hex(new Uint8Array(mac).slice(0, 16));
+  }
+
+  async #indexToken(teamId: string): Promise<void> {
+    for (const [hash, id] of this.#tokenIndex) if (id === teamId) this.#tokenIndex.delete(hash);
+    const token = await this.tokenFor(teamId);
+    if (token !== null) this.#tokenIndex.set(await sha256Hex(token), teamId);
+  }
+
+  /**
+   * The live team a bearer token belongs to, or null. The token is hashed
+   * before it is looked up, so how long the lookup takes says nothing about it.
+   */
+  async authenticateTeam(token: string): Promise<string | null> {
+    const id = this.#tokenIndex.get(await sha256Hex(token));
+    return id !== undefined && this.isLiveTeam(id) ? id : null;
+  }
+
+  /** Replaces a team's token. The old one stops working at once. Returns the new one. */
+  async replaceToken(teamId: string): Promise<string | null> {
+    const team = this.#teams.get(teamId);
+    if (!team || team.endedAt) return null;
+    team.generation++;
+    team.tokenSince = new Date().toISOString();
+    await this.#indexToken(teamId);
+    await this.#saveTeams();
+    return await this.tokenFor(teamId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Teams
+  // ---------------------------------------------------------------------------
+
+  get #teamsPath(): string {
+    return `${this.dataDir}/teams.json`;
+  }
+
+  async #loadTeams(): Promise<void> {
     let text: string;
     try {
-      text = await Deno.readTextFile(this.#rememberedPath);
+      text = await Deno.readTextFile(this.#teamsPath);
     } catch (e) {
       if (e instanceof Deno.errors.NotFound) return;
       throw e;
     }
     // A file that cannot be read as teams stops the server. Starting without
-    // the teams would look like a server that works and has forgotten everyone.
-    let raw: RememberedTeams;
+    // them would look like a server that works and has forgotten everyone.
+    let raw: { teams?: StoredTeam[] };
     try {
       raw = JSON.parse(text);
     } catch (e) {
-      throw new Error(`${this.#rememberedPath} is not valid JSON: ${e}`);
+      throw new Error(`${this.#teamsPath} is not valid JSON: ${e}`);
     }
-    for (const [name, entry] of Object.entries(raw?.teams ?? {})) {
-      if (!isValidTeamName(name) || !SHA256_HEX_RE.test(entry?.tokenHash ?? "")) {
-        throw new Error(`${this.#rememberedPath} has an invalid entry for team "${name}"`);
+    for (const team of raw?.teams ?? []) {
+      if (
+        typeof team?.id !== "string" || !Number.isInteger(team.generation) ||
+        !Array.isArray(team.members) || !Array.isArray(team.invitations)
+      ) {
+        throw new Error(`${this.#teamsPath} has an invalid team entry`);
       }
-      this.#remembered.set(name, entry.tokenHash);
-      this.#tokenHashes.set(name, entry.tokenHash);
-      await this.#loadOrSeedLedger(name);
+      this.#teams.set(team.id, team);
     }
+    for (const id of this.#teams.keys()) await this.#indexToken(id);
+  }
+
+  /** Writes the teams as they stand when the write starts, one write after another. */
+  #saveTeams(): Promise<void> {
+    const write = this.#teamsWrite.then(async () => {
+      const teams = [...this.#teams.values()].sort((a, b) =>
+        a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+      );
+      await atomicWrite(this.#teamsPath, JSON.stringify({ version: 1, teams }, null, 2) + "\n");
+    });
+    this.#teamsWrite = write.catch(() => {});
+    return write;
+  }
+
+  #newTeam(fields: Partial<StoredTeam>): StoredTeam {
+    const now = new Date().toISOString();
+    return {
+      id: crypto.randomUUID(),
+      generation: 0,
+      tokenSince: now,
+      createdAt: now,
+      members: [],
+      invitations: [],
+      ...fields,
+    };
   }
 
   /**
-   * Writes the remembered teams as they stand when the write starts. Writes
-   * queue up behind each other: two at once could finish in the wrong order
-   * and leave the older list in the file, without the newest team.
+   * Registers a team given at startup, or finds it again by its name, and
+   * gives it the token from the configuration. It keeps that token until it is
+   * replaced.
    */
-  #saveRememberedTeams(): Promise<void> {
-    const write = this.#rememberedWrite.then(async () => {
-      const doc: RememberedTeams = { version: 1, teams: {} };
-      for (const name of [...this.#remembered.keys()].sort()) {
-        doc.teams[name] = { tokenHash: this.#remembered.get(name)! };
-      }
-      await atomicWrite(this.#rememberedPath, JSON.stringify(doc, null, 2) + "\n");
-    });
-    this.#rememberedWrite = write.catch(() => {});
-    return write;
-  }
-
-  get #membersPath(): string {
-    return `${this.dataDir}/members.json`;
-  }
-
-  async #loadMembers(): Promise<void> {
-    let text: string;
-    try {
-      text = await Deno.readTextFile(this.#membersPath);
-    } catch (e) {
-      if (e instanceof Deno.errors.NotFound) return;
-      throw e;
+  async registerConfiguredTeam(config: TeamConfig): Promise<string> {
+    const name = cleanName(config.name);
+    if (name === null) {
+      throw new Error(`invalid team name "${config.name}": 1-32 characters with a letter or digit`);
     }
-    // As with the teams: a file that cannot be read stops the server, so that
-    // it does not start as one that has forgotten who is on which team.
-    let raw: RememberedMembers;
-    try {
-      raw = JSON.parse(text);
-    } catch (e) {
-      throw new Error(`${this.#membersPath} is not valid JSON: ${e}`);
+    if (!config.token || config.token.length < 4) {
+      throw new Error(`team "${config.name}" needs a token of at least 4 characters`);
     }
-    for (const [email, team] of Object.entries(raw?.members ?? {})) {
-      if (normalizeEmail(email) !== email || typeof team !== "string" || !isValidTeamName(team)) {
-        throw new Error(`${this.#membersPath} has an invalid entry for "${email}"`);
-      }
-      this.#members.set(email, team);
+    let team = [...this.#teams.values()].find((t) =>
+      t.configured && !t.endedAt && t.givenName === name
+    );
+    if (!team) {
+      team = this.#newTeam({ givenName: name, configured: true });
+      this.#teams.set(team.id, team);
+      await this.#saveTeams();
     }
+    this.#configuredTokens.set(team.id, config.token);
+    await this.#indexToken(team.id);
+    return team.id;
   }
 
-  /** Writes the members as they stand when the write starts, one write after another. */
-  #saveMembers(): Promise<void> {
-    const write = this.#membersWrite.then(async () => {
-      const doc: RememberedMembers = { version: 1, members: {} };
-      for (const email of [...this.#members.keys()].sort()) {
-        doc.members[email] = this.#members.get(email)!;
-      }
-      await atomicWrite(this.#membersPath, JSON.stringify(doc, null, 2) + "\n");
-    });
-    this.#membersWrite = write.catch(() => {});
-    return write;
+  /**
+   * Creates a team. From the Your Team page `createdBy` is the person, who
+   * becomes its first member. From the admin API or a development server's
+   * `POST /api/teams` it has a `givenName` instead and no members. Answers
+   * `on-a-team` if the person is on a team already and `taken` if a live team
+   * goes by the given name.
+   */
+  async createTeam(
+    from: { createdBy: string } | { givenName: string },
+  ): Promise<{ id: string } | "on-a-team" | "taken"> {
+    let team: StoredTeam;
+    if ("createdBy" in from) {
+      if (this.teamOfMember(from.createdBy) !== null) return "on-a-team";
+      team = this.#newTeam({ createdBy: from.createdBy });
+      team.members.push({ email: from.createdBy, joinedAt: team.createdAt });
+      // Accepting a team of one's own answers the invitations one had.
+      this.#dropInvitationsOf(from.createdBy);
+    } else {
+      const taken = [...this.#teams.values()].some((t) =>
+        !t.endedAt && this.teamName(t.id).toLowerCase() === from.givenName.toLowerCase()
+      );
+      if (taken) return "taken";
+      team = this.#newTeam({ givenName: from.givenName });
+    }
+    this.#teams.set(team.id, team);
+    await this.#indexToken(team.id);
+    await this.#saveTeams();
+    return { id: team.id };
   }
 
-  /** The team a person is on, by their normalized email, or null. */
+  /** True for a team that exists and has not ended. */
+  isLiveTeam(id: string): boolean {
+    const team = this.#teams.get(id);
+    return team !== undefined && !team.endedAt;
+  }
+
+  /** Every live team's id, oldest first. */
+  liveTeamIds(): string[] {
+    return [...this.#teams.values()]
+      .filter((t) => !t.endedAt)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map((t) => t.id);
+  }
+
+  /**
+   * A team's name: after its members, in the order they joined ("Anna,
+   * Fredrik's team"), or the name it was given while it has none. A team that
+   * has ended keeps the name it had then.
+   */
+  teamName(id: string): string {
+    const team = this.#teams.get(id);
+    if (!team) return "an unknown team";
+    if (team.endedAt) return team.endedName ?? team.givenName ?? "a team that has ended";
+    if (team.members.length > 0) {
+      return teamNameFrom(memberNames(team.members.map((m) => m.email), this.players));
+    }
+    return team.givenName ?? "a team with no members";
+  }
+
+  /** A team as the API and the pages show it. Null if there is no such team. */
+  teamView(id: string): TeamView | null {
+    const team = this.#teams.get(id);
+    if (!team) return null;
+    const names = memberNames(team.members.map((m) => m.email), this.players);
+    return {
+      id: team.id,
+      name: this.teamName(id),
+      members: team.members.map((m, i) => ({
+        email: m.email,
+        name: names[i],
+        joinedAt: m.joinedAt,
+      })),
+      invitations: team.invitations.map((i) => ({ email: i.email, invitedAt: i.invitedAt })),
+      tokenSince: team.tokenSince,
+      leftSinceToken: team.lastLeftAt !== undefined && team.lastLeftAt > team.tokenSince,
+      ended: team.endedAt !== undefined,
+    };
+  }
+
+  /** The live team a person is on, by their normalized email, or null. */
   teamOfMember(email: string): string | null {
-    const team = this.#members.get(email);
-    return team !== undefined && this.hasTeam(team) ? team : null;
+    for (const team of this.#teams.values()) {
+      if (!team.endedAt && team.members.some((m) => m.email === email)) return team.id;
+    }
+    return null;
   }
 
-  /** A team's members, by email, in alphabetical order. */
-  membersOf(team: string): string[] {
-    return [...this.#members].filter(([, t]) => t === team).map(([email]) => email).sort();
+  /** The live teams that have invited a person, oldest invitation first. */
+  invitationsFor(email: string): { team: string; invitedAt: string }[] {
+    const found: { team: string; invitedAt: string }[] = [];
+    for (const team of this.#teams.values()) {
+      if (team.endedAt) continue;
+      const inv = team.invitations.find((i) => i.email === email);
+      if (inv) found.push({ team: team.id, invitedAt: inv.invitedAt });
+    }
+    return found.sort((a, b) => a.invitedAt.localeCompare(b.invitedAt));
+  }
+
+  #dropInvitationsOf(email: string): void {
+    for (const team of this.#teams.values()) {
+      team.invitations = team.invitations.filter((i) => i.email !== email);
+    }
   }
 
   /**
-   * Puts a person on a team. A person is on one team at a time. With `move`,
-   * someone on another team leaves it, and `movedFrom` names that team;
-   * without it the answer is `elsewhere` and nothing changes. Answers `full`
-   * if the team already has `MAX_TEAM_MEMBERS` people.
+   * Invites a person to a team. Anyone can be invited, on a team elsewhere or
+   * not, but they join only by accepting.
    */
-  async addMember(
-    team: string,
-    email: string,
-    options: { move?: boolean } = {},
-  ): Promise<{ added: boolean; movedFrom: string | null } | "full" | "elsewhere"> {
-    const before = this.teamOfMember(email);
-    if (before === team) return { added: false, movedFrom: null };
-    if (before !== null && !options.move) return "elsewhere";
-    if (this.membersOf(team).length >= MAX_TEAM_MEMBERS) return "full";
-    this.#members.set(email, team);
-    await this.#saveMembers();
-    return { added: true, movedFrom: before };
+  async invite(teamId: string, email: string, by: string | null): Promise<InviteOutcome> {
+    const team = this.#teams.get(teamId);
+    if (!team || team.endedAt) throw new Error(`no live team ${teamId}`);
+    if (team.members.some((m) => m.email === email)) return "member";
+    if (team.invitations.some((i) => i.email === email)) return "already-invited";
+    if (team.invitations.length >= MAX_INVITATIONS) return "full";
+    team.invitations.push({ email, invitedAt: new Date().toISOString(), invitedBy: by });
+    await this.#saveTeams();
+    return "invited";
   }
 
-  /** Takes a person off a team. False if they were not on it. */
-  async removeMember(team: string, email: string): Promise<boolean> {
-    if (this.#members.get(email) !== team) return false;
-    this.#members.delete(email);
-    await this.#saveMembers();
+  /** Withdraws an invitation. False if there was none. */
+  async withdrawInvitation(teamId: string, email: string): Promise<boolean> {
+    const team = this.#teams.get(teamId);
+    if (!team || team.endedAt) return false;
+    const before = team.invitations.length;
+    team.invitations = team.invitations.filter((i) => i.email !== email);
+    if (team.invitations.length === before) return false;
+    await this.#saveTeams();
     return true;
+  }
+
+  /**
+   * Puts a person on a team, by an invitation they accept or by the team's
+   * token (`byToken`). A person on a team leaves it first. Their other
+   * invitations stay, for after they leave.
+   */
+  async join(
+    teamId: string,
+    email: string,
+    options: { byToken?: boolean } = {},
+  ): Promise<JoinOutcome> {
+    const team = this.#teams.get(teamId);
+    if (!team || team.endedAt) return "no-team";
+    if (team.members.some((m) => m.email === email)) return "joined";
+    if (this.teamOfMember(email) !== null) return "on-a-team";
+    if (!options.byToken && !team.invitations.some((i) => i.email === email)) {
+      return "no-invitation";
+    }
+    if (team.members.length >= MAX_TEAM_MEMBERS) return "full";
+    team.invitations = team.invitations.filter((i) => i.email !== email);
+    team.members.push({ email, joinedAt: new Date().toISOString() });
+    await this.#saveTeams();
+    return "joined";
+  }
+
+  /**
+   * Takes a member off their team. With `allowLast` false, the last member
+   * stays (`last`). When the last member leaves, the team ends: its token stops
+   * working and its active clan is abandoned.
+   */
+  async removeMember(
+    teamId: string,
+    email: string,
+    options: { allowLast: boolean },
+  ): Promise<"removed" | "ended" | "not-a-member" | "last"> {
+    const team = this.#teams.get(teamId);
+    if (!team || team.endedAt || !team.members.some((m) => m.email === email)) {
+      return "not-a-member";
+    }
+    const last = team.members.length === 1;
+    if (last && !options.allowLast) return "last";
+    const now = new Date().toISOString();
+    if (last) team.endedName = this.teamName(teamId);
+    team.members = team.members.filter((m) => m.email !== email);
+    team.lastLeftAt = now;
+    if (!last) {
+      await this.#saveTeams();
+      return "removed";
+    }
+    team.endedAt = now;
+    team.invitations = [];
+    await this.#indexToken(teamId);
+    for (const clan of this.#clans.values()) {
+      if (clan.team === teamId && clan.status === "active") {
+        clan.status = "abandoned";
+        clan.endedAt = now;
+        await this.#saveClan(clan);
+      }
+    }
+    await this.#saveTeams();
+    return "ended";
+  }
+
+  // ---------------------------------------------------------------------------
+  // Clans
+  // ---------------------------------------------------------------------------
+
+  async #loadClans(): Promise<void> {
+    const dir = `${this.dataDir}/clans`;
+    for await (const entry of Deno.readDir(dir)) {
+      if (!entry.isDirectory || !UUID_RE.test(entry.name)) continue;
+      let clan: StoredClan;
+      try {
+        clan = JSON.parse(await Deno.readTextFile(`${dir}/${entry.name}/meta.json`));
+      } catch (e) {
+        if (e instanceof Deno.errors.NotFound) continue; // created and killed before its first write
+        throw new Error(`${dir}/${entry.name}/meta.json cannot be read: ${e}`);
+      }
+      if (clan.id !== entry.name || typeof clan.slug !== "string" || !Array.isArray(clan.history)) {
+        throw new Error(`${dir}/${entry.name}/meta.json is not a clan`);
+      }
+      this.#clans.set(clan.id, clan);
+      for (const slug of [clan.slug, ...clan.oldSlugs]) this.#slugs.set(slug, clan.id);
+    }
+  }
+
+  #saveClan(clan: StoredClan): Promise<void> {
+    return atomicWrite(
+      `${this.dataDir}/clans/${clan.id}/meta.json`,
+      JSON.stringify(clan, null, 2) + "\n",
+    );
+  }
+
+  /** Whether a dashed name is free for a clan: not in use or reserved by any other clan. */
+  slugFree(slug: string, forClan?: string): boolean {
+    const owner = this.#slugs.get(slug);
+    return owner === undefined || owner === forClan;
+  }
+
+  /** A team's active clan, or null. */
+  activeClanOf(teamId: string): ClanRef | null {
+    for (const clan of this.#clans.values()) {
+      if (clan.team === teamId && clan.status === "active") return clanRef(clan);
+    }
+    return null;
+  }
+
+  /** Every clan a team has had, newest first. */
+  clansOf(teamId: string): (ClanRef & { status: StoredClan["status"]; createdAt: string })[] {
+    return [...this.#clans.values()]
+      .filter((c) => c.team === teamId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((c) => ({ ...clanRef(c), status: c.status, createdAt: c.createdAt }));
+  }
+
+  /** A clan by its id. */
+  getClan(id: string): Readonly<StoredClan> | null {
+    return this.#clans.get(id) ?? null;
+  }
+
+  /**
+   * A clan by its id or by a dashed name it has or had. `current` is false
+   * when the name is an old one, so a page can send the browser on.
+   */
+  findClan(key: string): { clan: Readonly<StoredClan>; current: boolean } | null {
+    const byId = this.#clans.get(key);
+    if (byId) return { clan: byId, current: true };
+    const id = this.#slugs.get(key.toLowerCase());
+    const clan = id === undefined ? undefined : this.#clans.get(id);
+    return clan ? { clan, current: clan.slug === key } : null;
+  }
+
+  /**
+   * Creates a team's clan with its first version. Answers `active` if the team
+   * has an active clan already and `taken` if the dashed name is in use or
+   * reserved. Checked and claimed in one step, so of two requests at once only
+   * one gets the name.
+   */
+  async createClan(
+    teamId: string,
+    name: string,
+    source: string,
+    preflight: PreflightResult,
+    models: string[],
+  ): Promise<{ clan: ClanRef; submission: SubmissionMeta } | "active" | "taken" | "no-team"> {
+    if (!this.isLiveTeam(teamId)) return "no-team";
+    if (this.activeClanOf(teamId) !== null) return "active";
+    const slug = dashedName(name);
+    if (!this.slugFree(slug)) return "taken";
+    const now = new Date().toISOString();
+    const clan: StoredClan = {
+      id: crypto.randomUUID(),
+      name,
+      slug,
+      oldSlugs: [],
+      team: teamId,
+      status: "active",
+      createdAt: now,
+      activeVersion: 1,
+      history: [],
+    };
+    this.#clans.set(clan.id, clan);
+    this.#slugs.set(slug, clan.id);
+    const submission = await this.#addVersion(clan, source, preflight, models);
+    return { clan: clanRef(clan), submission };
+  }
+
+  /**
+   * Renames a clan. The old dashed name stays reserved for it. Answers `taken`
+   * if the new dashed name belongs to another clan.
+   */
+  async renameClan(id: string, name: string): Promise<ClanRef | "taken" | "no-clan"> {
+    const clan = this.#clans.get(id);
+    if (!clan) return "no-clan";
+    const slug = dashedName(name);
+    if (!this.slugFree(slug, id)) return "taken";
+    if (slug !== clan.slug) {
+      if (!clan.oldSlugs.includes(clan.slug)) clan.oldSlugs.push(clan.slug);
+      clan.oldSlugs = clan.oldSlugs.filter((s) => s !== slug);
+      clan.slug = slug;
+      this.#slugs.set(slug, id);
+    }
+    clan.name = name;
+    await this.#saveClan(clan);
+    return clanRef(clan);
+  }
+
+  /** Retires a team's active clan: it stops playing from the next round. */
+  async retireClan(id: string): Promise<boolean> {
+    const clan = this.#clans.get(id);
+    if (!clan || clan.status !== "active") return false;
+    clan.status = "retired";
+    clan.endedAt = new Date().toISOString();
+    await this.#saveClan(clan);
+    return true;
+  }
+
+  async #addVersion(
+    clan: StoredClan,
+    source: string,
+    preflight: PreflightResult,
+    models: string[],
+  ): Promise<SubmissionMeta> {
+    const version = (clan.history[clan.history.length - 1]?.version ?? 0) + 1;
+    const file = `v${version}.ts`;
+    await atomicWrite(`${this.dataDir}/clans/${clan.id}/${file}`, source);
+    const record: StoredSubmission = {
+      version,
+      sha256: await sha256Hex(source),
+      bytes: new TextEncoder().encode(source).byteLength,
+      uploadedAt: new Date().toISOString(),
+      models,
+      file,
+      preflight,
+    };
+    clan.history.push(record);
+    clan.activeVersion = version;
+    await this.#saveClan(clan);
+    return publicMeta(record);
+  }
+
+  /** Saves a validated upload as the clan's next version and activates it. */
+  async saveSubmission(
+    clanId: string,
+    source: string,
+    preflight: PreflightResult,
+    models: string[],
+  ): Promise<SubmissionMeta> {
+    const clan = this.#clans.get(clanId);
+    if (!clan) throw new Error(`unknown clan ${clanId}`);
+    return await this.#addVersion(clan, source, preflight, models);
+  }
+
+  /** A clan's active version and every version it has had (never file paths). */
+  clanSubmissions(clanId: string): { active: SubmissionMeta; history: SubmissionMeta[] } | null {
+    const clan = this.#clans.get(clanId);
+    if (!clan) return null;
+    return { active: publicMeta(activeSubmission(clan)), history: clan.history.map(publicMeta) };
+  }
+
+  /** The source of a clan's active version. */
+  async readClanSource(clanId: string): Promise<string | null> {
+    const clan = this.#clans.get(clanId);
+    if (!clan) return null;
+    return await Deno.readTextFile(
+      `${this.dataDir}/clans/${clan.id}/${activeSubmission(clan).file}`,
+    );
+  }
+
+  /** The active clans, by name, with what the ladder needs. */
+  ladderClans(): (ClanRef & { team: string; activeVersion: number; lastUploadAt: string })[] {
+    return [...this.#clans.values()]
+      .filter((c) => c.status === "active")
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .map((c) => ({
+        ...clanRef(c),
+        team: this.teamName(c.team),
+        activeVersion: c.activeVersion,
+        lastUploadAt: activeSubmission(c).uploadedAt,
+      }));
+  }
+
+  /** Every active clan's latest upload, for a round. */
+  snapshotActiveClans(): ActiveClanSnapshot[] {
+    return [...this.#clans.values()]
+      .filter((c) => c.status === "active")
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map((c) => {
+        const active = activeSubmission(c);
+        return {
+          clan: clanRef(c),
+          team: this.teamName(c.team),
+          version: active.version,
+          filePath: `${this.dataDir}/clans/${c.id}/${active.file}`,
+        };
+      });
   }
 
   async #loadRounds(): Promise<void> {
@@ -334,14 +824,20 @@ export class ServerStore {
       if (!Number.isInteger(num) || num <= 0) continue;
       try {
         const text = await Deno.readTextFile(`${roundsDir}/${entry.name}/round.json`);
-        const raw = JSON.parse(text) as RoundSummary;
+        const raw = JSON.parse(text) as RoundSummary & { teams?: OldRoundTeam[] };
         const carryCap = raw.carryCap ?? 1;
         const summary: RoundSummary = {
-          ...raw,
+          round: raw.round,
           carryCap,
-          games: raw.games.map((g) => ({ ...g, carryCap: g.carryCap ?? carryCap })),
-          // Rounds from before the thinner feedback carry more per team; keep what the ladder needs.
-          teams: raw.teams.map((t) => ({
+          startedAt: raw.startedAt,
+          finishedAt: raw.finishedAt,
+          durationMs: raw.durationMs,
+          featuredGameId: raw.featuredGameId,
+          games: raw.games.map((g) => upgradeGame(g, carryCap)),
+          // Rounds from before clans were apart from teams name a team where a clan is now.
+          clans: (raw.clans ?? raw.teams?.map(upgradeRoundTeam) ?? []).map((t) => ({
+            clan: t.clan,
+            name: t.name,
             team: t.team,
             version: t.version,
             isReference: t.isReference,
@@ -371,8 +867,8 @@ export class ServerStore {
       const raw = JSON.parse(await Deno.readTextFile(`${this.dataDir}/backlog.json`)) as {
         games: GameSummary[];
       };
-      this.#backlog = raw.games;
-      for (const game of raw.games) this.#games.set(game.id, game);
+      this.#backlog = raw.games.map((g) => upgradeGame(g, g.carryCap ?? 1));
+      for (const game of this.#backlog) this.#games.set(game.id, game);
     } catch {
       this.#backlog = null;
     }
@@ -502,191 +998,6 @@ export class ServerStore {
   /** The number the next round to start will get. */
   get nextRoundNumber(): number {
     return this.#nextRound;
-  }
-
-  /**
-   * Registers a team, or updates its token, and seeds v0 if it is new. With
-   * `remember` the team is written to the data directory and comes back after
-   * a restart; the admin API and `claimTeam` pass it. Teams given at startup
-   * do not need it, since they are given again on the next start.
-   */
-  async registerTeam(config: TeamConfig, options: { remember?: boolean } = {}): Promise<void> {
-    if (!isValidTeamName(config.name)) {
-      throw new Error(
-        `invalid team name "${config.name}": use 1-32 lowercase letters, digits, - or _`,
-      );
-    }
-    if (!config.token || config.token.length < 4) {
-      throw new Error(`team "${config.name}" needs a token of at least 4 characters`);
-    }
-    const tokenHash = await sha256Hex(config.token);
-    await this.#loadOrSeedLedger(config.name);
-    this.#tokenHashes.set(config.name, tokenHash);
-    if (options.remember) {
-      this.#remembered.set(config.name, tokenHash);
-      await this.#saveRememberedTeams();
-    }
-  }
-
-  /**
-   * Registers and remembers a new team for a team that asks for a name itself.
-   * The name is checked and claimed in one step, so of two requests for the
-   * same name at the same moment only one gets it. Answers `taken` if the name
-   * is in use and `full` if the server already has `maxTeams` teams.
-   */
-  async claimTeam(config: TeamConfig, maxTeams: number): Promise<"claimed" | "taken" | "full"> {
-    const { name } = config;
-    if (this.#ledgers.has(name) || this.#claiming.has(name)) return "taken";
-    const teams = new Set([...this.#ledgers.keys(), ...this.#claiming]).size;
-    if (teams >= maxTeams) return "full";
-    this.#claiming.add(name);
-    try {
-      // Uploads left by a team that is no longer registered are still that
-      // team's private source. A newcomer must not get them with the name.
-      if (await this.#hasSubmissions(name)) return "taken";
-      await this.registerTeam(config, { remember: true });
-      return "claimed";
-    } finally {
-      this.#claiming.delete(name);
-    }
-  }
-
-  async #hasSubmissions(name: string): Promise<boolean> {
-    try {
-      await Deno.stat(`${this.dataDir}/submissions/${name}`);
-      return true;
-    } catch (e) {
-      if (e instanceof Deno.errors.NotFound) return false;
-      throw e;
-    }
-  }
-
-  /** Reads a team's uploads from the data directory, or seeds v0 if it has none. */
-  async #loadOrSeedLedger(name: string): Promise<void> {
-    const metaPath = `${this.dataDir}/submissions/${name}/meta.json`;
-    try {
-      const existing = JSON.parse(await Deno.readTextFile(metaPath)) as TeamLedger;
-      this.#ledgers.set(name, existing);
-      return;
-    } catch {
-      // First time seeing this team: seed v0 with the starter clan.
-    }
-
-    const file = "v0.ts";
-    const filePath = `${this.dataDir}/submissions/${name}/${file}`;
-    await atomicWrite(filePath, this.#starterSource);
-    const v0: StoredSubmission = {
-      version: 0,
-      sha256: this.#starterSha,
-      bytes: new TextEncoder().encode(this.#starterSource).byteLength,
-      uploadedAt: new Date().toISOString(),
-      file,
-      preflight: { ok: true, status: "ok", ms: 0 },
-    };
-    const ledger: TeamLedger = {
-      team: name,
-      activeVersion: 0,
-      history: [v0],
-    };
-    await atomicWrite(metaPath, JSON.stringify(ledger, null, 2));
-    this.#ledgers.set(name, ledger);
-  }
-
-  /** Resolves a bearer token to a team name using constant-time digest comparison. */
-  async authenticateTeam(token: string): Promise<string | null> {
-    const hash = await sha256Hex(token);
-    let matched: string | null = null;
-    for (const [team, expected] of this.#tokenHashes) {
-      if (constantTimeEqual(hash, expected)) matched = team;
-    }
-    return matched;
-  }
-
-  hasTeam(name: string): boolean {
-    return this.#ledgers.has(name);
-  }
-
-  teamNames(): string[] {
-    return [...this.#ledgers.keys()].sort();
-  }
-
-  /** Team summary needed by the ladder (never includes tokens or file paths). */
-  ladderTeams(): { name: string; activeVersion: number; lastUploadAt: string }[] {
-    return this.teamNames().map((name) => {
-      const ledger = this.#ledgers.get(name)!;
-      const active = ledger.history.find((s) => s.version === ledger.activeVersion) ??
-        ledger.history[ledger.history.length - 1];
-      return {
-        name,
-        activeVersion: ledger.activeVersion,
-        lastUploadAt: active.uploadedAt,
-      };
-    });
-  }
-
-  /** Snapshots every team's currently active clan file path for a round. */
-  snapshotActiveClans(): ActiveClanSnapshot[] {
-    return this.teamNames().map((team) => {
-      const ledger = this.#ledgers.get(team)!;
-      const active = ledger.history.find((s) => s.version === ledger.activeVersion) ??
-        ledger.history[ledger.history.length - 1];
-      return {
-        team,
-        version: active.version,
-        filePath: `${this.dataDir}/submissions/${team}/${active.file}`,
-      };
-    });
-  }
-
-  /** Saves a validated clan upload as the next version and activates it. */
-  async saveSubmission(
-    team: string,
-    source: string,
-    preflight: PreflightResult,
-  ): Promise<TeamSubmissionMeta> {
-    const ledger = this.#ledgers.get(team);
-    if (!ledger) throw new Error(`unknown team ${team}`);
-
-    const version = (ledger.history[ledger.history.length - 1]?.version ?? 0) + 1;
-    const file = `v${version}.ts`;
-    const dir = `${this.dataDir}/submissions/${team}`;
-    await atomicWrite(`${dir}/${file}`, source);
-
-    const record: StoredSubmission = {
-      version,
-      sha256: await sha256Hex(source),
-      bytes: new TextEncoder().encode(source).byteLength,
-      uploadedAt: new Date().toISOString(),
-      file,
-      preflight,
-    };
-    ledger.history.push(record);
-    ledger.activeVersion = version;
-    await atomicWrite(`${dir}/meta.json`, JSON.stringify(ledger, null, 2));
-    return publicMeta(record);
-  }
-
-  /** Returns the authenticated team's active submission and version history (never file paths). */
-  teamSubmissions(
-    team: string,
-  ): { active: TeamSubmissionMeta; history: TeamSubmissionMeta[] } | null {
-    const ledger = this.#ledgers.get(team);
-    if (!ledger) return null;
-    const active = ledger.history.find((s) => s.version === ledger.activeVersion) ??
-      ledger.history[ledger.history.length - 1];
-    return {
-      active: publicMeta(active),
-      history: ledger.history.map(publicMeta),
-    };
-  }
-
-  /** Reads the authenticated team's own active clan source code. */
-  async readOwnClanSource(team: string): Promise<string | null> {
-    const ledger = this.#ledgers.get(team);
-    if (!ledger) return null;
-    const active = ledger.history.find((s) => s.version === ledger.activeVersion) ??
-      ledger.history[ledger.history.length - 1];
-    return await Deno.readTextFile(`${this.dataDir}/submissions/${team}/${active.file}`);
   }
 
   /** Writes a temp file for sandboxed preflight outside the team's active submissions. */
@@ -912,9 +1223,32 @@ export class ServerStore {
       const raw = JSON.parse(
         await Deno.readTextFile(`${this.dataDir}/games/${gameId}.feedback.json`),
       ) as GameFeedbackDocument;
-      return { ...raw, carryCap: raw.carryCap ?? this.#games.get(gameId)?.carryCap ?? 1 };
+      // Feedback from before clans were apart from teams kept it under `clans`.
+      const old = raw.feedback === undefined;
+      const feedback = old
+        ? (raw.clans as unknown as GameFeedbackDocument["feedback"])
+        : raw.feedback;
+      return {
+        ...raw,
+        carryCap: raw.carryCap ?? this.#games.get(gameId)?.carryCap ?? 1,
+        clans: old ? raw.teams.map((team) => ({ id: team, name: team })) : raw.clans,
+        feedback: feedback.map((f) => ({ ...f, name: f.name ?? f.team })),
+      };
     } catch {
       return null;
     }
   }
+}
+
+/** A team's results in a round from before clans were apart from teams. */
+type OldRoundTeam = Omit<ClanRoundSummary, "clan" | "name"> & { team: string };
+
+function upgradeRoundTeam(t: OldRoundTeam): ClanRoundSummary {
+  return { ...t, clan: t.team, name: t.team };
+}
+
+/** A game summary as this server writes it, from one that may be older. */
+function upgradeGame(g: GameSummary, carryCap: number): GameSummary {
+  const clans: ClanName[] = g.clans ?? g.teams.map((team) => ({ id: team, name: team }));
+  return { ...g, carryCap: g.carryCap ?? carryCap, clans };
 }

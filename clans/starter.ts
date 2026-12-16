@@ -53,6 +53,12 @@ export type Pile = Pos & { underpants: number };
 /** Giant underpants, on the ground (`carrier` null) or carried by a gnome. */
 export type Giant = Pos & { id: number; carrier: { clan: number; id: number } | null };
 
+/**
+ * Who a clan in the game is: its permanent id, the same in every game it plays,
+ * and its name as it was when the game started.
+ */
+export type ClanName = { id: string; name: string };
+
 export type State = {
   // The same every turn.
   /** The map is `size` × `size` tiles. */
@@ -67,7 +73,9 @@ export type State = {
   burrows: Pos[];
   /** The game's number. Games are numbered in the order the server plays them. */
   game: number;
-  /** Team names, by clan. Yours is `teams[clan]`. */
+  /** Every clan's id and name, by clan. Yours is `clans[clan]`. */
+  clans: ClanName[];
+  /** The name of the team that plays each clan, by clan. Yours is `teams[clan]`. */
   teams: string[];
 
   // This turn.

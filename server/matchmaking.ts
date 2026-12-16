@@ -1,6 +1,6 @@
 // Fair 4-seat matchmaking for a round.
 //
-// Every entered team plays once in each of the 4 seats on 4 fresh maps.
+// Every entered clan plays once in each of the 4 seats on 4 fresh maps.
 // With N >= 4 teams, that produces N games forming a randomized N × 4 Latin
 // rectangle: no clan faces itself, every team sees every seat once, and
 // opponents are mixed via randomized bipartite matching (guaranteed to succeed
@@ -10,7 +10,11 @@
 import { Rng } from "../engine/rng.ts";
 
 export type MatchEntrant = {
+  /** Unique within the round: the clan's id, or a house clan's name. */
   name: string;
+  /** The clan's display name, and the name of the team that plays it. */
+  display: string;
+  team: string;
   file: string;
   version: number;
   isReference: boolean;
@@ -117,7 +121,7 @@ export function scheduleRound(
         name = `${ref.name}-${suffix++}`;
       }
       usedNames.add(name);
-      pool.push({ ...ref, name, isReference: true });
+      pool.push({ ...ref, name, display: name, isReference: true });
       refIndex++;
     }
   }

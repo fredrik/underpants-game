@@ -2,15 +2,18 @@
 //
 //   deno task serve [options]
 //
-// Run with no flags for an instant local sandbox with 4 demo teams, or pass
-// --teams <file.json> / --team name:token for a real event. The Containerfile
-// starts it with --no-demo-teams, since the demo tokens are in this file.
-// Teams can also register themselves while it runs, through POST /api/teams.
+// Run with no flags for an instant local sandbox with 4 demo teams, each of
+// which creates its clan through the API when the server starts. For the event
+// it runs with --behind-proxy behind the login proxy, where people create their
+// teams on the Your Team page. Without the proxy, teams register through
+// POST /api/teams. The Containerfile starts it with --no-demo-teams, since the
+// demo tokens are in this file.
 
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
 import { patternLaundry } from "./engine/pattern/laundry.ts";
 import { plainMap, RoundCoordinator } from "./server/rounds.ts";
+import { Players } from "./server/players.ts";
 import { DEFAULT_RETAIN_ROUNDS, ServerStore } from "./server/store.ts";
 import type { TeamConfig } from "./server/types.ts";
 
@@ -43,10 +46,7 @@ const DEMO_TEAMS: TeamConfig[] = [
 ];
 
 const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
-const JOIN_CODE_ENV = "UNDERPANTS_JOIN_CODE";
-const SHOW_JOIN_CODE_ENV = "UNDERPANTS_SHOW_JOIN_CODE";
-// The day is planned for 5 to 10 teams, and every team adds a game to each round.
-const DEFAULT_MAX_TEAMS = 10;
+const BEHIND_PROXY_ENV = "UNDERPANTS_BEHIND_PROXY";
 
 const USAGE = `usage: deno task serve [options]
 
@@ -62,31 +62,31 @@ const USAGE = `usage: deno task serve [options]
   --backlog N          games played by house clans on first start (default: 8, 0 for none)
   --carry-cap N        how many underpants one gnome can carry (default: ${DEFAULT_CONFIG.carryCap})
   --seed N             base seed for maps and matchmaking (default: random)
-  --admin-token TOK    enable POST /api/admin/{round,freeze,teams}
-  --max-teams N        teams the server holds before it turns self-registration away (default: ${DEFAULT_MAX_TEAMS})
-  --join-code CODE     a code a team must send to register itself (default: none)
-  --no-self-registration  teams cannot register themselves through POST /api/teams
-  --no-demo-teams      start with no teams when none are given, and let them register
-  --show-join-code     show the join code on the welcome page to logged-in people (default: off);
-                       only behind a login proxy, see below
+  --admin-token TOK    enable the admin API: POST /api/admin/{round,freeze,teams}, and more
+  --players FILE       the list of people, a name,email CSV (default: players.csv in the data
+                       directory, if it is there)
+  --behind-proxy       the server runs behind the login proxy: people create teams on the Your
+                       Team page and see their team's token there (default: off); see below
+  --no-self-registration  without the proxy: teams cannot register themselves (POST /api/teams)
+  --no-demo-teams      start with no teams when none are given
   --run-first          play round 1 immediately on startup
   -h, --help           show this help
 
 If neither --teams nor --team is passed, 4 demo teams are created automatically,
-unless --no-demo-teams is set. Their tokens are public, so never serve them on a
-public address.
+unless --no-demo-teams is set, and each creates its clan with the starter clan.
+Their tokens are public, so never serve them on a public address.
 
 The admin token can also come from the environment, as ${ADMIN_TOKEN_ENV}, which
 keeps it out of the process list. --admin-token wins when both are set.
-The join code can come from ${JOIN_CODE_ENV} in the same way.
 
---show-join-code shows the join code on /welcome to any request that carries an
-X-Auth-Request-Email header. The server cannot tell a real login's header from one
-a client made up, so turn it on only behind a proxy that requires a login for
-/welcome, sets that header itself and removes any value the client sent. Without
-such a proxy it hands the code to anyone. ${SHOW_JOIN_CODE_ENV}=1 or =true also
-turns it on; 0, false, empty or unset leave it off, and any other value stops
-the server.`;
+--behind-proxy trusts the X-Auth-Request-Email header: it decides who is on
+which team, and shows them the team's token. The server cannot tell a real
+login's header from one a client made up, so turn it on only behind a proxy
+that requires a login for every page, sets that header itself and removes any
+value the client sent, and make sure nothing reaches the server's port around
+the proxy: bind it where only the proxy can reach it. With it on, POST /api/teams
+is off. ${BEHIND_PROXY_ENV}=1 or =true also turns it on; 0, false, empty or
+unset leave it off, and any other value stops the server.`;
 
 function fail(message: string): never {
   console.error(message + "\n\n" + USAGE);
@@ -133,9 +133,8 @@ let carryCap = DEFAULT_CONFIG.carryCap;
 let seedBase = Math.floor(Math.random() * 1_000_000) + 1;
 let adminToken: string | undefined;
 let selfRegistration = true;
-let maxTeams = DEFAULT_MAX_TEAMS;
-let joinCode: string | undefined;
-let showJoinCode: boolean | undefined;
+let behindProxy: boolean | undefined;
+let playersFile: string | undefined;
 let demoTeams = true;
 let runFirst = false;
 const teamFiles: string[] = [];
@@ -185,13 +184,10 @@ while (args.length) {
     seedBase = Math.floor(num("--seed"));
   } else if (arg === "--admin-token") {
     adminToken = next();
-  } else if (arg === "--max-teams") {
-    maxTeams = Math.floor(num("--max-teams"));
-    if (maxTeams < 1) fail("--max-teams must be at least 1");
-  } else if (arg === "--join-code") {
-    joinCode = next();
-  } else if (arg === "--show-join-code") {
-    showJoinCode = true;
+  } else if (arg === "--players") {
+    playersFile = next();
+  } else if (arg === "--behind-proxy") {
+    behindProxy = true;
   } else if (arg === "--no-self-registration") {
     selfRegistration = false;
   } else if (arg === "--no-demo-teams") {
@@ -217,19 +213,38 @@ if (usingDemoTeams) {
 // the clan processes do not inherit them.
 adminToken ??= Deno.env.get(ADMIN_TOKEN_ENV) || undefined;
 Deno.env.delete(ADMIN_TOKEN_ENV);
-joinCode ??= Deno.env.get(JOIN_CODE_ENV) || undefined;
-Deno.env.delete(JOIN_CODE_ENV);
-if (showJoinCode === undefined) {
-  const raw = Deno.env.get(SHOW_JOIN_CODE_ENV) ?? "";
-  if (raw === "1" || raw === "true") showJoinCode = true;
-  else if (raw === "" || raw === "0" || raw === "false") showJoinCode = false;
-  else fail(`${SHOW_JOIN_CODE_ENV} must be 1, true, 0 or false, got "${raw}"`);
+if (behindProxy === undefined) {
+  const raw = Deno.env.get(BEHIND_PROXY_ENV) ?? "";
+  if (raw === "1" || raw === "true") behindProxy = true;
+  else if (raw === "" || raw === "0" || raw === "false") behindProxy = false;
+  else fail(`${BEHIND_PROXY_ENV} must be 1, true, 0 or false, got "${raw}"`);
 }
-Deno.env.delete(SHOW_JOIN_CODE_ENV);
+Deno.env.delete(BEHIND_PROXY_ENV);
+
+// The list of people: named, or players.csv in the data directory if it is
+// there. A list that cannot be read stops the server.
+let players = new Players();
+const defaultPlayers = `${dataDir}/players.csv`;
+let playersPath = playersFile;
+if (playersPath === undefined) {
+  try {
+    await Deno.stat(defaultPlayers);
+    playersPath = defaultPlayers;
+  } catch {
+    // No list: the server runs without one.
+  }
+}
+if (playersPath !== undefined) {
+  try {
+    players = await Players.load(playersPath);
+  } catch (e) {
+    fail(`could not read the list of people ${playersPath}: ${(e as Error).message}`);
+  }
+}
 
 const config = { ...DEFAULT_CONFIG, carryCap };
 const budget = DEFAULT_BUDGET;
-const store = await ServerStore.open(dataDir, teams, STARTER, { retainRounds });
+const store = await ServerStore.open(dataDir, teams, { retainRounds, players });
 
 const coordinator = new RoundCoordinator({
   store,
@@ -243,8 +258,8 @@ const coordinator = new RoundCoordinator({
   map: MAP,
   backlog: { games: backlogGames, clans: BACKLOG_CLANS },
   onRoundComplete(round) {
-    const leader = round.teams.find((t) => !t.isReference) ?? round.teams[0];
-    const leadText = leader ? `${leader.team} (${leader.points} pts)` : "none";
+    const leader = round.clans.find((t) => !t.isReference) ?? round.clans[0];
+    const leadText = leader ? `${leader.name} (${leader.points} pts)` : "none";
     console.log(
       `[round ${round.round}] ${round.games.length} games in ${
         (round.durationMs / 1000).toFixed(1)
@@ -264,10 +279,34 @@ const handler = createServerHandler({
   budget,
   windowRounds,
   adminToken,
-  selfRegistration: selfRegistration ? { maxTeams, joinCode } : undefined,
+  behindProxy,
+  selfRegistration,
   signal: stop.signal,
-  showJoinCode,
 });
+
+/**
+ * The demo teams create their clans through the API, like every team, the
+ * first time the server starts with them: each named after its team, with the
+ * starter clan.
+ */
+async function createDemoClans(base: string): Promise<void> {
+  const source = await Deno.readTextFile(STARTER);
+  for (const team of teams) {
+    const res = await handler(
+      new Request(`${base}/api/clan`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${team.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ name: team.name, source, models: [] }),
+      }),
+    );
+    // 409: it has its clan from an earlier start.
+    if (res.status !== 201 && res.status !== 409) {
+      console.error(`  demo team ${team.name} could not create its clan: ${await res.text()}`);
+    } else {
+      await res.body?.cancel();
+    }
+  }
+}
 
 const server = Deno.serve(
   {
@@ -279,11 +318,8 @@ const server = Deno.serve(
       console.log(`Underpants Game server listening at ${base}`);
       console.log(`  root:     ${base}/`);
       console.log(`  lobby:    ${base}/live`);
-      console.log(
-        `  welcome:  ${base}/welcome${
-          showJoinCode && joinCode ? " (shows the join code to logged-in people)" : ""
-        }`,
-      );
+      console.log(`  welcome:  ${base}/welcome`);
+      console.log(`  team:     ${base}/team`);
       console.log(`  api:      ${base}/api`);
       console.log(`  data dir: ${dataDir}`);
       console.log(
@@ -294,24 +330,30 @@ const server = Deno.serve(
       if (usingDemoTeams) {
         console.log("  demo teams:");
         for (const t of teams) console.log(`    - ${t.name}  (token: ${t.token})`);
-      } else if (store.teamNames().length > 0) {
-        console.log(`  teams:    ${store.teamNames().join(", ")}`);
-      } else if (selfRegistration) {
-        console.log("  teams:    none yet (they register with POST /api/teams)");
-      } else {
+      } else if (store.liveTeamIds().length > 0) {
         console.log(
-          adminToken
-            ? "  teams:    none yet (add them with POST /api/admin/teams)"
-            : "  teams:    none, and no admin token to add any with",
+          `  teams:    ${store.liveTeamIds().map((id) => store.teamName(id)).join(", ")}`,
         );
+      } else {
+        console.log("  teams:    none yet");
       }
       console.log(
-        selfRegistration
-          ? `  register: open, POST /api/teams (up to ${maxTeams} teams, ${
-            joinCode ? "join code needed" : "no join code"
-          })`
-          : "  register: closed (teams come from startup and the admin API)",
+        behindProxy
+          ? "  teams:    made on the Your Team page, behind the login proxy (POST /api/teams is off)"
+          : selfRegistration
+          ? "  teams:    register with POST /api/teams (no login proxy)"
+          : "  teams:    from startup and the admin API only",
       );
+      console.log(
+        `  people:   ${
+          playersPath ? `${players.size} on the list from ${playersPath}` : "no list of people"
+        }`,
+      );
+      if (behindProxy && (hostname === "0.0.0.0" || hostname === "::")) {
+        console.log(
+          "  warning:  listening on every address while trusting the login header: make sure only the proxy reaches this port",
+        );
+      }
       if (adminToken) console.log("  admin:    enabled (POST /api/admin/round|freeze|teams)");
       console.log("Press Ctrl-C to stop.");
     },
@@ -332,6 +374,9 @@ const shutdown = async () => {
 Deno.addSignalListener("SIGINT", shutdown);
 Deno.addSignalListener("SIGTERM", shutdown);
 
+if (usingDemoTeams) {
+  await createDemoClans(`http://${hostname}:${port}`);
+}
 if (!store.hasBacklog && backlogGames > 0) {
   console.log(`Playing the backlog: ${backlogGames} games between house clans...`);
 }

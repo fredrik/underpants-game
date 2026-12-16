@@ -2,7 +2,14 @@ import { assert, assertEquals } from "@std/assert";
 import { type MatchEntrant, scheduleRound } from "./matchmaking.ts";
 
 function entrant(name: string, isReference = false): MatchEntrant {
-  return { name, file: `/fake/${name}.ts`, version: isReference ? 0 : 1, isReference };
+  return {
+    name,
+    display: name,
+    team: isReference ? "house" : `${name}'s team`,
+    file: `/fake/${name}.ts`,
+    version: isReference ? 0 : 1,
+    isReference,
+  };
 }
 
 const REFS = [

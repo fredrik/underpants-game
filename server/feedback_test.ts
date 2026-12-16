@@ -4,7 +4,7 @@ import { generateMap } from "../engine/map.ts";
 import type { Orders, State } from "../engine/types.ts";
 import { localPlayer, playGame } from "../play/play_game.ts";
 import { replayFrames } from "../play/replay.ts";
-import { MAX_ERRORS, MAX_QUOTED, teamFeedback } from "./feedback.ts";
+import { clanFeedback, MAX_ERRORS, MAX_QUOTED } from "./feedback.ts";
 
 Deno.test("a clan flooding its orders with bad keys gets 20 short errors and an exact count of the rest", async () => {
   const config = DEFAULT_CONFIG;
@@ -27,7 +27,7 @@ Deno.test("a clan flooding its orders with bad keys gets 20 short errors and an 
   const frames = replayFrames(replay);
 
   const started = performance.now();
-  const fb = teamFeedback(replay, frames, [[{ turn: 2, status: "crash", message: "boom" }]]);
+  const fb = clanFeedback(replay, frames, [[{ turn: 2, status: "crash", message: "boom" }]]);
   const ms = performance.now() - started;
 
   const flood = fb[0];

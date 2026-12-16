@@ -160,6 +160,27 @@
       color: #ffffff;
       overflow-wrap: anywhere;
     }
+    .clan-team {
+      margin: 0.35rem 0 0;
+      color: #c9cfdb;
+      font-size: 1rem;
+    }
+    .clan-team .ended {
+      display: inline-block;
+      margin-left: 0.4rem;
+      padding: 0.05rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: #3a2a1a;
+      color: #f0c27a;
+    }
+    .models {
+      color: #9aa3b5;
+      font-size: 0.85rem;
+    }
     .clan-meta {
       margin: 0.3rem 0 0;
       color: #9aa3b5;
@@ -623,9 +644,10 @@
         <div>
           <a class="back" href="/live">&larr; Ladder</a>
           <p class="eyebrow">Clan page</p>
-          <h2 id="team-name"></h2>
+          <h2 id="clan-name"></h2>
+          <p id="clan-team" class="clan-team"></p>
           <p id="clan-meta" class="clan-meta">Loading&hellip;</p>
-          <p class="clan-join"><a href="/clan?join">On this team? Join it with its token</a></p>
+          <p class="clan-join"><a href="/team">Your Team</a></p>
         </div>
         <div id="standing" class="tiles"></div>
       </section>
@@ -685,6 +707,7 @@
             <thead>
               <tr>
                 <th>Version</th>
+                <th class="left">Built with</th>
                 <th>Rounds</th>
                 <th>Points / round</th>
                 <th>Avg stash</th>
@@ -700,12 +723,15 @@
     <div id="tip" hidden></div>
 
     <script>
-    // The clan page: one team's standing, its rounds and how each game went.
-    // Everything shown is public API: /api/ladder, /api/teams/:team and
-    // /api/rounds/:round/teams/:team. The one exception is the clan's own error
-    // messages, which the last of these adds for a request with the team's token.
+    // The clan page: one clan's standing, its rounds and how each game went.
+    // Everything shown is public: /api/ladder, and /clans/:clan/profile and
+    // /clans/:clan/rounds/:round, which are /api/clans/:clan and
+    // /api/rounds/:round/clans/:clan behind the login. The one exception is the
+    // clan's own error messages, which the last of these adds for its team: for
+    // a member logged in behind the login proxy, or, on a server without it,
+    // for a request with the team's token.
 
-    const TEAM = decodeURIComponent(location.pathname.split("/").filter(Boolean)[1] ?? "");
+    const KEY = decodeURIComponent(location.pathname.split("/").filter(Boolean)[1] ?? "");
     const SEAT_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
     const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -720,8 +746,9 @@
     let roundRender = 0;
     const roundDetails = new Map();
 
-    // The team's token, if its people have entered it here. It stays in this browser.
-    const TOKEN_KEY = `underpants-token:${TEAM}`;
+    // The team's token, if its people have entered it here, on a server without
+    // the login proxy. It stays in this browser.
+    const TOKEN_KEY = `underpants-token:${KEY}`;
     let token = null;
     try {
       token = localStorage.getItem(TOKEN_KEY);
@@ -769,7 +796,7 @@
       if (n % 100 >= 11 && n % 100 <= 13) return `${n}th`;
       return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
     }
-    const isHouse = (team) => team.startsWith("house-");
+    const isHouse = (clan) => clan.id.startsWith("house-");
 
     function ago(iso) {
       const sec = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
@@ -853,10 +880,43 @@
       );
     }
 
+    function renderWho() {
+      $("clan-name").textContent = profile.name;
+      document.title = `${profile.name} — Underpants Game`;
+      const ended = profile.status === "retired"
+        ? el("span", { class: "ended", text: "retired" })
+        : profile.status === "abandoned"
+        ? el("span", { class: "ended", text: "abandoned" })
+        : null;
+      $("clan-team").replaceChildren(
+        profile.status === "abandoned" ? "Was played by " : "Played by ",
+        el("strong", { text: profile.team }),
+        ended,
+      );
+      if (location.pathname !== `/clans/${profile.slug}`) {
+        history.replaceState(null, "", `/clans/${profile.slug}${location.search}`);
+      }
+    }
+
     function renderStanding() {
-      const row = ladder?.standings.find((entry) => entry.team === TEAM) ?? profile.ladder;
-      const teams = ladder?.standings.length ?? profile.teamsOnLadder;
+      const row = profile.status === "active"
+        ? ladder?.standings.find((entry) => entry.clan === profile.id) ?? profile.ladder
+        : null;
+      const clans = ladder?.standings.length ?? profile.clansOnLadder;
       const activeRounds = profile.rounds.filter((r) => r.version === profile.activeVersion);
+      if (profile.status !== "active") {
+        const last = profile.rounds[0];
+        $("clan-meta").replaceChildren(
+          profile.status === "retired"
+            ? "Its team retired it"
+            : "Its team left it: the last member left the team",
+          profile.endedAt ? ` ${ago(profile.endedAt)}` : "",
+          last ? `, after round ${last.round}. ` : ". ",
+          "It plays no more, and its games and this page stay.",
+        );
+        $("standing").replaceChildren();
+        return;
+      }
       const since = activeRounds.length
         ? `playing since round ${activeRounds[activeRounds.length - 1].round}`
         : ladder?.frozen
@@ -864,9 +924,7 @@
         : "plays from the next round";
       $("clan-meta").replaceChildren(
         el("span", { class: "ver active", text: `v${profile.activeVersion}` }),
-        profile.activeVersion === 0
-          ? ` active, the starter clan, ${since}.`
-          : ` active, ${since}. Uploaded ${ago(profile.lastUploadAt)}.`,
+        ` active, ${since}. Uploaded ${ago(profile.lastUploadAt)}.`,
       );
 
       const tiles = [];
@@ -877,19 +935,19 @@
         tiles.push(
           tile(
             "Ladder place",
-            [ordinal(row.rank), " ", el("small", { text: `of ${teams}` })],
+            [ordinal(row.rank), " ", el("small", { text: `of ${clans}` })],
             row.gamesPlayed === 0
               ? "no games played yet"
               : row.trend === null
               ? "first round on the ladder"
               : [trend, " since the round before"],
           ),
+          tile("Points per game", fmt(row.avgPointsPerGame, 2), "what the ladder ranks by"),
           tile(
             "Ladder points",
             fmt(row.points),
             `${row.gamesPlayed} games in the last ${ladder?.windowRounds ?? 5} rounds`,
           ),
-          tile("Points per game", fmt(row.avgPointsPerGame, 2), "3 is a win, 0 is last"),
           tile("Avg stash", fmt(row.avgStash), "underpants per game, same rounds"),
         );
       }
@@ -932,7 +990,7 @@
       const svg = sv("svg", { width, height, role: "img" });
       svg.setAttribute(
         "aria-label",
-        `Points per round for ${TEAM}. The table under the chart holds the same figures.`,
+        `Points per round for ${profile.name}. The table under the chart holds the same figures.`,
       );
       for (let v = 0; v <= top; v += step) {
         svg.append(
@@ -1128,7 +1186,7 @@
       );
     }
 
-    /** One game: every clan's final stash as a bar, this team's own picked out. */
+    /** One game: every clan's final stash as a bar, this clan's own picked out. */
     function gameCard(r, game) {
       const top = Math.max(1, ...game.stashes);
       const status = el("div", { class: "checks" });
@@ -1154,7 +1212,7 @@
           el(
             "ul",
             { class: "seats" },
-            game.teams.map((team, seat) => {
+            game.clans.map((clan, seat) => {
               const bar = el("span", { class: "bar" });
               bar.style.width = `${(game.stashes[seat] / top) * 100}%`;
               bar.style.background = SEAT_COLORS[seat % SEAT_COLORS.length];
@@ -1164,10 +1222,14 @@
                 el(
                   "span",
                   { class: "who" },
-                  el("span", { class: "name", text: team }),
+                  el("span", {
+                    class: "name",
+                    text: clan.name,
+                    title: isHouse(clan) ? "a house clan" : `played by ${game.teams[seat]}`,
+                  }),
                   el("span", {
                     class: "ver",
-                    text: isHouse(team) ? "house" : `v${game.versions[seat]}`,
+                    text: isHouse(clan) ? "house" : `v${game.versions[seat]}`,
                   }),
                 ),
                 el("span", { class: "track" }, bar),
@@ -1202,12 +1264,12 @@
 
     async function loadRoundDetail(round) {
       if (!roundDetails.has(round)) {
-        const res = await fetch(`/api/rounds/${round}/teams/${encodeURIComponent(TEAM)}`, {
+        const res = await fetch(`/clans/${encodeURIComponent(profile.id)}/rounds/${round}`, {
           headers: token ? { authorization: `Bearer ${token}` } : {},
         });
         if (!res.ok) return null;
         const detail = await res.json();
-        if (token && !detail.errorsShown) {
+        if (token && !detail.errorsShown && !profile.loginProxy) {
           // The token has been replaced since it was entered here.
           setToken(null, "The token kept in this browser no longer opens this team's messages.");
         }
@@ -1273,10 +1335,13 @@
 
     async function tryToken(value) {
       try {
-        const res = await fetch("/api/me", { headers: { authorization: `Bearer ${value}` } });
+        const res = await fetch("/api/team", { headers: { authorization: `Bearer ${value}` } });
         if (res.status === 401) return "The server does not know that token.";
         if (!res.ok) return "The server could not check the token. Try again.";
-        if ((await res.json()).team !== TEAM) return "That is another team's token.";
+        const team = await res.json();
+        if (!team.clans.some((clan) => clan.id === profile?.id)) {
+          return "That is another team's token.";
+        }
         return "";
       } catch {
         return "The server could not be reached. Try again.";
@@ -1287,7 +1352,17 @@
       const box = $("unlock");
       const show = (...kids) => box.replaceChildren(...kids.filter((kid) => kid !== null));
       const problem = tokenProblem ? el("span", { class: "problem", text: tokenProblem }) : null;
-      if (token) {
+      if (!profile) {
+        show();
+      } else if (profile.loginProxy) {
+        // Behind the login, the server knows who is asking: members see the messages, nobody
+        // else does, and no token is entered here.
+        show(el("span", {
+          text: profile.member
+            ? "Showing your team's own error messages."
+            : "What went wrong in the clan's code, message by message, is shown to its team's members.",
+        }));
+      } else if (token) {
         show(
           el("span", { text: "Showing this team's own error messages." }),
           el("button", {
@@ -1463,8 +1538,19 @@
           el("span", { class: active ? "ver active" : "ver", text: `v${version}` }),
           active ? el("span", { class: "muted", text: " active" }) : null,
         );
+        const info = profile.versions.find((v) => v.version === version);
+        const models = el("td", {
+          class: "left models",
+          text: info?.models.length ? info.models.join(", ") : "–",
+        });
         if (rounds.length === 0) {
-          return el("tr", {}, name, el("td", { class: "muted", colspan: "4", text: "No rounds yet" }));
+          return el(
+            "tr",
+            {},
+            name,
+            models,
+            el("td", { class: "muted", colspan: "4", text: "No rounds yet" }),
+          );
         }
         const games = sum(rounds, (r) => r.gamesPlayed);
         const first = rounds[rounds.length - 1].round;
@@ -1473,6 +1559,7 @@
           "tr",
           {},
           name,
+          models,
           el(
             "td",
             {},
@@ -1498,6 +1585,8 @@
         selectedRound = rounds.length ? rounds[0].round : null;
         followLatest = true;
       }
+      renderWho();
+      renderUnlock();
       renderStanding();
       renderRoundsChart();
       renderRoundsTable();
@@ -1512,12 +1601,12 @@
         ladder = await res.json();
         renderClock();
 
-        const row = ladder.standings.find((entry) => entry.team === TEAM);
-        const key = `${ladder.currentRound}/${row?.activeVersion}/${row?.lastUploadAt}`;
+        const row = profile && ladder.standings.find((entry) => entry.clan === profile.id);
+        const key = `${ladder.currentRound}/${row?.activeVersion}/${row?.lastUploadAt}/${row?.name}`;
         if (key !== knownKey || !profile) {
-          const profileRes = await fetch(`/api/teams/${encodeURIComponent(TEAM)}`);
+          const profileRes = await fetch(`/clans/${encodeURIComponent(profile?.id ?? KEY)}/profile`);
           if (profileRes.status === 404) {
-            $("clan-meta").textContent = "There is no team by this name on the server.";
+            $("clan-meta").textContent = "There is no clan by this name on the server.";
             return;
           }
           if (!profileRes.ok) return;
@@ -1532,9 +1621,8 @@
       }
     }
 
-    $("team-name").textContent = TEAM;
+    $("clan-name").textContent = KEY;
     renderUnlock();
-    document.title = `${TEAM} — Underpants Game`;
 
     $("round-select").addEventListener("change", (e) => {
       const round = Number(e.target.value);

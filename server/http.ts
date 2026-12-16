@@ -1,6 +1,11 @@
 // Contestant HTTP server: agent-first JSON API, sandboxed upload preflight,
 // rolling ladder, embedded browser replay viewer, the big-screen lobby page,
-// and a clan page for every team.
+// the Your Team page and a page for every clan.
+//
+// A team is the people; a clan is what plays. Teams are made on the Your Team
+// page by a logged-in person, when the server runs behind the login proxy.
+// Clans are made, uploaded to, renamed and retired only through the API, with
+// the team's token. The web pages never change a clan.
 //
 // A team's agent sees how its own clan moved and nothing of how the others did:
 // the event archive gives a team only its own clan's lines, and replays are
@@ -19,28 +24,33 @@ import type { RoundCoordinator } from "./rounds.ts";
 import { ViewerTickets } from "./viewer_ticket.ts";
 import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
-import { renderYourClan } from "./your_clan.ts";
+import { renderYourTeam, type YourTeamNote } from "./your_team.ts";
 import {
-  isValidTeamName,
+  cleanName,
+  dashedName,
+  MAX_INVITATIONS,
+  MAX_NAME_LENGTH,
   MAX_TEAM_MEMBERS,
   normalizeEmail,
   type ServerStore,
   sha256Hex,
+  slugProblem,
 } from "./store.ts";
-import type { LadderSnapshot, TeamProfile, TeamRoundDetail } from "./types.ts";
+import type { ClanProfile, ClanRoundDetail, GameSummary, LadderSnapshot } from "./types.ts";
 
 const ROOT_HTML = new URL("./web/root.html", import.meta.url);
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
-// The rounds a team's profile lists. The day has about 60 rounds.
+// The rounds a clan's profile lists. The day has about 60 rounds.
 const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
-const MAX_REGISTRATION_BYTES = 4 * 1024;
-// The house clans that fill empty seats are named house-*, and a round tells
-// them from the teams by name.
-const RESERVED_TEAM_PREFIX = "house-";
+const MAX_SMALL_BODY_BYTES = 4 * 1024;
 const ARCHIVE_DEFAULT_LIMIT = 50;
 const ARCHIVE_MAX_LIMIT = 200;
+/** The header an upload names the models that built it in. */
+export const MODELS_HEADER = "x-models";
+const MAX_MODELS = 8;
+const MAX_MODEL_LENGTH = 64;
 
 const GNOME_WISDOM = [
   "Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.",
@@ -62,20 +72,20 @@ export type HttpServerOptions = {
   windowRounds: number;
   adminToken?: string;
   /**
-   * Lets a team register itself through `POST /api/teams`, up to `maxTeams`
-   * teams on the server. With a `joinCode`, the request has to carry it.
-   * Left out, teams come from startup and the admin API only.
+   * The server runs behind the login proxy, which requires a login, sets the
+   * `X-Auth-Request-Email` header itself and removes any value a client sent.
+   * Only then are teams made on the Your Team page, tokens shown to members,
+   * and a member shown the team's error messages. The server cannot check the
+   * header, so this is safe only if nothing reaches it around the proxy.
    */
-  selfRegistration?: { maxTeams: number; joinCode?: string };
+  behindProxy?: boolean;
+  /**
+   * Without the login proxy: lets `POST /api/teams` register a team, as on a
+   * development laptop. On by default; never on behind the proxy.
+   */
+  selfRegistration?: boolean;
   maxUploadBytes?: number;
   signal?: AbortSignal;
-  /**
-   * Shows the join code on the welcome page to a request that carries a login
-   * email (`X-Auth-Request-Email`). The server cannot tell that header from a
-   * made-up one, so this is only safe behind a proxy that requires a login for
-   * `/welcome`, sets the header itself and removes any value a client sent.
-   */
-  showJoinCode?: boolean;
 };
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -90,12 +100,6 @@ function extractBearer(req: Request): string | null {
   if (!header) return null;
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
   return match ? match[1].trim() : null;
-}
-
-/** A team token made by the server: 128 random bits as hex. */
-function newTeamToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function readBoundedText(
@@ -145,8 +149,8 @@ async function readBoundedText(
   return { ok: true, text: new TextDecoder().decode(merged) };
 }
 
-/** As above, for the Your Clan page, whose form posts back to the page itself. */
-const YOUR_CLAN_CSP =
+/** For the Your Team page, whose forms post back to the page itself. */
+const YOUR_TEAM_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** For the pages that run no script and load nothing but the gnome sprite. */
@@ -170,6 +174,32 @@ function publicRules(config: Config) {
   };
 }
 
+/**
+ * The models an upload names, from a JSON value (an array of strings or one
+ * string with commas) or a header. Null if they cannot be read.
+ */
+export function parseModels(raw: unknown): string[] | null {
+  if (raw === undefined || raw === null) return [];
+  const list = typeof raw === "string"
+    ? raw.split(",")
+    : Array.isArray(raw) && raw.every((m) => typeof m === "string")
+    ? raw as string[]
+    : null;
+  if (list === null) return null;
+  const models = [...new Set(list.map((m) => m.trim()).filter((m) => m !== ""))];
+  if (models.length > MAX_MODELS) return null;
+  if (models.some((m) => m.length > MAX_MODEL_LENGTH || /[\p{C}]/u.test(m))) return null;
+  return models;
+}
+
+const MODELS_HINT =
+  `Name the models that built the clan, at most ${MAX_MODELS} of up to ${MAX_MODEL_LENGTH} characters each: ` +
+  `"models": ["model-a", "model-b"] when creating, or the header \`X-Models: model-a, model-b\` on an upload.`;
+
+const NAME_HINT =
+  `A clan's name is 1 to ${MAX_NAME_LENGTH} characters with at least one letter or digit, such as "Laundry Lords!". ` +
+  "Its dashed name for URLs is made from it (laundry-lords).";
+
 /** Builds the Fetch handler for the contestant HTTP server. */
 export function createServerHandler(
   options: HttpServerOptions,
@@ -181,21 +211,17 @@ export function createServerHandler(
     budget,
     windowRounds,
     adminToken,
-    selfRegistration,
     maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES,
     signal,
   } = options;
-  // The plain join code is kept only for the welcome page, and only when it is
-  // to be shown there. Registration checks it by its hash, joinCodeHashPromise.
-  const welcomeJoinCode = options.showJoinCode ? selfRegistration?.joinCode ?? null : null;
+  const behindProxy = options.behindProxy === true;
+  const selfRegistration = !behindProxy && options.selfRegistration !== false;
 
   const startedAt = Date.now();
+  /** Teams with an upload or a check being preflighted right now. */
   const inFlightPreflight = new Set<string>();
   const adminHashPromise = adminToken ? sha256Hex(adminToken) : null;
   const viewerTickets = new ViewerTickets();
-  const joinCodeHashPromise = selfRegistration?.joinCode
-    ? sha256Hex(selfRegistration.joinCode)
-    : null;
   let wisdomCounter = 0;
 
   function gnomeHeaders(extra: Record<string, string> = {}): Headers {
@@ -233,6 +259,21 @@ export function createServerHandler(
     return publicJson(hint ? { error, hint } : { error }, status);
   }
 
+  function html(
+    body: string | Uint8Array<ArrayBuffer>,
+    extra: Record<string, string> = {},
+    status = 200,
+  ) {
+    return new Response(body, {
+      status,
+      headers: gnomeHeaders({
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-cache",
+        ...extra,
+      }),
+    });
+  }
+
   /** 410 for a game whose files have been deleted under the retention rule. */
   function gone(gameId: string): Response {
     return apiError(
@@ -241,6 +282,17 @@ export function createServerHandler(
       `The archive only keeps the last ${store.retainRounds} rounds (round ${store.oldestRetainedRound} on, plus the backlog). ` +
         "Collect games as they finish: GET /api/archive?after=<cursor>.",
     );
+  }
+
+  /**
+   * The person logged in, by normalized email: only behind the login proxy, and
+   * only outside `/api`. The proxy requires a login for every page outside
+   * `/api` and sets the header there itself; `/api` it lets through for the
+   * agents, so a header there may be anyone's.
+   */
+  function trustedEmail(req: Request): string | null {
+    if (!behindProxy || new URL(req.url).pathname.startsWith("/api")) return null;
+    return normalizeEmail(loggedInEmail(req));
   }
 
   /** The team a request's bearer token belongs to, or null without a valid one. */
@@ -255,7 +307,7 @@ export function createServerHandler(
       return apiError(
         401,
         "missing bearer token",
-        "Pass `Authorization: Bearer <your-team-token>`.",
+        "Pass `Authorization: Bearer <your-team-token>`. A member of the team finds the token on the Your Team page, /team.",
       );
     }
     const team = await store.authenticateTeam(token);
@@ -263,7 +315,7 @@ export function createServerHandler(
       return apiError(
         401,
         "unknown team token",
-        "Check that your Authorization Bearer token matches the one given to your team.",
+        "The token may have been replaced, or the team may have ended. A member of the team finds the current token on the Your Team page, /team.",
       );
     }
     return team;
@@ -294,30 +346,42 @@ export function createServerHandler(
     return null;
   }
 
-  /** The clans a team played in a game: one, or none if it did not play. */
-  function seatsOf(teams: readonly string[], team: string): number[] {
-    return teams.flatMap((t, c) => (t === team ? [c] : []));
+  /** Reads a small JSON body. A Response if it is too big or not JSON. */
+  async function readJson(req: Request, example: string, max = MAX_SMALL_BODY_BYTES) {
+    const read = await readBoundedText(req, max, "request body");
+    if (!read.ok) return apiError(read.status, read.error, `Send \`${example}\`.`);
+    try {
+      const body = JSON.parse(read.text);
+      if (body === null || typeof body !== "object" || Array.isArray(body)) throw new Error();
+      return body as Record<string, unknown>;
+    } catch {
+      return apiError(400, "invalid JSON body", `Send \`${example}\`.`);
+    }
   }
 
-  /** The clan a team played in an archived game, or null. */
-  function clanOf(gameId: string, team: string): number | null {
+  /** The seats a team's clans played in a game: one, or none if it did not play. */
+  function teamSeats(summary: GameSummary, team: string): number[] {
+    return summary.clans.flatMap((c, seat) =>
+      !summary.referenceSeats[seat] && store.getClan(c.id)?.team === team ? [seat] : []
+    );
+  }
+
+  /** The seat a team's clan played in an archived game, or null. */
+  function seatOf(gameId: string, team: string): number | null {
     const summary = store.getGameSummary(gameId);
-    return summary ? seatsOf(summary.teams, team)[0] ?? null : null;
+    return summary ? teamSeats(summary, team)[0] ?? null : null;
   }
 
-  /** What a team needs to know before it tries to register itself. */
-  function registrationStatus() {
-    return {
-      open: selfRegistration !== undefined && !coordinator.frozen &&
-        store.teamNames().length < selfRegistration.maxTeams,
-      joinCodeRequired: joinCodeHashPromise !== null,
-      maxTeams: selfRegistration?.maxTeams ?? null,
-    };
+  /** Whether the request may see a clan's own error messages: its team's token, or a member's login. */
+  async function seesErrorsOf(req: Request, clanTeam: string): Promise<boolean> {
+    if ((await optionalTeam(req)) === clanTeam) return true;
+    const email = trustedEmail(req);
+    return email !== null && store.teamOfMember(email) === clanTeam;
   }
 
   function buildLadder(): LadderSnapshot {
     const rounds = store.allRounds();
-    const { roundsIncluded, standings } = computeLadder(rounds, store.ladderTeams(), windowRounds);
+    const { roundsIncluded, standings } = computeLadder(rounds, store.ladderClans(), windowRounds);
     const latest = store.latestRound();
     return {
       currentRound: store.currentRound,
@@ -333,25 +397,27 @@ export function createServerHandler(
   }
 
   /**
-   * What the clan page shows about a team: its ladder row and its rounds, from
-   * the round summaries, which are kept all event. Nothing here is private.
+   * What the clan page shows about a clan: who it is, its ladder row and its
+   * rounds, from the round summaries, which are kept all event. Nothing here
+   * is private.
    */
-  function buildTeamProfile(team: string): TeamProfile {
-    const info = store.ladderTeams().find((t) => t.name === team)!;
+  function buildClanProfile(id: string): ClanProfile {
+    const clan = store.getClan(id)!;
     const ladder = buildLadder();
-    const played: TeamProfile["rounds"] = [];
+    const played: ClanProfile["rounds"] = [];
     for (const round of store.allRounds()) {
-      const summary = round.teams.find((t) => !t.isReference && t.team === team);
+      const summary = round.clans.find((t) => !t.isReference && t.clan === id);
       if (!summary) continue;
       played.push({
         round: round.round,
         finishedAt: round.finishedAt,
         retained: !store.isRoundExpired(round.round),
         ...summary,
-        games: round.games.filter((g) => g.teams.includes(team)).map((g) => ({
+        games: round.games.filter((g) => g.clans.some((c) => c.id === id)).map((g) => ({
           gameId: g.id,
           game: g.game ?? null,
-          seat: g.teams.indexOf(team),
+          seat: g.clans.findIndex((c) => c.id === id),
+          clans: g.clans,
           teams: g.teams,
           versions: g.versions,
           stashes: g.stashes,
@@ -359,15 +425,50 @@ export function createServerHandler(
         })),
       });
     }
+    const subs = store.clanSubmissions(id)!;
     return {
-      team,
-      activeVersion: info.activeVersion,
-      lastUploadAt: info.lastUploadAt,
-      ladder: ladder.standings.find((row) => row.team === team) ?? null,
-      teamsOnLadder: ladder.standings.length,
+      id: clan.id,
+      name: clan.name,
+      slug: clan.slug,
+      status: clan.status,
+      createdAt: clan.createdAt,
+      endedAt: clan.endedAt ?? null,
+      oldSlugs: clan.oldSlugs,
+      team: store.teamName(clan.team),
+      activeVersion: subs.active.version,
+      lastUploadAt: subs.active.uploadedAt,
+      versions: subs.history.map((v) => ({
+        version: v.version,
+        uploadedAt: v.uploadedAt,
+        models: v.models,
+      })),
+      ladder: ladder.standings.find((row) => row.clan === id) ?? null,
+      clansOnLadder: ladder.standings.length,
       currentRound: store.currentRound,
       roundsPlayed: played.length,
       rounds: played.slice(-PROFILE_ROUNDS).reverse(),
+    };
+  }
+
+  /** The team as `GET /api/team` gives it to the team's agent. */
+  function teamDocument(team: string) {
+    const view = store.teamView(team)!;
+    const active = store.activeClanOf(team);
+    return {
+      team: { id: view.id, name: view.name },
+      members: view.members.map((m) => ({ email: m.email, name: m.name, joinedAt: m.joinedAt })),
+      invitations: view.invitations,
+      clan: active,
+      clans: store.clansOf(team),
+      teamPage: "/team",
+      clanPage: active ? `/clans/${active.slug}` : null,
+      currentRound: store.currentRound,
+      nextRoundAt: coordinator.nextRoundAt,
+      frozen: coordinator.frozen,
+      ...(active ? {} : {
+        hint:
+          'The team has no active clan. Create one: POST /api/clan with {"name": "...", "source": "<the TypeScript>", "models": [...]}.',
+      }),
     };
   }
 
@@ -381,8 +482,12 @@ export function createServerHandler(
         roundInProgress: coordinator.roundInProgress,
         nextRoundAt: coordinator.nextRoundAt,
         frozen: coordinator.frozen,
-        teams: store.teamNames().length,
-        registration: registrationStatus(),
+        clans: store.ladderClans().length,
+        teams: behindProxy
+          ? "made on the Your Team page (/team) by a logged-in person"
+          : selfRegistration
+          ? 'POST /api/teams with {"name": "..."} (this server has no login in front of it)'
+          : "given by the organizer",
         nextGame: store.nextGameNumber,
         archivedGames: store.archiveSize,
         retainRounds: store.retainRounds,
@@ -394,41 +499,55 @@ export function createServerHandler(
         rootPage:
           "GET /  (a list of the pages, for people; this index for a caller that asks for JSON)",
         lobby: "GET /live  (the ladder)",
-        clanPage: "GET /teams/:team",
-        yourClanPage:
-          "GET /clan  (sends a logged-in person on to their team's clan page, or lets them join their team with its token)",
+        clanPage: "GET /clans/:clan  (a clan's page, by its dashed name or id)",
+        yourTeamPage:
+          "GET /team  (for a logged-in person: their team, its members, its token and its clans; or the forms to create or join one)",
         aboutPage: "GET /about  (the game, the setup and the rules in short, for people)",
         health: "GET /api/health",
-        ladder: "GET /api/ladder",
+        ladder: "GET /api/ladder  (the active clans, ranked by points per game)",
         rounds: "GET /api/rounds",
         latestRound: "GET /api/rounds/latest",
         roundDetail: "GET /api/rounds/:round",
-        teamRoundFeedback:
-          "GET /api/rounds/:round/teams/:team  (points, rank, stash per game; error messages only with that team's Bearer token)",
-        teamProfile: "GET /api/teams/:team  (ladder row and every round's points, stash and games)",
+        clanRoundFeedback:
+          "GET /api/rounds/:round/clans/:clan  (points, rank, stash per game; error messages only with the clan's team's Bearer token)",
+        clanProfile:
+          "GET /api/clans/:clan  (by dashed name or id: who it is, its versions, its ladder row and every round's points, stash and games)",
         gameSummary: "GET /api/games/:id",
         gameReplay: "GET /api/games/:id/replay  (the organizer's admin token only)",
         gameFeedback: "GET /api/games/:id/feedback",
         gameViewer: "GET /games/:id/",
-        registerTeam: joinCodeHashPromise
-          ? 'POST /api/teams  (JSON body {"name": "your-team", "code": "<join code>"}, answers with your token)'
-          : 'POST /api/teams  (JSON body {"name": "your-team"}, answers with your token)',
+        ...(selfRegistration
+          ? {
+            registerTeam:
+              'POST /api/teams  (JSON body {"name": "your-team"}, answers with your token; only on a server without the login)',
+          }
+          : {}),
         archive:
-          "GET /api/archive?after=<cursor>&limit=<n>  (finished games, oldest first, page by page; with your Bearer token, each game says which clan you played, or null)",
+          "GET /api/archive?after=<cursor>&limit=<n>  (finished games, oldest first, page by page; with your Bearer token, each game says which clan number your team played, or null)",
         archiveGame:
           "GET /api/archive/games/:id.ndjson  (Authorization: Bearer <token>; one line of JSON per raw fact of a game your team played, with only your own clan's orders, positions and events; the backlog, round 0, is open to all in full)",
-        archiveRoster: "GET /api/archive/games/:id/roster  (which team played which clan number)",
-        myProfile: "GET /api/me  (Authorization: Bearer <token>)",
-        myClanMeta: "GET /api/clan  (Authorization: Bearer <token>)",
-        myClanSource: "GET /api/clan?source=1  (Authorization: Bearer <token>)",
-        uploadClan: "PUT /api/clan  (Authorization: Bearer <token>, raw TypeScript body)",
-        dryRunCheck: "POST /api/clan/check  (Authorization: Bearer <token>, raw TypeScript body)",
+        archiveRoster:
+          "GET /api/archive/games/:id/roster  (which clan, by id and name, and which team played which clan number)",
+        myTeam:
+          "GET /api/team  (Authorization: Bearer <token>; your team, its members and invitations, and its active clan or none)",
         members:
-          "GET /api/clan/members  (Authorization: Bearer <token>; the people on your team, by login email)",
-        addMember:
-          'POST /api/clan/members  (Authorization: Bearer <token>, JSON body {"email": "anna@example.com"})',
+          "GET /api/team/members  (Authorization: Bearer <token>; the people on your team and the people invited, by login email)",
+        inviteMember:
+          'POST /api/team/members  (Authorization: Bearer <token>, JSON body {"email": "anna@example.com"}; an invitation, which the person accepts on their Your Team page)',
         removeMember:
-          'DELETE /api/clan/members  (Authorization: Bearer <token>, JSON body {"email": "anna@example.com"})',
+          'DELETE /api/team/members  (Authorization: Bearer <token>, JSON body {"email": "anna@example.com"}; withdraws an invitation or takes a member off, but never the last one)',
+        myClanMeta:
+          "GET /api/clan  (Authorization: Bearer <token>; your active clan and its versions)",
+        myClanSource: "GET /api/clan?source=1  (Authorization: Bearer <token>)",
+        createClan:
+          'POST /api/clan  (Authorization: Bearer <token>, JSON body {"name": "Laundry Lords", "source": "<TypeScript>", "models": ["model-a"]}; creates your team\'s clan with its first version)',
+        uploadClan:
+          "PUT /api/clan  (Authorization: Bearer <token>, raw TypeScript body, header X-Models: model-a, model-b; a new version of your active clan)",
+        renameClan:
+          'PATCH /api/clan  (Authorization: Bearer <token>, JSON body {"name": "New Name"}; old dashed names stay yours and lead to the clan\'s page)',
+        retireClan:
+          "DELETE /api/clan  (Authorization: Bearer <token>; your clan stops playing from the next round, keeps its games and page, and your team can create a new one)",
+        dryRunCheck: "POST /api/clan/check  (Authorization: Bearer <token>, raw TypeScript body)",
       },
       archive: {
         retention:
@@ -448,12 +567,15 @@ export function createServerHandler(
     };
   }
 
+  /** `POST /api/teams` on a server without the login: a team with a name and no members. */
   async function handleSelfRegistration(req: Request): Promise<Response> {
     if (!selfRegistration) {
       return apiError(
         403,
-        "teams cannot register themselves on this server",
-        "Ask the organizer for a team name and token.",
+        "teams are not registered through the API on this server",
+        behindProxy
+          ? "A person creates the team on the Your Team page, /team, and finds its token there."
+          : "Ask the organizer for a token.",
       );
     }
     if (coordinator.frozen) {
@@ -463,90 +585,43 @@ export function createServerHandler(
         "The burrows are sealed! No new teams until the organizer unfreezes submissions.",
       );
     }
-
-    const example = joinCodeHashPromise
-      ? '{"name": "your-team", "code": "<join code>"}'
-      : '{"name": "your-team"}';
-    const read = await readBoundedText(req, MAX_REGISTRATION_BYTES, "registration");
-    if (!read.ok) return apiError(read.status, read.error, `Send \`${example}\`.`);
-    let body: unknown;
-    try {
-      body = JSON.parse(read.text);
-    } catch {
-      return apiError(400, "invalid JSON body", `Send \`${example}\`.`);
-    }
-    const { name, code } = (body ?? {}) as { name?: unknown; code?: unknown };
-
-    if (joinCodeHashPromise) {
-      const given = await sha256Hex(typeof code === "string" ? code : "");
-      if (!constantTimeEqual(given, await joinCodeHashPromise)) {
-        return apiError(
-          403,
-          "wrong or missing join code",
-          `Send \`${example}\`. The organizer has the join code.`,
-        );
-      }
-    }
-    if (typeof name !== "string" || !isValidTeamName(name)) {
+    const example = '{"name": "your-team"}';
+    const body = await readJson(req, example);
+    if (body instanceof Response) return body;
+    const name = cleanName(body.name);
+    if (name === null) {
       return apiError(
         400,
         "invalid team name",
-        `Send \`${example}\`. A name is 1-32 lowercase letters, digits, - or _, and starts with a letter or digit.`,
+        `Send \`${example}\`. A name is 1 to ${MAX_NAME_LENGTH} characters with at least one letter or digit.`,
       );
     }
-    if (name.startsWith(RESERVED_TEAM_PREFIX)) {
-      return apiError(
-        400,
-        `team names starting with "${RESERVED_TEAM_PREFIX}" are reserved`,
-        "Pick another name.",
-      );
+    const made = await store.createTeam({ givenName: name });
+    if (made === "taken") {
+      return apiError(409, `a team called "${name}" exists`, "Pick another name.");
     }
-
-    const token = newTeamToken();
-    const outcome = await store.claimTeam({ name, token }, selfRegistration.maxTeams);
-    if (outcome === "taken") {
-      return apiError(
-        409,
-        `team name "${name}" is taken`,
-        "Pick another name. If it is your team and the token is lost, ask the organizer for a new one.",
-      );
-    }
-    if (outcome === "full") {
-      return apiError(
-        403,
-        `the server is full: all ${selfRegistration.maxTeams} team places are taken`,
-        "Ask the organizer to make room.",
-      );
-    }
-
-    const activeFromRound = store.nextRoundNumber;
+    if (made === "on-a-team") throw new Error("unreachable");
     return json(
       {
-        team: name,
-        token,
-        activeVersion: store.teamSubmissions(name)!.active.version,
-        activeFromRound,
-        message:
-          `Welcome, ${name}! Keep the token safe: it is shown this once and cannot be read back. ` +
-          `Your clan starts as the starter clan and plays from round ${activeFromRound}. ` +
-          "Send the token as `Authorization: Bearer <token>` to upload your own.",
+        team: { id: made.id, name },
+        token: await store.tokenFor(made.id),
+        message: `Welcome, ${name}! Keep the token: it is the key to your team. ` +
+          'Now create your clan: POST /api/clan with {"name": "...", "source": "<TypeScript>"}.',
       },
       201,
     );
   }
 
-  async function handlePreflightAndUpload(
-    req: Request,
+  /**
+   * Runs the sandboxed turn-1 preflight on a source, one at a time per team.
+   * Answers the preflight, or a Response if the source is not even worth trying.
+   */
+  async function preflightSource(
     team: string,
-    save: boolean,
+    source: string,
+    clan: { id: string; name: string } | undefined,
+    run: (preflight: Awaited<ReturnType<typeof runPreflight>>) => Promise<Response>,
   ): Promise<Response> {
-    if (save && coordinator.frozen) {
-      return apiError(
-        423,
-        "clans are frozen for the final",
-        "The burrows are sealed! No more uploads until the organizer unfreezes submissions.",
-      );
-    }
     if (inFlightPreflight.has(team)) {
       return apiError(
         429,
@@ -554,63 +629,344 @@ export function createServerHandler(
         "Hold your gnomes! Wait for your previous upload or check request to finish.",
       );
     }
-
-    const read = await readBoundedText(req, maxUploadBytes);
-    if (!read.ok) {
-      return apiError(read.status, read.error, "Keep your single-file clan under 256 KB.");
+    if (new TextEncoder().encode(source).byteLength > maxUploadBytes) {
+      return apiError(
+        413,
+        `clan file is too large (limit is ${maxUploadBytes} bytes)`,
+        "Keep your single-file clan under 256 KB.",
+      );
     }
-    const source = read.text;
     if (source.trim().length === 0) {
       return apiError(
         400,
-        "empty clan upload",
-        "Send the raw TypeScript source of your clan in the request body (e.g. `curl --data-binary @clan.ts`).",
+        "empty clan source",
+        "Send the TypeScript source of your clan (e.g. `curl --data-binary @clan.ts`).",
       );
     }
-
     inFlightPreflight.add(team);
     try {
       const preflight = await store.withTempClanFile(
         source,
-        (path) => runPreflight(path, config, budget, { team }),
+        (path) => runPreflight(path, config, budget, { team: store.teamName(team), clan }),
       );
-
-      if (!preflight.ok) {
-        const current = store.teamSubmissions(team);
-        return json(
-          {
-            error: preflight.error ?? "clan failed preflight",
-            hint: preflight.hint,
-            preflight,
-            keptVersion: current?.active.version ?? 0,
-          },
-          422,
-        );
-      }
-
-      if (!save) {
-        return json({
-          team,
-          ok: true,
-          saved: false,
-          bytes: new TextEncoder().encode(source).byteLength,
-          preflight,
-          message: "Preflight passed! Your gnomes are ready to march when you PUT /api/clan.",
-        });
-      }
-
-      const submission = await store.saveSubmission(team, source, preflight);
-      const activeFromRound = store.nextRoundNumber;
-      return json({
-        team,
-        activeFromRound,
-        submission,
-        message:
-          `Clan v${submission.version} passed preflight in ${preflight.ms} ms and is queued for round ${activeFromRound}!`,
-      });
+      return await run(preflight);
     } finally {
       inFlightPreflight.delete(team);
     }
+  }
+
+  function preflightFailed(preflight: Awaited<ReturnType<typeof runPreflight>>, kept: unknown) {
+    return json(
+      {
+        error: preflight.error ?? "clan failed preflight",
+        hint: preflight.hint,
+        preflight,
+        ...(kept === undefined ? {} : { keptVersion: kept }),
+      },
+      422,
+    );
+  }
+
+  function frozenUploads(): Response {
+    return apiError(
+      423,
+      "clans are frozen for the final",
+      "The burrows are sealed! No more uploads until the organizer unfreezes submissions.",
+    );
+  }
+
+  function noClan(team: string): Response {
+    const retired = store.clansOf(team).length > 0;
+    return apiError(
+      404,
+      "your team has no active clan",
+      retired
+        ? 'Its clans are retired or abandoned. Create a new one: POST /api/clan with {"name": "...", "source": "<TypeScript>"}.'
+        : 'Create one first: POST /api/clan with {"name": "...", "source": "<TypeScript>", "models": [...]}.',
+    );
+  }
+
+  /** Why a display name cannot be a clan's, as a 400, or null if it can. */
+  function badName(name: string | null): Response | null {
+    if (name === null) return apiError(400, "invalid clan name", NAME_HINT);
+    const problem = slugProblem(dashedName(name));
+    return problem
+      ? apiError(400, `the name "${name}" cannot be used: ${problem}`, NAME_HINT)
+      : null;
+  }
+
+  function nameTaken(name: string): Response {
+    return apiError(
+      409,
+      `the name "${name}" is taken`,
+      `Another clan has or had the dashed name ${
+        dashedName(name)
+      }, and names are never handed on. Pick another name.`,
+    );
+  }
+
+  async function handleCreateClan(req: Request, team: string): Promise<Response> {
+    if (coordinator.frozen) return frozenUploads();
+    const example = '{"name": "Laundry Lords", "source": "<TypeScript>", "models": ["model-a"]}';
+    const body = await readJson(req, example, maxUploadBytes * 2 + MAX_SMALL_BODY_BYTES);
+    if (body instanceof Response) return body;
+    const name = cleanName(body.name);
+    const bad = badName(name);
+    if (bad) return bad;
+    if (typeof body.source !== "string") {
+      return apiError(400, "the body needs the clan's source", `Send \`${example}\`.`);
+    }
+    const models = parseModels(body.models);
+    if (models === null) return apiError(400, "invalid models", MODELS_HINT);
+    const active = store.activeClanOf(team);
+    if (active) {
+      return apiError(
+        409,
+        `your team already has an active clan, "${active.name}"`,
+        "Upload a new version with PUT /api/clan. A team has one active clan; it retires it with DELETE /api/clan, and only when the team asks for that.",
+      );
+    }
+    if (!store.slugFree(dashedName(name!))) return nameTaken(name!);
+
+    return await preflightSource(team, body.source, { id: "", name: name! }, async (preflight) => {
+      if (!preflight.ok) return preflightFailed(preflight, undefined);
+      const made = await store.createClan(team, name!, body.source as string, preflight, models);
+      if (made === "active") {
+        return apiError(409, "your team already has an active clan", "Upload with PUT /api/clan.");
+      }
+      if (made === "taken") return nameTaken(name!);
+      if (made === "no-team") return apiError(401, "unknown team token");
+      const activeFromRound = store.nextRoundNumber;
+      return json(
+        {
+          clan: made.clan,
+          clanPage: `/clans/${made.clan.slug}`,
+          activeFromRound,
+          submission: made.submission,
+          message:
+            `${made.clan.name} is created, v${made.submission.version} passed preflight in ${preflight.ms} ms, and it plays from round ${activeFromRound}!`,
+        },
+        201,
+      );
+    });
+  }
+
+  async function handleUpload(req: Request, team: string, save: boolean): Promise<Response> {
+    const active = store.activeClanOf(team);
+    if (save) {
+      if (coordinator.frozen) return frozenUploads();
+      if (!active) return noClan(team);
+    }
+    const models = parseModels(req.headers.get(MODELS_HEADER));
+    if (save && models === null) return apiError(400, "invalid X-Models header", MODELS_HINT);
+    const read = await readBoundedText(req, maxUploadBytes);
+    if (!read.ok) {
+      return apiError(read.status, read.error, "Keep your single-file clan under 256 KB.");
+    }
+    const clan = active ? { id: active.id, name: active.name } : undefined;
+    return await preflightSource(team, read.text, clan, async (preflight) => {
+      if (!preflight.ok) {
+        return preflightFailed(
+          preflight,
+          active ? store.clanSubmissions(active.id)?.active.version ?? null : undefined,
+        );
+      }
+      if (!save) {
+        return json({
+          ok: true,
+          saved: false,
+          bytes: new TextEncoder().encode(read.text).byteLength,
+          preflight,
+          message: active
+            ? "Preflight passed! Your gnomes are ready to march when you PUT /api/clan."
+            : "Preflight passed! Create your clan with it: POST /api/clan.",
+        });
+      }
+      // The clan may have been retired while the preflight ran.
+      const still = store.activeClanOf(team);
+      if (!still || still.id !== active!.id) return noClan(team);
+      const submission = await store.saveSubmission(active!.id, read.text, preflight, models!);
+      const activeFromRound = store.nextRoundNumber;
+      return json({
+        clan: still,
+        activeFromRound,
+        submission,
+        message:
+          `${still.name} v${submission.version} passed preflight in ${preflight.ms} ms and is queued for round ${activeFromRound}!`,
+      });
+    });
+  }
+
+  async function handleRename(req: Request, clanId: string): Promise<Response> {
+    const body = await readJson(req, '{"name": "New Name"}');
+    if (body instanceof Response) return body;
+    const name = cleanName(body.name);
+    const bad = badName(name);
+    if (bad) return bad;
+    const renamed = await store.renameClan(clanId, name!);
+    if (renamed === "taken") return nameTaken(name!);
+    if (renamed === "no-clan") return apiError(404, "no such clan");
+    return json({
+      clan: renamed,
+      clanPage: `/clans/${renamed.slug}`,
+      oldSlugs: store.getClan(clanId)!.oldSlugs,
+      message:
+        `The clan is renamed "${renamed.name}". Games already played keep the name they started with.`,
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // The Your Team page
+  // ---------------------------------------------------------------------------
+
+  async function yourTeamPage(
+    email: string | null,
+    extra: { note?: YourTeamNote | null; problem?: string | null; status?: number } = {},
+  ): Promise<Response> {
+    const team = email ? store.teamOfMember(email) : null;
+    const body = await renderYourTeam({
+      behindProxy,
+      email,
+      store,
+      team,
+      token: team ? await store.tokenFor(team) : null,
+      note: extra.note ?? null,
+      problem: extra.problem ?? null,
+    });
+    return html(body, {
+      // The page is one person's, so no cache may keep it for another.
+      "cache-control": "no-store",
+      "content-security-policy": YOUR_TEAM_CSP,
+    }, extra.status ?? 200);
+  }
+
+  /** After a form that changed something: back to the page, with a note of what happened. */
+  function seeTeamPage(note: YourTeamNote): Response {
+    return new Response(null, {
+      status: 303,
+      headers: gnomeHeaders({ location: `/team?done=${note}`, "cache-control": "no-store" }),
+    });
+  }
+
+  /** Who a person meant by what they typed: an email address, or one person on the list. */
+  function resolvePerson(typed: string): { email: string } | { problem: string } {
+    const email = normalizeEmail(typed);
+    if (email !== null) return { email };
+    // "Name <email>" as a datalist may fill it in.
+    const inBrackets = /<([^<>]+)>\s*$/.exec(typed);
+    if (inBrackets) {
+      const inner = normalizeEmail(inBrackets[1]);
+      if (inner !== null) return { email: inner };
+    }
+    const found = store.players.search(typed);
+    if (found.length === 1) return { email: found[0].email };
+    if (found.length > 1) {
+      return {
+        problem: `"${typed}" matches ${found.length} people: ${
+          found.slice(0, 5).map((p) => p.name).join(", ")
+        }${found.length > 5 ? " and more" : ""}. Type more of the name, or the email address.`,
+      };
+    }
+    return { problem: `Nobody on the list matches "${typed}". Type their email address instead.` };
+  }
+
+  async function handleYourTeamPost(req: Request): Promise<Response> {
+    // A form on another site cannot send these for the person.
+    const site = req.headers.get("sec-fetch-site");
+    if (site !== null && site !== "same-origin" && site !== "none") {
+      return apiError(403, "this form can only be sent from the Your Team page");
+    }
+    const email = trustedEmail(req);
+    if (email === null) return await yourTeamPage(null, { status: 403 });
+    let form: FormData;
+    try {
+      form = await req.formData();
+    } catch {
+      return await yourTeamPage(email, { problem: "That was not a form.", status: 400 });
+    }
+    const field = (name: string) => String(form.get(name) ?? "").trim();
+    const action = field("action");
+    const team = store.teamOfMember(email);
+    const problem = (text: string, status = 400) => yourTeamPage(email, { problem: text, status });
+
+    if (action === "create") {
+      if (coordinator.frozen) return await problem("Creating teams is closed for the final.", 423);
+      const made = await store.createTeam({ createdBy: email });
+      if (made === "on-a-team") {
+        return await problem("You are on a team already. Leave it first.", 409);
+      }
+      if (made === "taken") throw new Error("unreachable");
+      return seeTeamPage("created");
+    }
+    if (action === "accept" || action === "join-token") {
+      let target: string | null;
+      if (action === "accept") {
+        target = field("team");
+      } else {
+        const token = field("token");
+        target = token ? await store.authenticateTeam(token) : null;
+        if (target === null) {
+          return await problem(
+            "The server does not know that token. A member of the team finds it on their Your Team page.",
+            403,
+          );
+        }
+      }
+      const joined = await store.join(target, email, { byToken: action === "join-token" });
+      if (joined === "on-a-team") {
+        return await problem("You are on a team already. Leave it before you join another.", 409);
+      }
+      if (joined === "no-invitation" || joined === "no-team") {
+        return await problem("That invitation is no longer open.", 404);
+      }
+      if (joined === "full") {
+        return await problem(
+          `That team has ${MAX_TEAM_MEMBERS} people already, which is as many as a team holds.`,
+          403,
+        );
+      }
+      return seeTeamPage("joined");
+    }
+
+    // Everything else is for a member of a team.
+    if (team === null) return await problem("You are not on a team.", 409);
+    if (action === "invite") {
+      const typed = field("who");
+      if (!typed) return await problem("Type a name or an email address to invite.");
+      const who = resolvePerson(typed);
+      if ("problem" in who) return await problem(who.problem);
+      const outcome = await store.invite(team, who.email, email);
+      if (outcome === "member") return await problem(`${who.email} is on the team already.`, 409);
+      if (outcome === "full") {
+        return await problem(
+          `The team has ${MAX_INVITATIONS} open invitations. Withdraw one first.`,
+          403,
+        );
+      }
+      return seeTeamPage("invited");
+    }
+    if (action === "withdraw") {
+      const who = normalizeEmail(field("email"));
+      if (who === null || !(await store.withdrawInvitation(team, who))) {
+        return await problem("There is no such invitation.", 404);
+      }
+      return seeTeamPage("withdrawn");
+    }
+    if (action === "replace-token") {
+      await store.replaceToken(team);
+      return seeTeamPage("token-replaced");
+    }
+    if (action === "leave") {
+      const last = store.teamView(team)!.members.length === 1;
+      if (last && field("confirm") !== "end") {
+        return await problem(
+          "You are the last member. Tick the box to confirm that the team ends when you leave.",
+        );
+      }
+      const outcome = await store.removeMember(team, email, { allowLast: true });
+      return seeTeamPage(outcome === "ended" ? "ended" : "left");
+    }
+    return await problem("The server does not know that form.");
   }
 
   return async (req: Request): Promise<Response> => {
@@ -624,8 +980,8 @@ export function createServerHandler(
         status: 204,
         headers: gnomeHeaders({
           "access-control-allow-origin": "*",
-          "access-control-allow-methods": "GET, HEAD, PUT, POST, DELETE, OPTIONS",
-          "access-control-allow-headers": "Authorization, Content-Type",
+          "access-control-allow-methods": "GET, HEAD, PUT, POST, PATCH, DELETE, OPTIONS",
+          "access-control-allow-headers": "Authorization, Content-Type, X-Models",
         }),
       });
     }
@@ -642,98 +998,44 @@ export function createServerHandler(
       if (isRoot && accept.includes("application/json") && !accept.includes("text/html")) {
         return publicJson(buildApiIndex());
       }
-      const html = await Deno.readFile(isRoot ? ROOT_HTML : LOBBY_HTML);
-      return new Response(html, {
-        headers: gnomeHeaders({
-          "content-type": "text/html; charset=utf-8",
-          "cache-control": "no-cache",
-        }),
-      });
+      return html(await Deno.readFile(isRoot ? ROOT_HTML : LOBBY_HTML));
     }
 
-    // The clan page: one team's standing and round feedback, for its people.
-    const clanPageMatch = /^\/teams\/([^/]+)\/?$/.exec(pathname);
+    // A clan's page: its standing and round feedback, for its people. An old
+    // dashed name, or the clan's id, sends the browser on to the current one.
+    const clanPageMatch = /^\/clans\/([^/]+)\/?$/.exec(pathname);
     if (clanPageMatch) {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
-      const team = clanPageMatch[1];
-      if (!store.hasTeam(team)) {
-        return apiError(404, `team "${team}" not found`, "`GET /api/ladder` lists the teams.");
+      const key = decodeURIComponent(clanPageMatch[1]);
+      const found = store.findClan(key);
+      if (!found) {
+        return apiError(404, `clan "${key}" not found`, "`GET /api/ladder` lists the clans.");
       }
-      const html = await Deno.readFile(CLAN_PAGE_HTML);
-      return new Response(html, {
-        headers: gnomeHeaders({
-          "content-type": "text/html; charset=utf-8",
-          "cache-control": "no-cache",
-        }),
-      });
+      if (found.clan.slug !== key) {
+        return new Response(null, {
+          status: 301,
+          headers: gnomeHeaders({ location: `/clans/${found.clan.slug}${url.search}` }),
+        });
+      }
+      return html(await Deno.readFile(CLAN_PAGE_HTML));
     }
 
-    // The "Your Clan" page: sends a person on to their own team's clan page,
-    // or lets them join their team with its token. See server/your_clan.ts for
-    // what the login email is trusted with.
+    // The Your Team page. See server/your_team.ts for what the login email is
+    // trusted with. `/clan`, its old address, sends the browser on.
     if (pathname === "/clan" || pathname === "/clan/") {
-      const email = normalizeEmail(loggedInEmail(req));
-      const page = async (problem: string | null, status = 200) =>
-        new Response(
-          await renderYourClan({
-            email,
-            team: email ? store.teamOfMember(email) : null,
-            problem,
-          }),
-          {
-            status,
-            headers: gnomeHeaders({
-              "content-type": "text/html; charset=utf-8",
-              // The page is one person's, so no cache may keep it for another.
-              "cache-control": "no-store",
-              "content-security-policy": YOUR_CLAN_CSP,
-            }),
-          },
-        );
-      const goTo = (team: string, status: number) =>
-        new Response(null, {
-          status,
-          headers: gnomeHeaders({
-            location: `/teams/${encodeURIComponent(team)}`,
-            "cache-control": "no-store",
-          }),
-        });
-
+      return new Response(null, {
+        status: 301,
+        headers: gnomeHeaders({ location: "/team" }),
+      });
+    }
+    if (pathname === "/team" || pathname === "/team/") {
       if (method === "GET" || method === "HEAD") {
-        const team = email ? store.teamOfMember(email) : null;
-        // `?join` shows the form to someone who is on a team already.
-        return team !== null && !url.searchParams.has("join") ? goTo(team, 302) : await page(null);
+        const done = url.searchParams.get("done") as YourTeamNote | null;
+        return await yourTeamPage(trustedEmail(req), { note: done });
       }
       if (method !== "POST") return apiError(405, "method not allowed");
-
-      // Joining: the token is the proof, and the login email is the name the
-      // person goes under. A form on another site cannot send it for them.
-      const site = req.headers.get("sec-fetch-site");
-      if (site !== null && site !== "same-origin" && site !== "none") {
-        return apiError(403, "this form can only be sent from the Your Clan page");
-      }
-      if (email === null) return await page(null, 403);
-      let token = "";
-      try {
-        token = String((await req.formData()).get("token") ?? "").trim();
-      } catch {
-        // Not a form: the token stays empty.
-      }
-      const team = token ? await store.authenticateTeam(token) : null;
-      if (team === null) {
-        return await page(
-          "The server does not know that token. It is TOKEN in the team's team.env file.",
-          403,
-        );
-      }
-      const joined = await store.addMember(team, email, { move: true });
-      if (joined === "full") {
-        return await page(
-          `${team} has ${MAX_TEAM_MEMBERS} people already, which is as many as a team holds.`,
-          403,
-        );
-      }
-      return goTo(team, 303);
+      if (!behindProxy) return await yourTeamPage(null, { status: 403 });
+      return await handleYourTeamPost(req);
     }
 
     // Reused sprites for the lobby and clan pages.
@@ -747,20 +1049,19 @@ export function createServerHandler(
     if (pathname === "/welcome") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       const email = loggedInEmail(req);
-      const html = await renderWelcome({
+      const body = await renderWelcome({
         email,
-        selfRegistration: selfRegistration !== undefined,
-        joinCodeRequired: joinCodeHashPromise !== null,
-        joinCode: email !== null ? welcomeJoinCode : null,
+        behindProxy,
+        selfRegistration,
+        team: behindProxy && normalizeEmail(email) !== null
+          ? store.teamOfMember(normalizeEmail(email)!)
+          : null,
       });
-      return new Response(html, {
-        headers: gnomeHeaders({
-          "content-type": "text/html; charset=utf-8",
-          // The page greets one person, so no cache may keep it for another.
-          "cache-control": "no-store",
-          // Nothing on it runs a script or loads anything but the gnome sprite.
-          "content-security-policy": STATIC_PAGE_CSP,
-        }),
+      return html(body, {
+        // The page greets one person, so no cache may keep it for another.
+        "cache-control": "no-store",
+        // Nothing on it runs a script or loads anything but the gnome sprite.
+        "content-security-policy": STATIC_PAGE_CSP,
       });
     }
 
@@ -768,14 +1069,10 @@ export function createServerHandler(
     // Its numbers are the public rules, the ones `GET /api` gives out.
     if (pathname === "/about") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
-      const html = await renderAbout({ rules: publicRules(config), budget, windowRounds });
-      return new Response(html, {
-        headers: gnomeHeaders({
-          "content-type": "text/html; charset=utf-8",
-          "cache-control": "no-cache",
-          // Nothing on it runs a script or loads anything but the gnome sprite.
-          "content-security-policy": STATIC_PAGE_CSP,
-        }),
+      const body = await renderAbout({ rules: publicRules(config), budget, windowRounds });
+      return html(body, {
+        // Nothing on it runs a script or loads anything but the gnome sprite.
+        "content-security-policy": STATIC_PAGE_CSP,
       });
     }
 
@@ -806,7 +1103,7 @@ export function createServerHandler(
     if (pathname === "/api/rounds") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       const rounds = store.allRounds().reverse().map((r) => {
-        const leader = r.teams.find((t) => !t.isReference) ?? r.teams[0] ?? null;
+        const leader = r.clans.find((t) => !t.isReference) ?? r.clans[0] ?? null;
         return {
           round: r.round,
           carryCap: r.carryCap,
@@ -815,7 +1112,9 @@ export function createServerHandler(
           durationMs: r.durationMs,
           featuredGameId: r.featuredGameId,
           gameCount: r.games.length,
-          leader: leader ? { team: leader.team, points: leader.points } : null,
+          leader: leader
+            ? { clan: leader.clan, name: leader.name, team: leader.team, points: leader.points }
+            : null,
         };
       });
       return publicJson({
@@ -826,12 +1125,17 @@ export function createServerHandler(
       });
     }
 
-    // GET /api/rounds/:round and GET /api/rounds/:round/teams/:team
-    const roundTeamMatch = /^\/api\/rounds\/(latest|[0-9]+)\/teams\/([^/]+)$/.exec(pathname);
-    if (roundTeamMatch) {
+    // GET /api/rounds/:round/clans/:clan, and the same for the clan's page at
+    // /clans/:clan/rounds/:round, behind the login, where a member's login shows
+    // the clan's error messages.
+    const roundClanMatch =
+      /^(?:\/api\/rounds\/(latest|[0-9]+)\/clans\/([^/]+)|\/clans\/([^/]+)\/rounds\/(latest|[0-9]+))$/
+        .exec(pathname);
+    if (roundClanMatch) {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
-      const [, roundArg, rawTeam] = roundTeamMatch;
-      const team = decodeURIComponent(rawTeam);
+      const roundArg = roundClanMatch[1] ?? roundClanMatch[4];
+      const rawClan = roundClanMatch[2] ?? roundClanMatch[3];
+      const key = decodeURIComponent(rawClan);
       const round = roundArg === "latest" ? store.latestRound() : store.getRound(Number(roundArg));
       if (!round) {
         return apiError(
@@ -840,12 +1144,15 @@ export function createServerHandler(
           "Check `GET /api/rounds` to see completed rounds.",
         );
       }
-      const teamSummary = round.teams.find((t) => t.team === team);
-      if (!teamSummary) {
+      const clan = store.findClan(key)?.clan ?? null;
+      const clanSummary = clan ? round.clans.find((t) => t.clan === clan.id) : undefined;
+      if (!clan || !clanSummary) {
         return apiError(
           404,
-          `team "${team}" did not play in round ${round.round}`,
-          `Teams in round ${round.round}: ${round.teams.map((t) => t.team).join(", ")}.`,
+          `clan "${key}" did not play in round ${round.round}`,
+          `Clans in round ${round.round}: ${
+            round.clans.filter((t) => !t.isReference).map((t) => t.name).join(", ") || "none"
+          }.`,
         );
       }
       if (store.isRoundExpired(round.round)) {
@@ -856,18 +1163,19 @@ export function createServerHandler(
             "Points stay on the ladder and in GET /api/rounds/:round.",
         );
       }
-      const own = (await optionalTeam(req)) === team;
-      const games: TeamRoundDetail["games"] = [];
+      const own = await seesErrorsOf(req, clan.team);
+      const games: ClanRoundDetail["games"] = [];
       for (const game of round.games) {
-        const seat = game.teams.indexOf(team);
+        const seat = game.clans.findIndex((c) => c.id === clan.id);
         if (seat < 0) continue;
         const doc = await store.readGameFeedback(game.id);
         if (!doc) continue;
-        const fb = doc.clans[seat];
+        const fb = doc.feedback[seat];
         games.push({
           gameId: game.id,
           game: game.game ?? null,
           seat,
+          clans: doc.clans,
           teams: doc.teams,
           versions: doc.versions,
           feedback: own ? fb : publicFeedback(fb),
@@ -875,16 +1183,16 @@ export function createServerHandler(
           viewerUrl: `/games/${game.id}/?view=${seat + 1}`,
         });
       }
-      const detail: TeamRoundDetail & { errorsShown: boolean; hint?: string } = {
+      const detail: ClanRoundDetail & { errorsShown: boolean; hint?: string } = {
         round: round.round,
-        summary: teamSummary,
+        summary: clanSummary,
         games,
         errorsShown: own,
         ...(own ? {} : {
           hint: "Send your team's `Authorization: Bearer <token>` to see your own error messages.",
         }),
       };
-      return publicJson(detail);
+      return json(detail, 200, { "access-control-allow-origin": "*", vary: "authorization" });
     }
 
     const roundMatch = /^\/api\/rounds\/(latest|[0-9]+)$/.exec(pathname);
@@ -944,7 +1252,7 @@ export function createServerHandler(
       if (sub === "feedback") {
         const doc = await store.readGameFeedback(gameId);
         if (!doc) return apiError(404, `feedback for "${gameId}" not found`);
-        return publicJson({ ...doc, clans: doc.clans.map(publicFeedback) }, 200, immutable);
+        return publicJson({ ...doc, feedback: doc.feedback.map(publicFeedback) }, 200, immutable);
       }
     }
 
@@ -978,7 +1286,7 @@ export function createServerHandler(
           game: e.game,
           round: e.round,
           finishedAt: e.finishedAt,
-          ...(team === null ? {} : { clan: clanOf(e.id, team) }),
+          ...(team === null ? {} : { clan: seatOf(e.id, team) }),
           events: `/api/archive/games/${e.id}.ndjson`,
           roster: `/api/archive/games/${e.id}/roster`,
         })),
@@ -1013,7 +1321,7 @@ export function createServerHandler(
         if (summary?.round !== 0 && !(await isAdmin(req))) {
           const team = await requireTeam(req);
           if (team instanceof Response) return team;
-          clans = summary ? seatsOf(summary.teams, team) : [];
+          clans = summary ? teamSeats(summary, team) : [];
           if (clans.length === 0) {
             return apiError(
               403,
@@ -1082,6 +1390,7 @@ export function createServerHandler(
         const feed = new GameFeed({
           map: replay.map,
           teams: replay.teams,
+          clans: replay.clans,
           config: replay.config,
         });
         for (const frame of frames) feed.push(frame);
@@ -1094,66 +1403,70 @@ export function createServerHandler(
       return apiError(404, "viewer asset not found");
     }
 
-    // GET /api/teams/:team
-    const teamMatch = /^\/api\/teams\/([^/]+)$/.exec(pathname);
-    if (teamMatch) {
+    // GET /api/clans/:clan, by dashed name (current or old) or id, and the same
+    // for the clan's page at /clans/:clan/profile, behind the login, where it
+    // also says whether the person asking is on the clan's team.
+    const clanMatch = /^(?:\/api\/clans\/([^/]+)|\/clans\/([^/]+)\/profile)$/.exec(pathname);
+    if (clanMatch) {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
-      const team = teamMatch[1];
-      if (!store.hasTeam(team)) {
-        return apiError(404, `team "${team}" not found`, "`GET /api/ladder` lists the teams.");
+      const key = decodeURIComponent(clanMatch[1] ?? clanMatch[2]);
+      const found = store.findClan(key);
+      if (!found) {
+        return apiError(404, `clan "${key}" not found`, "`GET /api/ladder` lists the clans.");
       }
-      return publicJson(buildTeamProfile(team));
+      const email = trustedEmail(req);
+      return json(
+        {
+          ...buildClanProfile(found.clan.id),
+          // Who is asking, for the page: whether it shows the team's error messages to members,
+          // or asks for the token instead.
+          loginProxy: behindProxy,
+          member: email !== null && store.teamOfMember(email) === found.clan.team,
+        },
+        200,
+        { "access-control-allow-origin": "*" },
+      );
     }
 
-    // Self-registration: the one write that needs no token.
+    // Registering a team through the API: only on a server without the login.
     if (pathname === "/api/teams") {
       if (method !== "POST") {
         return apiError(
           405,
           "method not allowed",
-          "Use `POST /api/teams` to register a team. `GET /api/ladder` lists the teams.",
+          "Use `POST /api/teams` to register a team. `GET /api/ladder` lists the clans.",
         );
       }
       return await handleSelfRegistration(req);
     }
 
     // Authenticated team endpoints
-    if (pathname === "/api/me") {
+    if (pathname === "/api/team") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       const team = await requireTeam(req);
       if (team instanceof Response) return team;
-      const subs = store.teamSubmissions(team)!;
-      const latest = store.latestRound();
-      const latestTeam = latest?.teams.find((t) => t.team === team) ?? null;
-      return json({
-        team,
-        currentRound: store.currentRound,
-        carryCap: config.carryCap,
-        roundInProgress: coordinator.roundInProgress,
-        nextRoundAt: coordinator.nextRoundAt,
-        frozen: coordinator.frozen,
-        submission: subs.active,
-        history: subs.history,
-        latestRound: latest && latestTeam ? { round: latest.round, ...latestTeam } : null,
-      });
+      return json(teamDocument(team));
     }
 
-    // The people on a team, by login email, for the team's agent to list, add
-    // to and take from. "Your Clan" on the site leads a member to the clan page.
-    if (pathname === "/api/clan/members") {
+    // The people on a team, by login email, and the people invited. The agent
+    // invites; the person joins on their own Your Team page.
+    if (pathname === "/api/team/members") {
       const team = await requireTeam(req);
       if (team instanceof Response) return team;
-      if (method === "GET" || method === "HEAD") {
-        return json({ team, members: store.membersOf(team), maxMembers: MAX_TEAM_MEMBERS });
-      }
+      const listing = () => {
+        const view = store.teamView(team)!;
+        return {
+          team: { id: view.id, name: view.name },
+          members: view.members.map((m) => ({ email: m.email, name: m.name })),
+          invitations: view.invitations,
+          maxMembers: MAX_TEAM_MEMBERS,
+        };
+      };
+      if (method === "GET" || method === "HEAD") return json(listing());
       if (method !== "POST" && method !== "DELETE") return apiError(405, "method not allowed");
-      let body: { email?: unknown } | null = null;
-      try {
-        body = await req.json();
-      } catch {
-        // Not JSON: there is no email in it.
-      }
-      const email = normalizeEmail(body?.email);
+      const body = await readJson(req, '{"email": "anna@example.com"}');
+      if (body instanceof Response) return body;
+      const email = normalizeEmail(body.email);
       if (email === null) {
         return apiError(
           400,
@@ -1162,32 +1475,52 @@ export function createServerHandler(
         );
       }
       if (method === "DELETE") {
-        if (!await store.removeMember(team, email)) {
-          return apiError(404, `${email} is not on team "${team}"`);
+        if (await store.withdrawInvitation(team, email)) {
+          return json({ email, withdrawn: true, ...listing() });
         }
-        return json({ team, email, removed: true, members: store.membersOf(team) });
+        const removed = await store.removeMember(team, email, { allowLast: false });
+        if (removed === "last") {
+          return apiError(
+            409,
+            `${email} is the team's last member`,
+            "The last member stays: only they can leave, on their Your Team page, and that ends the team.",
+          );
+        }
+        if (removed === "not-a-member") {
+          return apiError(404, `${email} is neither on the team nor invited`);
+        }
+        return json({ email, removed: true, ...listing() });
       }
-      const added = await store.addMember(team, email);
-      if (added === "elsewhere") {
+      const outcome = await store.invite(team, email, null);
+      if (outcome === "full") {
         return apiError(
-          409,
-          `${email} is on another team`,
-          "Only the person can change team: they open Your Clan on the site and enter this team's token.",
+          403,
+          `the team has ${MAX_INVITATIONS} open invitations, which is the most`,
+          "Withdraw one with DELETE /api/team/members first.",
         );
       }
-      if (added === "full") {
-        return apiError(403, `team "${team}" has ${MAX_TEAM_MEMBERS} people, which is the most`);
-      }
-      return json({ team, email, added: added.added, members: store.membersOf(team) });
+      if (outcome === "member") return json({ email, member: true, ...listing() });
+      return json({
+        email,
+        invited: true,
+        ...listing(),
+        message:
+          `${email} is invited. They join by pressing Join on their own Your Team page, /team, after they log in. ` +
+          "Someone on another team leaves it first.",
+      });
     }
 
     if (pathname === "/api/clan") {
       const team = await requireTeam(req);
       if (team instanceof Response) return team;
+      if (method === "POST") return await handleCreateClan(req, team);
+      if (method === "PUT") return await handleUpload(req, team, true);
+      const active = store.activeClanOf(team);
       if (method === "GET" || method === "HEAD") {
+        if (!active) return noClan(team);
         const wantSource = url.searchParams.get("source");
         if (wantSource === "1" || wantSource === "true") {
-          const source = await store.readOwnClanSource(team);
+          const source = await store.readClanSource(active.id);
           if (source === null) return apiError(404, "clan source not found");
           return new Response(source, {
             headers: gnomeHeaders({
@@ -1196,16 +1529,33 @@ export function createServerHandler(
             }),
           });
         }
-        const subs = store.teamSubmissions(team)!;
-        return json({ team, active: subs.active, history: subs.history });
+        const subs = store.clanSubmissions(active.id)!;
+        return json({
+          clan: active,
+          clanPage: `/clans/${active.slug}`,
+          active: subs.active,
+          history: subs.history,
+        });
       }
-      if (method === "PUT") {
-        return await handlePreflightAndUpload(req, team, true);
+      if (method === "PATCH") {
+        if (!active) return noClan(team);
+        return await handleRename(req, active.id);
+      }
+      if (method === "DELETE") {
+        if (!active) return noClan(team);
+        await store.retireClan(active.id);
+        return json({
+          clan: active,
+          retired: true,
+          message:
+            `${active.name} is retired: it stops playing from round ${store.nextRoundNumber}. ` +
+            "Its games, archive and page stay, and its name stays taken. Your team can create a new clan with POST /api/clan.",
+        });
       }
       return apiError(
         405,
         "method not allowed",
-        "Use `PUT /api/clan` to upload or `GET /api/clan` to inspect.",
+        "Use POST /api/clan to create, PUT to upload, PATCH to rename, DELETE to retire, GET to inspect.",
       );
     }
 
@@ -1219,7 +1569,7 @@ export function createServerHandler(
       }
       const team = await requireTeam(req);
       if (team instanceof Response) return team;
-      return await handlePreflightAndUpload(req, team, false);
+      return await handleUpload(req, team, false);
     }
 
     // Admin endpoints (enabled only when `--admin-token` is set)
@@ -1231,8 +1581,8 @@ export function createServerHandler(
       if (!summary) {
         return apiError(
           409,
-          "no teams registered",
-          "Register at least one team before running a round.",
+          "no active clans",
+          "A team creates its clan with POST /api/clan before a round can be played.",
         );
       }
       return json(summary);
@@ -1242,56 +1592,77 @@ export function createServerHandler(
       if (method !== "POST") return apiError(405, "method not allowed");
       const denied = await requireAdmin(req);
       if (denied) return denied;
-      let body: unknown;
-      try {
-        body = await req.json();
-      } catch {
-        return apiError(
-          400,
-          "invalid JSON body",
-          'Send `{"frozen": true}` or `{"frozen": false}`.',
-        );
-      }
-      if (typeof (body as { frozen?: unknown })?.frozen !== "boolean") {
+      const body = await readJson(req, '{"frozen": true}');
+      if (body instanceof Response) return body;
+      if (typeof body.frozen !== "boolean") {
         return apiError(400, "expected boolean `frozen` field");
       }
-      const frozen = (body as { frozen: boolean }).frozen;
-      coordinator.setFrozen(frozen);
+      coordinator.setFrozen(body.frozen);
       return json({
-        frozen,
-        message: frozen
+        frozen: body.frozen,
+        message: body.frozen
           ? "Burrows sealed! Clan uploads are frozen for the final."
           : "Burrows reopened! Teams may upload clans again.",
       });
     }
 
+    // The organizer's view of the teams, adding one, and replacing a lost token.
     if (pathname === "/api/admin/teams") {
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      if (method === "GET" || method === "HEAD") {
+        return json({
+          teams: store.liveTeamIds().map((id) => {
+            const view = store.teamView(id)!;
+            return {
+              id,
+              name: view.name,
+              members: view.members.map((m) => m.email),
+              invitations: view.invitations.map((i) => i.email),
+              clan: store.activeClanOf(id),
+              clans: store.clansOf(id),
+            };
+          }),
+        });
+      }
+      if (method !== "POST") return apiError(405, "method not allowed");
+      const body = await readJson(req, '{"name": "gnomads"}');
+      if (body instanceof Response) return body;
+      const name = cleanName(body.name);
+      if (name === null) {
+        return apiError(
+          400,
+          "invalid team name",
+          `1 to ${MAX_NAME_LENGTH} characters with a letter or digit.`,
+        );
+      }
+      const made = await store.createTeam({ givenName: name });
+      if (made === "taken") return apiError(409, `a team called "${name}" exists`);
+      if (made === "on-a-team") throw new Error("unreachable");
+      return json({ team: { id: made.id, name }, token: await store.tokenFor(made.id) }, 201);
+    }
+
+    const adminTokenMatch = /^\/api\/admin\/teams\/([^/]+)\/token$/.exec(pathname);
+    if (adminTokenMatch) {
       if (method !== "POST") return apiError(405, "method not allowed");
       const denied = await requireAdmin(req);
       if (denied) return denied;
-      let body: unknown;
-      try {
-        body = await req.json();
-      } catch {
-        return apiError(400, "invalid JSON body", 'Send `{"name": "gnomads", "token": "secret"}`.');
+      const id = decodeURIComponent(adminTokenMatch[1]);
+      const token = await store.replaceToken(id);
+      if (token === null) {
+        return apiError(404, `no live team "${id}"`, "GET /api/admin/teams lists them.");
       }
-      const { name, token } = (body ?? {}) as { name?: unknown; token?: unknown };
-      if (typeof name !== "string" || !isValidTeamName(name)) {
-        return apiError(400, "invalid team name", "Use 1-32 lowercase letters, digits, - or _.");
-      }
-      if (typeof token !== "string" || token.length < 4) {
-        return apiError(400, "token must be at least 4 characters");
-      }
-      const existed = store.hasTeam(name);
-      await store.registerTeam({ name, token }, { remember: true });
-      return json(
-        {
-          team: name,
-          created: !existed,
-          activeVersion: store.teamSubmissions(name)!.active.version,
-        },
-        existed ? 200 : 201,
-      );
+      return json({ team: { id, name: store.teamName(id) }, token });
+    }
+
+    const adminClanMatch = /^\/api\/admin\/clans\/([^/]+)$/.exec(pathname);
+    if (adminClanMatch) {
+      if (method !== "PATCH") return apiError(405, "method not allowed");
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      const found = store.findClan(decodeURIComponent(adminClanMatch[1]));
+      if (!found) return apiError(404, "no such clan");
+      return await handleRename(req, found.clan.id);
     }
 
     return apiError(

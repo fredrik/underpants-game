@@ -19,6 +19,7 @@ import type {
   Action,
   Blocker,
   ClanId,
+  ClanName,
   Config,
   Event,
   Frame,
@@ -84,6 +85,8 @@ export type GameOptions = {
   game?: number;
   /** Team names, by clan, which the clans see. Empty names if left out. */
   teams?: string[];
+  /** Clan ids and names, by clan, which the clans see. No ids and the team names if left out. */
+  clans?: ClanName[];
 };
 
 /**
@@ -122,6 +125,7 @@ export class Game {
   #laundrySource: Laundry;
   #number: number;
   #teams: string[];
+  #clans: ClanName[];
   #seen: Uint32Array;
   #seenMark = 0;
 
@@ -221,6 +225,8 @@ export class Game {
 
     this.#number = options.game ?? 0;
     this.#teams = options.teams?.slice() ?? new Array(clans).fill("");
+    this.#clans = options.clans?.map((c) => ({ id: c.id, name: c.name })) ??
+      this.#teams.map((name) => ({ id: "", name }));
     this.#laundrySource = options.laundry ?? plainLaundry(map, config, seed, this.#number);
     this.#laundry();
   }
@@ -287,6 +293,7 @@ export class Game {
       carryCap: this.config.carryCap ?? 1,
       burrows: this.map.burrows.map((b) => ({ x: b.x, y: b.y })),
       game: this.#number,
+      clans: this.#clans.map((c) => ({ id: c.id, name: c.name })),
       teams: this.#teams.slice(),
       turn: this.#turn + 1,
       stashes: this.stashes.slice(),

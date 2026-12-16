@@ -1,51 +1,54 @@
 // Computes the rolling ladder over the last W rounds.
 // Pure function so it is trivial to test and reason about.
+//
+// The ladder lists the active clans and ranks them by points per game over the
+// window, so a clan created a minute ago, with one round behind it, is ranked
+// as fairly as one that has played all of them. A clan with no games yet comes
+// last.
 
-import type { LadderEntry, RoundSummary } from "./types.ts";
+import type { ClanRef, LadderEntry, RoundSummary } from "./types.ts";
 
-export type LadderTeamInfo = {
-  name: string;
-  activeVersion: number;
-  lastUploadAt: string;
-};
-
-type ScoreRow = {
+export type LadderClanInfo = ClanRef & {
+  /** The name of the team that plays it, as it is now. */
   team: string;
-  points: number;
-  avgPointsPerGame: number;
-  avgStash: number;
-  gamesPlayed: number;
-  roundPoints: (number | null)[];
   activeVersion: number;
   lastUploadAt: string;
 };
+
+type ScoreRow = Omit<LadderEntry, "rank" | "trend">;
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-function rankWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): Map<string, number> {
-  const rows = scoreWindow(rounds, teams);
-  const ranks = new Map<string, number>();
-  let rank = 1;
-  for (let i = 0; i < rows.length; i++) {
-    if (i > 0 && rows[i].points !== rows[i - 1].points) {
-      rank = i + 1;
-    }
-    ranks.set(rows[i].team, rank);
-  }
-  return ranks;
+/** Same rank for the same points per game. */
+function sameRank(a: ScoreRow, b: ScoreRow): boolean {
+  return a.avgPointsPerGame === b.avgPointsPerGame && (a.gamesPlayed > 0) === (b.gamesPlayed > 0);
 }
 
-function scoreWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): ScoreRow[] {
-  const rows: ScoreRow[] = teams.map((info) => {
+function ranks(rows: ScoreRow[]): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    out.push(i > 0 && sameRank(rows[i], rows[i - 1]) ? out[i - 1] : i + 1);
+  }
+  return out;
+}
+
+function rankWindow(rounds: RoundSummary[], clans: LadderClanInfo[]): Map<string, number> {
+  const rows = scoreWindow(rounds, clans);
+  const r = ranks(rows);
+  return new Map(rows.map((row, i) => [row.clan, r[i]]));
+}
+
+function scoreWindow(rounds: RoundSummary[], clans: LadderClanInfo[]): ScoreRow[] {
+  const rows: ScoreRow[] = clans.map((info) => {
     let points = 0;
     let gamesPlayed = 0;
     let stashSum = 0;
     const roundPoints: (number | null)[] = [];
 
     for (const round of rounds) {
-      const entry = round.teams.find((t) => !t.isReference && t.team === info.name);
+      const entry = round.clans.find((t) => !t.isReference && t.clan === info.id);
       if (!entry) {
         roundPoints.push(null);
         continue;
@@ -57,9 +60,12 @@ function scoreWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): ScoreRow[
     }
 
     return {
-      team: info.name,
-      points: round2(points),
+      clan: info.id,
+      name: info.name,
+      slug: info.slug,
+      team: info.team,
       avgPointsPerGame: gamesPlayed > 0 ? round2(points / gamesPlayed) : 0,
+      points: round2(points),
       avgStash: gamesPlayed > 0 ? round2(stashSum / gamesPlayed) : 0,
       gamesPlayed,
       roundPoints,
@@ -69,9 +75,11 @@ function scoreWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): ScoreRow[
   });
 
   rows.sort((a, b) =>
-    b.points - a.points ||
+    Number(b.gamesPlayed > 0) - Number(a.gamesPlayed > 0) ||
+    b.avgPointsPerGame - a.avgPointsPerGame ||
     b.avgStash - a.avgStash ||
-    a.team.localeCompare(b.team)
+    a.name.localeCompare(b.name) ||
+    a.clan.localeCompare(b.clan)
   );
   return rows;
 }
@@ -79,36 +87,20 @@ function scoreWindow(rounds: RoundSummary[], teams: LadderTeamInfo[]): ScoreRow[
 /** Computes ranked ladder entries over the last `windowRounds` rounds, plus rank trends. */
 export function computeLadder(
   allRounds: RoundSummary[],
-  teams: LadderTeamInfo[],
+  clans: LadderClanInfo[],
   windowRounds: number,
 ): { roundsIncluded: number[]; standings: LadderEntry[] } {
   const window = allRounds.slice(-windowRounds);
-  const rows = scoreWindow(window, teams);
+  const rows = scoreWindow(window, clans);
+  const rowRanks = ranks(rows);
   const prevRanks = allRounds.length >= 2
-    ? rankWindow(allRounds.slice(0, -1).slice(-windowRounds), teams)
+    ? rankWindow(allRounds.slice(0, -1).slice(-windowRounds), clans)
     : null;
 
-  const standings: LadderEntry[] = [];
-  let rank = 1;
-  for (let i = 0; i < rows.length; i++) {
-    if (i > 0 && rows[i].points !== rows[i - 1].points) {
-      rank = i + 1;
-    }
-    const row = rows[i];
-    const prev = prevRanks?.get(row.team) ?? null;
-    standings.push({
-      rank,
-      team: row.team,
-      points: row.points,
-      avgPointsPerGame: row.avgPointsPerGame,
-      avgStash: row.avgStash,
-      gamesPlayed: row.gamesPlayed,
-      roundPoints: row.roundPoints,
-      trend: prev === null ? null : prev - rank,
-      activeVersion: row.activeVersion,
-      lastUploadAt: row.lastUploadAt,
-    });
-  }
+  const standings: LadderEntry[] = rows.map((row, i) => {
+    const prev = prevRanks?.get(row.clan) ?? null;
+    return { rank: rowRanks[i], ...row, trend: prev === null ? null : prev - rowRanks[i] };
+  });
 
   return {
     roundsIncluded: window.map((r) => r.round),

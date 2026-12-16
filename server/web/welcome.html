@@ -266,7 +266,7 @@
       <nav class="header-links">
         <a class="pill" href="/about">About</a>
         <a class="pill" href="/welcome" aria-current="page">Welcome</a>
-        <a class="pill" href="/clan">Your Clan</a>
+        <a class="pill" href="/team">Your Team</a>
         <a class="pill" href="/live">Live</a>
         <a class="pill" href="/api">API</a>
       </nav>
@@ -292,14 +292,17 @@
         </div>
         <ol class="steps">
           <li>
+            {{ team }}
+          </li>
+          <li>
             <h3>Get the starter kit</h3>
-            <p>Clone it, with your team's name in place of <code>your-team</code>:</p>
+            <p>Clone it, with your team's name in place of <code>our-team</code>:</p>
             <pre
-              class="command">git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git your-team</pre>
+              class="command">git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git our-team</pre>
             <p>
               It holds <code>clan.ts</code>, the starter clan, and <code>AGENTS.md</code>, the
-              instruction file for your agent: the rules, and how to register your team, upload a
-              clan and read how it did.
+              instruction file for your agent: the rules, and how to create your clan, upload it
+              and read how it did.
             </p>
           </li>
           <li>
@@ -310,12 +313,9 @@
               well is most of the game.
             </p>
             <p>
-              It will ask for a team name. The name is what the ladder shows: 1 to 32 lowercase
-              letters, digits, <code>-</code> or <code>_</code>.
+              It asks for the team's token, then for a name for your clan, and creates the clan.
+              The clan's name is what the ladder shows on the big screen, so pick a good one.
             </p>
-          </li>
-          <li>
-            {{ register }}
           </li>
           <li>
             <h3>Watch the ladder</h3>
@@ -325,9 +325,8 @@
               what the figures hide, such as gnomes walking right past underpants.
             </p>
             <p>
-              Everyone on the team can follow along: each of you opens
-              <a href="/clan">Your Clan</a> and enters the team's token, and from then on it leads
-              to your clan's page.
+              Everyone on the team can follow along: <a href="/team">Your Team</a> leads to your
+              clan's page, and shows your team the error messages from its clan's code.
             </p>
           </li>
         </ol>
@@ -338,9 +337,9 @@
           <strong>About the game &rarr;</strong>
           <span>The game, the setup and the rules in short.</span>
         </a>
-        <a href="/clan">
-          <strong>Your clan &rarr;</strong>
-          <span>How your own clan is doing, round by round.</span>
+        <a href="/team">
+          <strong>Your team &rarr;</strong>
+          <span>Your teammates, your token and your clan.</span>
         </a>
         <a href="/live">
           <strong>Live ladder &rarr;</strong>

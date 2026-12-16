@@ -1,8 +1,8 @@
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertNotEquals, assertRejects } from "@std/assert";
+import { Players } from "./players.ts";
 import { ServerStore } from "./store.ts";
-import type { GameSummary, RoundSummary } from "./types.ts";
+import type { GameSummary, PreflightResult, RoundSummary } from "./types.ts";
 
-const STARTER = new URL("../clans/starter.ts", import.meta.url).pathname;
 const TEAMS = [{ name: "gnomads", token: "tok-gnomads" }];
 
 function game(round: number, index: number, number: number): GameSummary {
@@ -13,6 +13,7 @@ function game(round: number, index: number, number: number): GameSummary {
     laundry: "plain",
     seed: 1,
     carryCap: 1,
+    clans: ["a", "b", "c", "d"].map((name) => ({ id: name, name })),
     teams: ["a", "b", "c", "d"],
     referenceSeats: [true, true, true, true],
     versions: [0, 0, 0, 0],
@@ -31,7 +32,7 @@ function roundSummary(round: number, games: GameSummary[]): RoundSummary {
     durationMs: 1,
     featuredGameId: null,
     games,
-    teams: [],
+    clans: [],
   };
 }
 
@@ -72,7 +73,7 @@ async function exists(path: string): Promise<boolean> {
 Deno.test("a round cut short by a restart is taken back and its number is not used again", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
   try {
-    let store = await ServerStore.open(dataDir, TEAMS, STARTER);
+    let store = await ServerStore.open(dataDir, TEAMS);
     for (let round = 1; round <= 4; round++) {
       assertEquals(await store.reserveRoundNumber(), round);
       await playRound(store, round, 4);
@@ -84,7 +85,7 @@ Deno.test("a round cut short by a restart is taken back and its number is not us
     assertEquals(before.length, 19);
     const cursorBeforeRound5 = before[15].seq;
 
-    store = await ServerStore.open(dataDir, TEAMS, STARTER);
+    store = await ServerStore.open(dataDir, TEAMS);
     assertEquals(store.currentRound, 4);
     // The unfinished round's games are gone from the listing and from disk.
     const after = store.listArchive(0, 100);
@@ -117,7 +118,7 @@ Deno.test("a round cut short by a restart is taken back and its number is not us
     assertEquals(page.entries.map((e) => e.round), [6, 6, 6, 6]);
 
     // And it stays that way after another restart.
-    store = await ServerStore.open(dataDir, TEAMS, STARTER);
+    store = await ServerStore.open(dataDir, TEAMS);
     assertEquals(store.nextRoundNumber, 7);
     assertEquals(store.listArchive(cursorBeforeRound5, 100).missed, 0);
   } finally {
@@ -128,7 +129,7 @@ Deno.test("a round cut short by a restart is taken back and its number is not us
 Deno.test("a round cut short before any game was archived still leaves its number unused", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
   try {
-    let store = await ServerStore.open(dataDir, TEAMS, STARTER);
+    let store = await ServerStore.open(dataDir, TEAMS);
     assertEquals(await store.reserveRoundNumber(), 1);
     await playRound(store, 1, 4);
     assertEquals(await store.reserveRoundNumber(), 2);
@@ -136,7 +137,7 @@ Deno.test("a round cut short before any game was archived still leaves its numbe
     // deno-lint-ignore no-explicit-any
     await store.saveGame(game(2, 1, 5), {} as any, {} as any);
 
-    store = await ServerStore.open(dataDir, TEAMS, STARTER);
+    store = await ServerStore.open(dataDir, TEAMS);
     assertEquals(store.nextRoundNumber, 3);
     assertEquals(await exists(`${dataDir}/games/r2-g1.replay.json`), false);
   } finally {
@@ -147,7 +148,7 @@ Deno.test("a round cut short before any game was archived still leaves its numbe
 Deno.test("a late reader is told every game that expired inside the page, not only right after its cursor", async () => {
   const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
   try {
-    const store = await ServerStore.open(dataDir, TEAMS, STARTER, { retainRounds: 2 });
+    const store = await ServerStore.open(dataDir, TEAMS, { retainRounds: 2 });
     // A backlog cut short by a restart: its games are taken back and played again.
     await playRound(store, 0, 3, false);
     await store.discardUnfinishedBacklog();
@@ -180,6 +181,189 @@ Deno.test("a late reader is told every game that expired inside the page, not on
     assertEquals(store.listArchive(11, 50).missed, 32);
     // A cursor past the expired games misses nothing.
     assertEquals(store.listArchive(51, 50).missed, 0);
+  } finally {
+    await Deno.remove(dataDir, { recursive: true });
+  }
+});
+
+const PREFLIGHT: PreflightResult = { ok: true, status: "ok", ms: 1 };
+const SOURCE = "export default () => ({ actions: {} });\n";
+
+Deno.test("teams, members, invitations and tokens come back after a reopen", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+  const players = new Players([
+    { name: "Anna Svensson", email: "anna.svensson@example.com" },
+    { name: "Erik Öberg", email: "erik.oberg@example.com" },
+  ]);
+  try {
+    let store = await ServerStore.open(dataDir, [], { players });
+    const made = await store.createTeam({ createdBy: "anna.svensson@example.com" });
+    assert(typeof made === "object");
+    const id = made.id;
+    assertEquals(
+      await store.invite(id, "erik.oberg@example.com", "anna.svensson@example.com"),
+      "invited",
+    );
+    assertEquals(await store.invite(id, "erik.oberg@example.com", null), "already-invited");
+    assertEquals(await store.invite(id, "anna.svensson@example.com", null), "member");
+    assertEquals(await store.join(id, "erik.oberg@example.com"), "joined");
+    assertEquals(await store.invite(id, "bo.ek@example.com", null), "invited");
+    assertEquals(store.teamName(id), "Anna, Erik's team");
+    const token = (await store.tokenFor(id))!;
+    assert(/^[0-9a-f]{32}$/.test(token));
+    assertEquals(await store.authenticateTeam(token), id);
+
+    // Nothing in the data directory holds the token.
+    const kept = await Deno.readTextFile(`${dataDir}/teams.json`);
+    assert(!kept.includes(token));
+
+    store = await ServerStore.open(dataDir, [], { players });
+    assertEquals(store.teamName(id), "Anna, Erik's team");
+    assertEquals(store.teamOfMember("erik.oberg@example.com"), id);
+    assertEquals(store.invitationsFor("bo.ek@example.com").map((i) => i.team), [id]);
+    // The secret is the same, so the token is too.
+    assertEquals(await store.tokenFor(id), token);
+    assertEquals(await store.authenticateTeam(token), id);
+
+    // A replaced token stops working, and stays replaced after a reopen.
+    const fresh = (await store.replaceToken(id))!;
+    assertNotEquals(fresh, token);
+    assertEquals(await store.authenticateTeam(token), null);
+    store = await ServerStore.open(dataDir, [], { players });
+    assertEquals(await store.authenticateTeam(fresh), id);
+    assertEquals(await store.authenticateTeam(token), null);
+
+    // Another data directory has another secret, and another token for the same id.
+    const otherDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+    try {
+      await Deno.copyFile(`${dataDir}/teams.json`, `${otherDir}/teams.json`);
+      const other = await ServerStore.open(otherDir, []);
+      assertNotEquals(await other.tokenFor(id), fresh);
+    } finally {
+      await Deno.remove(otherDir, { recursive: true });
+    }
+  } finally {
+    await Deno.remove(dataDir, { recursive: true });
+  }
+});
+
+Deno.test("a team given at startup keeps its given token until it is replaced", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+  try {
+    let store = await ServerStore.open(dataDir, TEAMS);
+    const id = (await store.authenticateTeam("tok-gnomads"))!;
+    assert(id);
+    assertEquals(store.teamName(id), "gnomads");
+    assertEquals(await store.tokenFor(id), "tok-gnomads");
+
+    // Given again, it is the same team.
+    store = await ServerStore.open(dataDir, TEAMS);
+    assertEquals(await store.authenticateTeam("tok-gnomads"), id);
+    assertEquals(store.liveTeamIds(), [id]);
+
+    // Not given: it is still a team, but the given token is not known.
+    store = await ServerStore.open(dataDir, []);
+    assertEquals(store.liveTeamIds(), [id]);
+    assertEquals(await store.authenticateTeam("tok-gnomads"), null);
+
+    // Replaced: the derived token works, and the given one no longer does.
+    store = await ServerStore.open(dataDir, TEAMS);
+    const replaced = (await store.replaceToken(id))!;
+    assertNotEquals(replaced, "tok-gnomads");
+    assertEquals(await store.authenticateTeam("tok-gnomads"), null);
+    store = await ServerStore.open(dataDir, TEAMS);
+    assertEquals(await store.authenticateTeam("tok-gnomads"), null);
+    assertEquals(await store.authenticateTeam(replaced), id);
+  } finally {
+    await Deno.remove(dataDir, { recursive: true });
+  }
+});
+
+Deno.test("clans keep their names, versions and status in clans/<id>/meta.json", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+  try {
+    let store = await ServerStore.open(dataDir, TEAMS);
+    const team = (await store.authenticateTeam("tok-gnomads"))!;
+    const made = await store.createClan(team, "Laundry Lords!", SOURCE, PREFLIGHT, ["model-a"]);
+    assert(typeof made === "object");
+    const id = made.clan.id;
+    assertEquals(made.clan.slug, "laundry-lords");
+    assertEquals(made.submission.version, 1);
+    assertEquals(await store.createClan(team, "Other", SOURCE, PREFLIGHT, []), "active");
+    await store.saveSubmission(id, SOURCE + "// v2\n", PREFLIGHT, ["model-b"]);
+    assertEquals(await store.renameClan(id, "Gnome Sweet Gnome"), {
+      id,
+      name: "Gnome Sweet Gnome",
+      slug: "gnome-sweet-gnome",
+    });
+    const meta = JSON.parse(await Deno.readTextFile(`${dataDir}/clans/${id}/meta.json`));
+    assertEquals(meta.oldSlugs, ["laundry-lords"]);
+    assertEquals(meta.history.map((v: { models: string[] }) => v.models), [["model-a"], [
+      "model-b",
+    ]]);
+
+    store = await ServerStore.open(dataDir, TEAMS);
+    assertEquals(store.activeClanOf(team), {
+      id,
+      name: "Gnome Sweet Gnome",
+      slug: "gnome-sweet-gnome",
+    });
+    assertEquals(store.findClan("laundry-lords")?.current, false);
+    assertEquals(store.findClan("gnome-sweet-gnome")?.current, true);
+    assertEquals(store.findClan(id)?.clan.id, id);
+    assertEquals(store.clanSubmissions(id)!.active.version, 2);
+    assertEquals(await store.readClanSource(id), SOURCE + "// v2\n");
+    // The old dashed name stays taken.
+    assertEquals(store.slugFree("laundry-lords"), false);
+
+    assert(await store.retireClan(id));
+    assertEquals(store.activeClanOf(team), null);
+    assertEquals(store.snapshotActiveClans(), []);
+    store = await ServerStore.open(dataDir, TEAMS);
+    assertEquals(store.getClan(id)?.status, "retired");
+    assertEquals(store.clansOf(team).map((c) => c.status), ["retired"]);
+    assertEquals(await store.createClan(team, "Laundry Lords", SOURCE, PREFLIGHT, []), "taken");
+    const second = await store.createClan(team, "Second Wind", SOURCE, PREFLIGHT, []);
+    assert(typeof second === "object");
+    assertEquals(store.snapshotActiveClans().map((s) => s.clan.id), [second.clan.id]);
+  } finally {
+    await Deno.remove(dataDir, { recursive: true });
+  }
+});
+
+Deno.test("the last member leaving ends the team and abandons its clan", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+  try {
+    let store = await ServerStore.open(dataDir, []);
+    const made = await store.createTeam({ createdBy: "anna@example.com" });
+    assert(typeof made === "object");
+    const team = made.id;
+    const token = (await store.tokenFor(team))!;
+    const clan = await store.createClan(team, "Lonely", SOURCE, PREFLIGHT, []);
+    assert(typeof clan === "object");
+    assertEquals(await store.removeMember(team, "anna@example.com", { allowLast: false }), "last");
+    assertEquals(await store.removeMember(team, "anna@example.com", { allowLast: true }), "ended");
+    assertEquals(await store.authenticateTeam(token), null);
+    assertEquals(store.isLiveTeam(team), false);
+    assertEquals(store.teamName(team), "Anna's team");
+    store = await ServerStore.open(dataDir, []);
+    assertEquals(store.getClan(clan.clan.id)?.status, "abandoned");
+    assertEquals(store.ladderClans(), []);
+    assertEquals(await store.authenticateTeam(token), null);
+    // The person can make a new team.
+    assert(typeof await store.createTeam({ createdBy: "anna@example.com" }) === "object");
+  } finally {
+    await Deno.remove(dataDir, { recursive: true });
+  }
+});
+
+Deno.test("a teams.json that cannot be read stops the store from opening", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-store-" });
+  try {
+    await Deno.writeTextFile(`${dataDir}/teams.json`, "{ not json");
+    await assertRejects(() => ServerStore.open(dataDir, []), Error, "teams.json is not valid JSON");
+    await Deno.writeTextFile(`${dataDir}/teams.json`, JSON.stringify({ teams: [{ id: 7 }] }));
+    await assertRejects(() => ServerStore.open(dataDir, []), Error, "invalid team entry");
   } finally {
     await Deno.remove(dataDir, { recursive: true });
   }

@@ -4,6 +4,7 @@
 import { Game } from "../engine/game.ts";
 import { type LaundryMaker, plainLaundry } from "../engine/laundry.ts";
 import type {
+  ClanName,
   ClanTurn,
   Config,
   Frame,
@@ -27,6 +28,8 @@ export type GameSetup = {
   map: GameMap;
   /** Team names, by clan. The clans see them in their state. */
   teams: string[];
+  /** Clan ids and names, by clan. The clans see them too. No ids and the team names if left out. */
+  clans?: ClanName[];
   /** The game's number, which the clans see. 0 if left out, as in local games. */
   game?: number;
   /** Where laundry appears. Plain random laundry if left out. */
@@ -60,6 +63,7 @@ export async function playGame(
     laundry: laundry.make(map, config, seed, number),
     game: number,
     teams,
+    clans: setup.clans,
   });
   const turns: ClanTurn[][] = [];
   onFrame?.(game.frame());
@@ -77,6 +81,7 @@ export async function playGame(
     budget,
     map,
     teams,
+    ...(setup.clans ? { clans: setup.clans } : {}),
     game: number,
     laundry: laundry.kind,
     turns,

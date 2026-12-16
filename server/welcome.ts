@@ -1,12 +1,14 @@
 // The welcome page (`GET /welcome`): where people land after the login in
 // front of the public server. It is the static file web/welcome.html with a
 // few markers filled in on the server: the greeting, who is logged in and how
-// a team registers on this server.
+// a team gets going on this server.
 //
 // Who is logged in comes from the `X-Auth-Request-Email` header, which the
-// login proxy sets. Without that proxy anyone can send it, so it is used for
-// the greeting only, never to decide what a request may do, and it is escaped
-// wherever it is shown.
+// login proxy sets. Without that proxy anyone can send it, so here it is used
+// for the greeting, and behind the proxy to say whether the person is on a
+// team. It is escaped wherever it is shown.
+
+import { nameFromEmail } from "./players.ts";
 
 const WELCOME_HTML = new URL("./web/welcome.html", import.meta.url);
 
@@ -16,7 +18,6 @@ export const AUTH_EMAIL_HEADER = "x-auth-request-email";
 // Longer than any real address (RFC 5321 caps a path at 256), so a longer
 // value is not one and is not shown.
 const MAX_EMAIL_LENGTH = 320;
-const MAX_NAME_LENGTH = 32;
 
 export function escapeHtml(text: string): string {
   return text.replace(
@@ -44,55 +45,42 @@ export function loggedInEmail(req: Request): string | null {
 
 /**
  * A first name to greet someone by, from their email address:
- * `anna.svensson@example.com` gives "Anna", `jean-luc.picard@...` "Jean-Luc".
- * It is the part before the `@`, cut at the first `.`, `_` or `+`, if that is
- * letters only (with `-` or `'` between them), capitalised. Otherwise, as for
- * `a1234@...` or anything odd, there is no name and the greeting does without.
+ * `anna.svensson@example.com` gives "Anna". Null if there is none to be had.
  */
-export function greetingName(email: string): string | null {
-  const at = email.lastIndexOf("@");
-  if (at <= 0) return null;
-  const first = email.slice(0, at).split(/[._+]/)[0];
-  if (first.length > MAX_NAME_LENGTH || !/^\p{L}+(?:['-]\p{L}+)*$/u.test(first)) return null;
-  return first
-    .split("-")
-    .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1).toLocaleLowerCase())
-    .join("-");
-}
+export const greetingName = nameFromEmail;
 
 export type WelcomeContext = {
-  /** From `X-Auth-Request-Email`; display only. */
+  /** From `X-Auth-Request-Email`; display only, unless the server is behind the login proxy. */
   email: string | null;
-  /** Whether teams register themselves here, and whether that needs a join code. */
+  /** The server runs behind the login proxy, so teams are made on the Your Team page. */
+  behindProxy: boolean;
+  /** Without the proxy: whether teams register through `POST /api/teams`. */
   selfRegistration: boolean;
-  joinCodeRequired: boolean;
-  /**
-   * The join code, to show in the register step. Set only when the server is
-   * told to show it (`--show-join-code`) and the request came with a login
-   * email; otherwise null, and the page holds no trace of the code.
-   */
-  joinCode: string | null;
+  /** The team the person is on, behind the proxy, or null. */
+  team: string | null;
 };
 
-function registerStep(ctx: WelcomeContext): string {
-  if (!ctx.selfRegistration) {
-    return `<h3>Get your team name and token</h3>
-          <p>On this server the organizer hands out team names and tokens. Set them in the
-          terminal you start your agent from, and the agent skips registering:</p>
-          <pre>export TEAM="my-team"
-export TOKEN="my-secret-token"</pre>`;
+function teamStep(ctx: WelcomeContext): string {
+  if (ctx.behindProxy && ctx.team !== null) {
+    return `<h3>Your team is ready</h3>
+          <p>You are on a team. <a href="/team">Your Team</a> shows its members and its token:
+          give the token to your agent.</p>`;
   }
-  const code = !ctx.joinCodeRequired
-    ? "Your agent registers the team with the server, in one request. This server needs no join code."
-    : ctx.joinCode !== null
-    ? "Your agent registers the team with the server, in one request, and needs the join code " +
-      `to do it. Here it is: <code class="join-code">${escapeHtml(ctx.joinCode)}</code>`
-    : "Your agent registers the team with the server, in one request. Registering needs a join " +
-      "code, and the organizer has it: look out for it in the room.";
-  return `<h3>Register your team</h3>
-          <p>${code}</p>
-          <p>The answer holds your team's token. The server shows it once, and it is the key to
-          your team: the agent keeps it in <code>team.env</code>. Keep that file to yourselves.</p>`;
+  if (ctx.behindProxy) {
+    return `<h3>Create your team, or join it</h3>
+          <p>One of you creates the team on <a href="/team">Your Team</a>, with one button, and
+          invites the others there. An invited teammate presses Join on their own Your Team page.
+          The page shows the team's token, the key your agent needs.</p>`;
+  }
+  if (ctx.selfRegistration) {
+    return `<h3>Register your team</h3>
+          <p>This server has no login in front of it, so your agent registers the team itself, in
+          one request, and keeps the token it gets in <code>team.env</code>.</p>`;
+  }
+  return `<h3>Get your team's token</h3>
+          <p>On this server the organizer hands out the tokens. Set yours in the terminal you start
+          your agent from:</p>
+          <pre>export TOKEN="our-secret-token"</pre>`;
 }
 
 /** The welcome page, with every value that came from outside escaped. */
@@ -104,7 +92,7 @@ export async function renderWelcome(ctx: WelcomeContext): Promise<string> {
     who: ctx.email
       ? `<span class="who">Logged in as <strong>${escapeHtml(ctx.email)}</strong></span>`
       : "",
-    register: registerStep(ctx),
+    team: teamStep(ctx),
   };
   return fillMarkers(template, values);
 }

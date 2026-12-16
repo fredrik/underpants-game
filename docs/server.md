@@ -19,7 +19,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 ```text
   Team's Agent (curl / fetch)              Big Screen / Browser
        │                                          │
-       │ PUT /api/clan (raw .ts)                  │ GET /  &  GET /games/:id/
+       │ POST/PUT/PATCH/DELETE /api/clan          │ GET /live, /team, /clans/:clan, /games/:id/
        ▼                                          ▼
   ┌─────────────────────────────────────────────────────────────┐
   │                     server/http.ts                          │
@@ -36,7 +36,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
              ▼
   ┌─────────────────────────────────────────────────────────────┐
   │                server/store.ts (dataDir/)                   │
-  │ submissions/<team>/v*.ts · rounds/<n>/ · games/ · archive/  │
+  │ teams.json · clans/<id>/v*.ts · rounds/ · games/ · archive/ │
   └──────────────────────────────┬──────────────────────────────┘
                                  │ snapshot active clans every 60s
                                  ▼
@@ -57,7 +57,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 
 **Why this beats the alternatives:**
 - **Over `multipart/form-data`:** Multipart forces agents to remember a magic form field name (`file`? `clan`? `source`?), juggle MIME boundaries, and write uglier `fetch` code. Raw body turns upload into one unforgettable command: `curl -X PUT http://host/api/clan -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts`.
-- **Over `PUT /api/teams/:name/clan`:** The bearer token already identifies the team. Putting the team name in the URL duplicates identity, creates pointless 403 mismatch bugs when an agent typos its own slug, and encourages guessing other teams' URLs.
+- **Over `PUT /api/teams/:name/clan`:** The bearer token already identifies the team, and a team has at most one active clan, so `/api/clan` is always the team's own. Putting a name in the URL duplicates identity, creates pointless 403 mismatch bugs when an agent typos its own slug, and encourages guessing other teams' URLs.
 - **Over GraphQL / WebSockets / custom SDK:** Every agent already knows `curl` and JSON. Zero client library to install, zero connection state to maintain.
 - **Self-discoverable API + actionable errors:** `GET /api` (or `GET /` with `Accept: application/json`) prints the entire endpoint map, public rules, time budget, and live round clock. Every error response has `{ "error": "...", "hint": "..." }` so an agent knows *how to fix the call* on the next turn without asking a human.
 
@@ -79,14 +79,16 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 
 ### 3. Filesystem-as-database with atomic writes (zero dependencies)
 
-**Decision:** All state lives in plain files under `--data <dir>` (`submissions/`, `rounds/`, `games/`, `archive/`, plus `counters.json` and `backlog.json`), written atomically via temp file + `Deno.rename`, and reloaded into memory on startup (`server/store.ts`).
+**Decision:** All state lives in plain files under `--data <dir>` (`clans/`, `rounds/`, `games/`, `archive/`, plus `teams.json`, `token-secret`, `counters.json` and `backlog.json`), written atomically via temp file + `Deno.rename`, and reloaded into memory on startup (`server/store.ts`).
 
 **Why this beats SQLite, Postgres, or pure in-memory storage:**
 - **Over pure in-memory:** A single crash or restart mid-hack would wipe every team's uploads, the ladder, and all replays. Reloading from `dataDir` makes restarts painless.
 - **Over SQLite / Postgres:** `ClanRunner` *already* needs each clan as a real `.ts` file on disk (`--allow-read=<path>`). Replays are *already* self-contained version-1 JSON blobs compatible with `deno task view`. Putting them in a database would just copy files in and out of BLOB columns while adding native dependencies and migrations.
 - **Precomputed feedback + immutable caching:** Playing a replay back takes all 300 turns. Doing that once when a game finishes and saving `games/<id>.feedback.json` and `archive/<id>.ndjson` makes every feedback and archive read instant, and lets us serve replays, game feedback and archive files with `Cache-Control: public, max-age=31536000, immutable` (until they expire, see section 10).
 - **Inspectability:** On event day, `ls server-data/rounds/` and `deno task view server-data/games/r4-g2.replay.json` just work.
-- **Teams added while running are remembered:** A team that registers itself through `POST /api/teams`, or is added through `POST /api/admin/teams`, is written to `registered-teams.json` in the data directory and comes back after a restart, on the clan it last uploaded. The file holds a SHA-256 hash of each token, never the token. Teams given at startup (`--teams`, `--team`) are not written there: they are given again on every start, and a startup team wins over a remembered one of the same name. To remove a remembered team, delete its entry from the file and restart.
+- **Teams and clans are files too:** `teams.json` holds every team, ended ones included: its random id, its members by login email in the order they joined, its open invitations, and the generation its token is at. Each clan has a directory `clans/<id>/`, with its uploads as `v1.ts`, `v2.ts`, ... and a `meta.json` with its names, old dashed names, whether it is active, retired or abandoned, and its versions with the models each was built with. No clan is ever deleted. A `teams.json` or a clan's `meta.json` that cannot be read stops the server, so it never starts as one that has forgotten everyone. Teams given at startup (`--teams`, `--team`, the demo teams) are found again by their name on every start.
+- **No token is stored:** a team's token is an HMAC of its id and its generation, keyed by `token-secret`, which the server makes in the data directory on first start (mode 600). So the server can show a member the token without keeping it, and replacing the token bumps the generation. Keep `token-secret` with the rest of the data directory: without it, every token changes. A team given at startup keeps the token in the configuration until it is replaced.
+- **Data from before teams and clans were apart:** round summaries, game summaries and feedback written by an older server are read with the team's name standing in for the clan's id and name, so an old ladder still reads. Teams and uploads from `registered-teams.json`, `members.json` and `submissions/` are not carried over: start the event on a fresh data directory.
 
 ---
 
@@ -104,10 +106,11 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 ### 5. Rolling 5-round ladder & round-snapshot isolation
 
 **Decision:**
-- At the start of a round, `RoundCoordinator` snapshots every team's active clan file and version. Uploads arriving *during* a running round never mutate the in-flight round; they cleanly take effect in the next round.
+- At the start of a round, `RoundCoordinator` snapshots every active clan's latest upload, with its id, its name and its team's name as they are then. Uploads arriving *during* a running round never mutate the in-flight round; they cleanly take effect in the next round.
 - Rounds never overlap: if a round somehow runs close to the interval, the scheduler waits for it to finish and leaves a short breather rather than piling two rounds onto the same CPU cores and ruining every clan's 50 ms turn clock.
-- `server/ladder.ts` ranks real teams over the last `window` rounds (default 5) by total points, breaking display ties by average stash, then name, with shared ranks on equal points and a round-over-round `trend` delta (`+2`, `-1`, `0`).
-- Round summaries keep only what the ladder needs per team (points, games played, average stash) and are never deleted, so the ladder outlives the archive's retention.
+- `server/ladder.ts` lists the active clans, and ranks them over the last `window` rounds (default 5) by **points per game**, breaking display ties by average stash, then name, with shared ranks on equal points per game and a round-over-round `trend` delta (`+2`, `-1`, `0`). A clan with no games yet comes last. Points per game rather than total points, because a team may retire its clan and create a new one: the new clan, with one round behind it, is ranked as fairly as one that has played all five. Elo was considered and not chosen: it needs many games to settle, and the day has about 60 rounds.
+- A row names the clan first (`name`, `slug`, `clan` for its id) and its team after it (`team`, the team's name as it is now). A retired or abandoned clan is not on the ladder.
+- Round summaries keep only what the ladder needs per clan (points, games played, average stash, and the clan's and team's names in that round) and are never deleted, so the ladder outlives the archive's retention.
 
 ---
 
@@ -116,11 +119,11 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 **Decision:**
 - Feedback figures, rounds, rosters and the ladder are **public**.
 - **Movement is for people, not agents:** people watch every game in the browser viewer, behind the login. A team's agent gets only its own clan's moves: `GET /api/archive/games/:id.ndjson` needs the team's bearer token and holds only that team's clan (decision 11), the replay is admin only, and the viewer's stream answers only the ticket its page hands out, or the admin token. This stops an agent from downloading how another team's gnomes move and copying it. A person who copies what they see by hand is playing fair.
-- A team's **error messages** are the exception: `GET /api/rounds/:round/teams/:team` shows them only with that team's own bearer token, and every public feedback leaves them out. File paths are replaced by `clan.ts` before they are stored.
-- Clan source code is **strictly private**: `GET /api/clan?source=1` only ever returns the authenticated bearer token's *own* active source. No public endpoint exposes source code, tokens, or local disk paths.
+- A clan's **error messages** are the exception: `GET /api/rounds/:round/clans/:clan` shows them only with the bearer token of the team that plays it. Its twin for the clan's page, `GET /clans/:clan/rounds/:round`, behind the login, shows them to a member of that team too, by their login (decision 14). Every public feedback leaves them out. File paths are replaced by `clan.ts` before they are stored.
+- Clan source code is **strictly private**: `GET /api/clan?source=1` only ever returns the authenticated team's *own* active source. No public endpoint exposes source code, tokens, or local disk paths. A token is shown only to the team's members on the Your Team page, behind the login proxy.
 - Token comparison hashes bearer tokens with SHA-256 and compares digests in constant time.
 - **`GET /api` intentionally omits `config.laundry`:** Per `DESIGN.md` ("Contestant rules vs. server details"), exact laundry spawn weights and cadence stay server-side so agents design strong strategies instead of overfitting to internal tuning numbers.
-- **Admin routes are opt-in:** `POST /api/admin/{round,freeze,teams}` are disabled unless `--admin-token` is explicitly passed at startup.
+- **Admin routes are opt-in:** `/api/admin/*` are disabled unless `--admin-token` is explicitly passed at startup.
 
 ---
 
@@ -129,7 +132,7 @@ Everything in `server/` flows from serving all three cleanly from **one single D
 **Decision:** The existing pixel-art viewer (`viewer/browser/`) already uses relative paths (`EventSource("events")`, `viewer.js`, `sprites/*.png`). Rather than building a second viewer, we exported two tiny helpers (`serveViewerAsset`, `sseResponse`) from `viewer/stream.ts` and mounted the exact same viewer at `/games/:id/`.
 
 - `GET /games/:id` redirects (`302`) to `/games/:id/` (preserving `?turn=N&view=M` query parameters!) so relative URLs always resolve cleanly.
-- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`). It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and a line of each team's points per round, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and a link to watch it while the round is still kept. It has no links to the events or the replay, which need a token the browser does not have. A team's name on the ladder links to its clan page (decision 14).
+- `GET /live` serves the Big-Screen Lobby (`server/web/index.html`). It has a dark palette matching the viewer, cheering pixel-art gnome badge, live round countdown, rolling 5-round ladder with trend arrows and a line of each team's points per round, an embedded `<iframe>` playing the round's auto-picked **featured game** (scored by real teams, knockouts, deliveries, and closeness of the top two stashes), plus a card for every game in every round, with its game number and a link to watch it while the round is still kept. It has no links to the events or the replay, which need a token the browser does not have. A clan's name on the ladder, with its team's name under it, links to the clan's page (decision 14). The last column is points per game, what the ladder ranks by.
 
 ---
 
@@ -143,22 +146,32 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 
 ---
 
-### 9. Teams register themselves (`POST /api/teams`)
+### 9. Teams are made on the web, clans through the API
 
-**Decision:** A team sends `{"name": "gnomads"}` to `POST /api/teams`, with no token, and gets `201` with a token the server made. The team is on the starter clan (`v0`) at once and plays from the next round. This is on by default.
+**Decision:** A team is the people; a clan is what plays. A logged-in person creates a team on the Your Team page (`/team`) with one button, becomes its first member and sees its token there. The team's agent creates the team's clan with that token (`POST /api/clan`), uploads new versions to it (`PUT`), renames it (`PATCH`) and, when the team asks, retires it (`DELETE`). A team has at most one active clan. The web pages never change a clan, and there is no API for creating a team behind the login.
 
-**Why this beats handing out tokens:**
-- **Nothing to prepare:** the organizer does not need to know the teams, or their names, before the day. The hack is 60 to 90 minutes and none of it can go to setup.
-- **The agent does it:** registering is one more `curl` in the loop the agent already runs. `GET /api` tells it the endpoint and whether a join code is needed.
-- **The server makes the token:** 128 random bits. A team cannot pick a weak one, and two teams cannot end up with the same one. Only its SHA-256 hash is kept, so the `201` is the one time the token is shown. A team that loses it asks the organizer, who sets a new one with `POST /api/admin/teams`.
+**Why:**
+- **Every team has a person behind it:** two teammates can no longer both register, and the team sees the site before it starts working with its agent.
+- **A clan can be retired:** a team that wants to start over retires its clan and creates a new one, which starts a history of its own. The retired clan stops playing from the next round and leaves the live ladder; its games, archive and page stay, and its name stays taken, so a name never stands for two clans. No clan is ever deleted.
+- **Clan names are the team's choice, and stable:** a clan has a permanent id, a random UUID, which is what the archive, the clans' state, the rounds and the server go by. On top of it, a display name, 1 to 32 characters with at least one letter or digit ("Laundry Lords!"), and a dashed name made from it for URLs (`laundry-lords`), with accents taken off. A rename changes both; the old dashed name stays reserved for that clan and `/clans/<old>` sends the browser on to the new one, so no link breaks or points at another clan. A dashed name in use or reserved by any clan, retired and abandoned ones included, cannot be taken (`409`). Names starting with `house` belong to the house clans. A game keeps the names its clans had when it started.
+- **Team names are made, not chosen:** a team is named after its members, in the order they joined: "Anna's team", "Anna, Fredrik, Erik's team". A member goes by their first name from the list of people (see below), with the first letter of their last name added when two members share a first name; someone not on the list by the first name in their address, or the part before the `@`. The name changes as people join and leave; a game keeps the names its teams had when it started. A team with no members, added by the organizer or on a development server, keeps the name it was given.
+- **The token is all the agent keeps:** `GET /api/team` tells it the team's id and name, its members and invitations, and its active clan (id, display name, dashed name) or `null`, and every clan the team has had.
+- **Models:** creating takes the name, the source and the models that built it in one JSON body; later uploads send the source as is, with the models in an `X-Models` header (`X-Models: model-a, model-b`). It is the team's own word, optional, at most 8 names of up to 64 characters. It is kept per version, shown on the clan page, and in its public profile.
+- **Every team creates its clan this way:** organizer-added and development teams too. The demo teams create theirs through the API when the server starts.
 
-**What keeps an open endpoint in check:**
-- **A team limit (`--max-teams`, default 10):** every team adds a game to each round, so the number of teams is the server's load. At the limit, registration answers `403`. The limit counts every team, however it was added. The admin API is not held to it.
-- **An optional join code (`--join-code`):** with one set, the request must carry it as `"code"`, or it gets `403`. The organizer shows the code in the room. Use one whenever the server is on a public address: a registered team can upload code that the server runs, sandboxed, and a stranger should not get that far.
-- **Closed for the final:** while clans are frozen, registration answers `423`, like uploads do.
-- **One name, one team:** the name is checked and claimed in one step, so two requests for the same name at the same moment give one `201` and one `409`. A name is also taken if uploads under it are still in the data directory, from a team that is no longer registered: its source stays private.
-- **Reserved names:** names starting with `house-` belong to the house clans.
-- **Off switch:** `--no-self-registration` leaves teams to `--teams`, `--team` and the admin API.
+**What each call answers:** creating while the team has an active clan, or with a dashed name that is taken, is `409`; uploading to, renaming, retiring or reading a clan the team does not have is `404`; a name that cannot be used is `400`; a source that fails the preflight is `422` and creates nothing. Uploads and creating are `423` while frozen.
+
+**Members and invitations:** a member invites a teammate by email on the Your Team page, or the agent does it (`POST /api/team/members`). An invited person is not on the team until they press Join on their own Your Team page, which may be the first time they log in, and does not count towards its name or see its token. Any member can withdraw an invitation. A person can also join by entering the team's token. A person is on one team at a time: someone on a team can be invited elsewhere, but to join they leave their team first. A member leaves on the Your Team page. When the last member leaves, the team ends: its token stops working and its active clan is **abandoned**, which is a retired clan whose page says its team left it. The agent can withdraw invitations and take members off (`DELETE /api/team/members`), but never the last one (`409`), so it can never end its team. A team holds at most 12 people and 20 open invitations, so a stolen token cannot fill the disk.
+
+**Without the login:** on a development laptop there is no login proxy, and the server cannot tell who is asking. Then `POST /api/teams` with `{"name": "gnomads"}` registers a team with that name and no members, and answers `201` with its token; Your Team explains this and changes nothing. Behind the proxy, `POST /api/teams` answers `403`. `--no-self-registration` turns it off without the proxy too. Registering is `423` while frozen, and creating a team on the Your Team page too.
+
+**No team limit and no join code:** every active clan adds a game to each round, and a round simply takes longer with more clans. The login already keeps strangers out.
+
+#### The list of people
+
+The organizer gives the server the company's list of people as a `name,email` CSV file, with or without a header line: `--players FILE`, or `players.csv` in the data directory when the flag is not given (`server/players.ts`). The server reads it once and will not start on a list it cannot read, or one with a malformed line or an address twice; a change takes a restart, which loses nothing. Without a list the server still runs. Names and emails are matched without regard to case or accents. It never goes in this repo or the starter kit.
+
+On the Your Team page, the invite field offers the list as you type (an HTML `datalist`, so the page still runs no script), with who is already on a team. What is sent is matched again on the server: an address is taken as it is, and a name that matches one person on the list is taken as that person's address. Any address can be invited, on the list or not.
 
 ---
 
@@ -168,14 +181,14 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 
 - Numbers are handed out in the order games are scheduled. A round reserves one block, so its games have consecutive numbers in schedule order (`r5-g1` is n, `r5-g2` is n + 1, ...), even though they finish in any order.
 - On first start, before any round, the server plays the **backlog**: `--backlog` games (default 8) between house clans with clearly different styles (`house-fighter`, `house-starter`, `house-insular`, `house-idle`), turned one seat per game. They take the first numbers, are round 0 with ids `r0-g1 ...`, use the same laundry and map makers as every other game, and are archived like any game. They never touch the ladder. `backlog.json` records that the backlog is done; a backlog cut short by a restart is thrown away and played again.
-- Every game's state also carries **team names** by clan (`state.teams`), in rounds, in the backlog and in the upload preflight (where the uploading team sits in seat 0).
+- Every game's state also carries every clan's **id and name** (`state.clans`, `{ id, name }` by clan) and its **team's name** (`state.teams`), in rounds, in the backlog and in the upload preflight (where the uploading clan sits in seat 0, with its id once it has one). A house clan's id is its name, and its team is `house`.
 - Round numbers come from a counter in `counters.json` too, reserved when a round starts. A round cut short by a restart is thrown away on the next start: its archive entries, archive files, replays and feedback are deleted, and it never gets a summary. Its number is not used again, so the next round skips it. Its games may already have been fetched, and are served as immutable, so a game id must never come back with another game behind it.
 
 ---
 
 ### 11. The raw event archive, with short retention
 
-**Decision:** For every finished game the server writes `archive/<id>.ndjson`: one line of JSON per raw fact, short keys, the whole map with no fog of war, and no figures worked out from the facts. A team gets only its own clan's part of it (see **Who gets what** below). Clans appear by number only; `archive/<id>.roster.json` maps clan numbers to team names. The file is made by playing the replay back, so it holds exactly what the viewer shows.
+**Decision:** For every finished game the server writes `archive/<id>.ndjson`: one line of JSON per raw fact, short keys, the whole map with no fog of war, and no figures worked out from the facts. A team gets only its own clan's part of it (see **Who gets what** below). Clans appear by number only; `archive/<id>.roster.json` maps clan numbers to clan ids, clan names and team names. The file is made by playing the replay back, so it holds exactly what the viewer shows.
 
 Lines, in file order:
 
@@ -210,7 +223,7 @@ Example (shortened):
 
 - `GET /api/archive?after=<cursor>&limit=<n>` lists archived games, oldest first, `limit` per page (default 50, at most 200). Each game is published when it finishes and gets the next cursor, so the order never changes and nothing slips in behind a cursor. The listing names every game, played or not. The response has `games` (each with `cursor`, `id`, `game`, `round`, `finishedAt` and the two links, and, with a team's bearer token, `clan`: the clan the team played in that game, or `null` if it did not play), `next` (pass it as `after` next time; it stays put when nothing is new), `more`, and `missed` (games after your cursor that expired before you fetched them). There is no bulk download: a team keeps its own cursor and fetches each new game.
 - `GET /api/archive/games/:id.ndjson` is one game's lines (`application/x-ndjson`), as **Who gets what** says. `401` without a token, `403` for a team that did not play the game.
-- `GET /api/archive/games/:id/roster` is `{ id, game, round, clans: [{ c, team }] }`.
+- `GET /api/archive/games/:id/roster` is `{ id, game, round, clans: [{ c, id, name, team }] }`: the clan's id, and its name and its team's name as they were when the game started.
 
 **Who gets what:**
 
@@ -220,7 +233,7 @@ Example (shortened):
 
 The point is that an agent cannot download how another team's gnomes move and copy it. People still watch every game in the viewer.
 
-**Retention:** the server keeps only the last `--retain` rounds (default 10). After each round it deletes the archive files, replays and per-game feedback of the round that just fell out, from disk and from memory. The backlog is exempt and stays all event. Round summaries and the ladder stay too. Every endpoint for an expired game (`/api/games/:id/replay`, `/feedback`, the viewer, the archive file and roster, and `/api/rounds/:round/teams/:team`) answers **`410 Gone`** with a hint that the archive only keeps recent rounds; `GET /api/games/:id` still answers, with `expired: true` and no links.
+**Retention:** the server keeps only the last `--retain` rounds (default 10). After each round it deletes the archive files, replays and per-game feedback of the round that just fell out, from disk and from memory. The backlog is exempt and stays all event. Round summaries and the ladder stay too. Every endpoint for an expired game (`/api/games/:id/replay`, `/feedback`, the viewer, the archive file and roster, and `/api/rounds/:round/clans/:clan`) answers **`410 Gone`** with a hint that the archive only keeps recent rounds; `GET /api/games/:id` still answers, with `expired: true` and no links.
 
 **Why:** the data has to be collected over time, stored and shaped by the teams. A team that does not collect continuously loses games for good.
 
@@ -228,7 +241,7 @@ The point is that an agent cannot download how another team's gnomes move and co
 
 ### 12. Thinner feedback
 
-**Decision:** per team and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong, cut to its first 40 characters. Only the listed errors are built; the rest are counted from what the engine already counted, so a clan that sends thousands of bad keys a turn costs the server nothing more at the end of the game.
+**Decision:** per clan and game, feedback is `points`, `rank` (1 for the biggest stash, shared on ties), final `stash`, and the team's own errors: `turns` (`ok`, `invalid`, `timeout`, `crash`, `outOfTime`), `ignoredOrders` (`unknownGnome`, `invalidAction`), and, for the team itself only, `errors`: the first 20 errors in turn order, each `{ turn, kind, message }`, with `moreErrors` counting the rest. A crash carries the clan's error and stack, a timeout the cap it missed, an ignored order which key or action was wrong, cut to its first 40 characters. Only the listed errors are built; the rest are counted from what the engine already counted, so a clan that sends thousands of bad keys a turn costs the server nothing more at the end of the game.
 
 Stash over time, the economy breakdown, movement efficiency, knockouts, recruits, turn timing and the rich per-team round summaries are gone from every endpoint. All of it can be derived from the team's own part of the archive, and doing that is the teams' work. The ladder stays as it was.
 
@@ -249,22 +262,18 @@ const MAP = plainMap;
 
 ---
 
-### 14. A clan page per team (`/teams/:team`)
+### 14. A page per clan (`/clans/:clan`), and Your Team (`/team`)
 
-**Decision:** Every team has a page at `/teams/<name>`, and the ladder on the lobby links to it. It is the round feedback for people: the agent reads the JSON, and the team reads the page (`server/web/clan.html`).
+**Decision:** Every clan has a page at `/clans/<dashed name>`, and the ladder on the lobby links to it. It is the round feedback for people: the agent reads the JSON, and the team reads the page (`server/web/clan.html`). A clan keeps its page after it is retired or abandoned. `/clans/<id>` and `/clans/<old dashed name>` answer `301` to the current one.
 
-- **What it shows:** the clan's place on the ladder, a bar per round with the points it took and a mark where each new version first played, and one round read closely. A round opens with what to check after an upload (turns lost and ignored orders), then its points and stash against the round before, then its four games: every clan's final stash, the team's place, and links to watch the game from the clan's own view and over the whole map. A table at the foot gives each uploaded version's averages, which is what a team needs when it picks the version to have active at the freeze.
+- **What it shows:** the clan's name, the team that plays it, its place on the ladder, a bar per round with the points it took and a mark where each new version first played, and one round read closely. A round opens with what to check after an upload (turns lost and ignored orders), then its points and stash against the round before, then its four games: every clan's final stash, the clan's place, and links to watch the game from the clan's own view and over the whole map. A table at the foot gives each uploaded version's averages and the models it was built with, which is what a team needs when it picks the version to have active at the freeze. A retired clan's page says its team retired it, and an abandoned clan's that its team left it.
 - **The feedback and no more:** the page shows what decision 12 left in the feedback, and none of what it took out. Stash over time, the economy, fights and timing are still the teams' to work out from the archive.
 - **It follows the rounds:** the page shows the latest round and moves on when a new one is done. Picking an older round holds it there until the team asks for the latest again.
 - **Scores outlive the game files:** points, stashes and places come from the round summaries, which are kept all event. The turn figures and the links to a round's games go when the round expires (decision 11), and the page says so.
-- **Public, with one thing behind the token:** the page shows what the public API serves to anyone, so it asks for no token, and a team can look at a rival's page just as its people can watch a rival's games. The clan's own error messages are the exception, as they are in the API (decision 12). A team that enters its token on its page sees them under each game: the turn, what went wrong, and the message with its stack. The page checks the token against `GET /api/me`, refuses another team's, and keeps it in that browser's local storage under the team's name until the team forgets it. It is sent only to this server, as the `Authorization` header the agent already sends.
-- **The name is in the URL:** the agent knows the team's name and hands its people the link, and the link can be passed around the team.
-- **"Your Clan" leads a person to their team's page:** `GET /clan` (`server/web/your-clan.html`, filled in by `server/your_clan.ts`) answers a logged-in person who is on a team with a redirect to `/teams/<name>`. Anyone else gets a form for the team's token, with where to find it: `TOKEN` in the `team.env` next to the clan. Sending the token (`POST /clan`) puts the person on that team, under their login email, and sends them to its page. `/clan?join` shows the form to someone who is on a team already, and a clan page links to it.
-- **The token is the proof, the email is the name:** a person joins a team by showing its token, never by picking it from a list, so a team's members are people the team gave its token to. Who they are comes from `X-Auth-Request-Email`, which the login proxy sets (see [Behind a login](#behind-a-login)). The server keeps the list in `members.json` in the data directory, as lower-case email to team name, and it survives a restart.
-- **One team per person, and only the person moves:** joining a second team takes the person off the first. A team's agent can add a teammate by email (`POST /api/clan/members`), but not someone who is on another team: that answers `409`, since otherwise any team could pull people off the others. It can list and remove its own members. A team holds at most 12 people.
-- **Being on a team opens nothing:** it decides where Your Clan sends a browser, and every clan page is public already. The clan's error messages still take the token, entered on the clan page. A member's email is shown to nobody but the holders of the team's token.
-- **Without a login:** on a server with no proxy in front there is no email, so the page says it cannot tell who is asking and points to the ladder, and a token sent to it joins nothing.
-- **One request for the history:** `GET /api/teams/:team` gives the team's ladder row and its latest 60 rounds, about what the day holds, each with the version that played and the team's four games. How the turns went in a round comes from `GET /api/rounds/:round/teams/:team`.
+- **Public, with one thing for the team:** the page shows what the public API serves to anyone, and a team can look at a rival's page just as its people can watch a rival's games. The clan's own error messages are the exception, as they are in the API (decision 12). Behind the login proxy, a member of the clan's team sees them under each game, by their login: the turn, what went wrong, and the message with its stack. On a server without the proxy, anyone who enters the team's token on the page sees them instead: the page checks the token against `GET /api/team`, refuses another team's, and keeps it in that browser's local storage until it is forgotten.
+- **Your Team shows a person their team:** `GET /team` (`server/web/your-team.html`, filled in by `server/your_team.ts`) shows a logged-in person on a team its name, its members and open invitations, a field to invite a teammate, the token with one line (give this to your agent) and a button to replace it, the active clan and the retired and abandoned ones, and a button to leave, which asks the last member to confirm that the team ends. After someone has left, it suggests replacing the token, since they still know it. A person on no team gets their invitations with a Join button each, a button to create a team, and a form to join with a team's token. Its forms post back to `/team` (`POST /team`, with an `action`), refuse a request from another site, and send the browser back to `/team` with a note of what was done. `/clan`, its old address, answers `301` to it.
+- **Only behind the login:** who is asking comes from `X-Auth-Request-Email`, which the login proxy sets (see [Behind a login](#behind-a-login)). The server cannot check it, so Your Team does any of this, and shows a token, only with `--behind-proxy`. Without it, Your Team says that teams register through the API on this server and points to the ladder.
+- **One request for the history:** `GET /api/clans/:clan` gives the clan's names, status, team, versions, ladder row and its latest 60 rounds, about what the day holds, each with the version that played and the clan's four games. How the turns went in a round comes from `GET /api/rounds/:round/clans/:clan`.
 - **Self-contained, like the lobby:** one HTML file with its styles and script inline, no build step and nothing from the network.
 
 ---
@@ -275,50 +284,59 @@ const MAP = plainMap;
 
 | Method & Path | Description |
 |---|---|
-| `GET /` | The root page: the command that clones the starter kit, then a list of what is on the site, with links to the about page, the welcome page, Your Clan, the ladder and the API (returns API index JSON if `Accept: application/json`). |
+| `GET /` | The root page: the command that clones the starter kit, then a list of what is on the site, with links to the about page, the welcome page, Your Team, the ladder and the API (returns API index JSON if `Accept: application/json`). |
 | `GET /live` | Big-screen Web Lobby & Ladder. |
-| `GET /teams/:team` | A team's clan page: its standing, each round it played with its four games, and its versions side by side. |
-| `GET /clan` | The "Your Clan" page: sends a logged-in person who is on a team to its clan page (`302`), and shows anyone else a form for joining their team with its token. `?join` shows the form to a member too. |
-| `POST /clan` | The form's target: `token=<team token>` as form data, from a logged-in browser. `303` to the team's clan page; `403` with the page again for an unknown token, a full team or no login. |
+| `GET /clans/:clan` | A clan's page, by its dashed name: its standing, each round it played with its four games, and its versions side by side. An id or an old dashed name answers `301` to the current one; `404` for no clan. |
+| `GET /team` | The Your Team page (decision 14). Behind the login proxy: a person's team, members, invitations, token and clans, or the forms to create or join one. Without it: how teams get going on this server. |
+| `POST /team` | The Your Team page's forms, from a logged-in browser behind the proxy, as form data with `action`: `create`, `invite` (`who`: an address or a name on the list), `withdraw` (`email`), `accept` (`team`: the inviting team's id), `join-token` (`token`), `replace-token`, `leave` (`confirm=end` for the last member). `303` back to `/team?done=<what>`; the page again with the problem otherwise (`400`, `403`, `404`, `409`, `423`). |
+| `GET /clan` | `301` to `/team`. |
 | `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, archive line format and retention, and live server status (including `nextGame`). |
 | `GET /api/health` | Health check (`ok`, `phase`, `round`, `carryCap`, `roundInProgress`, `frozen`, `uptimeMs`). |
-| `GET /api/ladder` | Rolling ladder standings, active `carryCap`, round-by-round points, rank trends, featured game, next round timestamp. |
-| `GET /api/rounds` | List of completed rounds (newest first), including each round's `carryCap`. |
-| `GET /api/rounds/latest` | Summary of the latest completed round (`carryCap`, games with game numbers, stashes and points, per-team points for the ladder, `retained`). |
+| `GET /api/ladder` | Rolling ladder of the active clans, ranked by points per game (`clan`, `name`, `slug`, `team`, `avgPointsPerGame`, `points`, round-by-round points, rank trends), active `carryCap`, featured game, next round timestamp. |
+| `GET /api/rounds` | List of completed rounds (newest first), including each round's `carryCap` and its leading clan. |
+| `GET /api/rounds/latest` | Summary of the latest completed round (`carryCap`, games with game numbers, clans, teams, stashes and points, per-clan points for the ladder in `clans`, `retained`). |
 | `GET /api/rounds/:round` | Summary of round `:round`. |
-| `GET /api/rounds/:round/teams/:team` | One team's feedback for round `:round` (or `latest`): per game `points`, `rank`, `stash`, `turns`, `ignoredOrders`; with that team's bearer token also its `errors` messages. `410` once the round has expired. |
-| `GET /api/teams/:team` | One team's public profile: active version, ladder row, and its latest 60 rounds, newest first, each with the version that played, points, average stash, `retained`, and the team's games (seat, teams, versions, stashes and points by seat). |
-| `GET /api/games/:id` | Summary (game number, `carryCap`, teams, stashes, points) and links for one game; `expired: true` once its files are gone. |
-| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `game`, `laundry`, `config.carryCap`), admin token only: it holds every clan's orders. `403` for anyone else, with a hint to the archive. (Private and immutable; `410` once expired.) |
-| `GET /api/games/:id/feedback` | Public feedback for all 4 clans in that game: points, rank, stash, turn statuses and ignored order counts (immutable; `410` once expired). |
-| `GET /api/archive?after=<cursor>&limit=<n>` | Archived games, oldest first, page by page (`games`, `next`, `more`, `missed`). With a team's bearer token, each game has `clan`: the team's clan in it, or `null`. |
+| `GET /api/rounds/:round/clans/:clan` | One clan's feedback for round `:round` (or `latest`), by id or dashed name: per game `points`, `rank`, `stash`, `turns`, `ignoredOrders`; with its team's bearer token also its `errors` messages (`errorsShown`). `410` once the round has expired. |
+| `GET /clans/:clan/rounds/:round` | The same, for the clan's page, behind the login: a member of the clan's team logged in also gets the `errors` messages. |
+| `GET /api/clans/:clan` | One clan's public profile, by id or dashed name (current or old): `id`, `name`, `slug`, `oldSlugs`, `status` (`active`, `retired`, `abandoned`), `team`, `versions` (with `models`), its ladder row, and its latest 60 rounds, newest first, each with the version that played, points, average stash, `retained`, and the clan's games (seat, clans, teams, versions, stashes and points by seat). Also `loginProxy`. |
+| `GET /clans/:clan/profile` | The same, for the clan's page, behind the login, with `member`: whether the person logged in is on the clan's team. |
+| `GET /api/games/:id` | Summary (game number, `carryCap`, clans, teams, stashes, points) and links for one game; `expired: true` once its files are gone. |
+| `GET /api/games/:id/replay` | Raw version-1 `Replay` JSON (with `game`, `laundry`, `clans`, `config.carryCap`), admin token only: it holds every clan's orders. `403` for anyone else, with a hint to the archive. (Private and immutable; `410` once expired.) |
+| `GET /api/games/:id/feedback` | Public feedback for all 4 clans in that game, in `feedback` by seat: points, rank, stash, turn statuses and ignored order counts (immutable; `410` once expired). |
+| `GET /api/archive?after=<cursor>&limit=<n>` | Archived games, oldest first, page by page (`games`, `next`, `more`, `missed`). With a team's bearer token, each game has `clan`: the clan number the team played in it, or `null`. |
 | `GET /api/archive/games/:id.ndjson` | One game's raw events, one JSON line per fact. A team's bearer token gets its own clan's lines of a game it played (`401` without one, `403` if it did not play); the backlog is open in full; the admin token gets every game in full (decision 11; `410` once expired). |
-| `GET /api/archive/games/:id/roster` | Which team played which clan number in that game (`410` once expired). |
+| `GET /api/archive/games/:id/roster` | Which clan (id, name) and which team played which clan number in that game (`410` once expired). |
 | `GET /games/:id/` | Animated pixel-art browser replay viewer (supports `?turn=N&view=1..4`; `410` once expired). |
 | `GET /games/:id/events` | Server-Sent Events stream of frames for the browser viewer, with every clan's moves. Needs `?ticket=`, which the viewer page `/games/:id/` carries, or the admin token; `401` otherwise (see [The viewer's ticket](#the-viewers-ticket)). |
 | `GET /welcome` | Welcome page for people who have just logged in: what the game is and what to do next, greeting by the login's `X-Auth-Request-Email` when there is one (see [Behind a login](#behind-a-login)). |
 | `GET /about` | About page for people: what the game is, how the hack is set up and the rules in short, with the numbers from the server's own settings (`server/web/about.html`, filled in by `server/about.ts`). |
-| `POST /api/teams` | Register a team: `{"name": "gnomads"}`, plus `"code"` if the server has a join code. Returns `201` with the team's token, shown once. `400` for a name that cannot be used, `403` if registration is off, the join code is wrong or the server is full, `409` if the name is taken, `423` if frozen. |
+| `POST /api/teams` | Only on a server without the login proxy: register a team, `{"name": "gnomads"}` (1 to 32 characters with a letter or digit). `201` with `team` (`id`, `name`) and its `token`. `400` for a name that cannot be used, `403` behind the proxy or with `--no-self-registration`, `409` if a team goes by that name, `423` if frozen. |
 
 ### Team Endpoints (`Authorization: Bearer <team-token>`)
 
 | Method & Path | Description |
 |---|---|
-| `GET /api/me` | Authenticated team's profile, active clan metadata, version history, and latest round summary. |
-| `GET /api/clan` | Authenticated team's active clan metadata and history (`?source=1` downloads your own active source). |
-| `POST /api/clan/check` | Dry-run sandboxed preflight (raw TypeScript body). Returns `200` on pass or `422` with diagnostics; never saves. |
-| `PUT /api/clan` | Upload & activate a single-file TypeScript clan (raw body). Runs sandboxed preflight first; returns `200` on pass, `422` on failure (keeping your previous working clan active), `423` if frozen, `429` if a check is already in flight. |
-| `GET /api/clan/members` | The people on the authenticated team, by login email (`members`, `maxMembers`). |
-| `POST /api/clan/members` | Add a teammate: `{"email": "anna@example.com"}`, the address they log in to the site with. `200` with `added` and the list; `400` for something that is not an address, `403` if the team is full, `409` if the person is on another team. |
-| `DELETE /api/clan/members` | Take a teammate off the team: `{"email": "..."}`. `404` if they are not on it. |
+| `GET /api/team` | The team: `team` (`id`, `name`), `members` (`email`, `name`, `joinedAt`), `invitations`, `clan` (the active clan's `id`, `name`, `slug`, or `null`), `clans` (every clan it has had, with `status`), and the round clock. |
+| `GET /api/team/members` | The people on the team and the people invited, by login email (`members`, `invitations`, `maxMembers`). |
+| `POST /api/team/members` | Invite a teammate: `{"email": "anna@example.com"}`, the address they log in to the site with. `200` with `invited` (or `member` if they are on the team already) and the lists; `400` for something that is not an address, `403` with 20 open invitations. They join on their own Your Team page. |
+| `DELETE /api/team/members` | `{"email": "..."}`: withdraws the person's invitation, or takes a member off. `409` for the last member, `404` if they are neither on the team nor invited. |
+| `POST /api/clan` | Create the team's clan: `{"name": "Laundry Lords", "source": "<TypeScript>", "models": ["model-a"]}` (`models` optional). Runs the sandboxed preflight first. `201` with `clan` (`id`, `name`, `slug`), `clanPage`, `submission` (version 1) and `activeFromRound`. `400` for a name that cannot be used or bad models, `409` if the team has an active clan or the dashed name is taken, `422` if the source fails the preflight (nothing is created), `423` if frozen, `429` if a check is already in flight. |
+| `GET /api/clan` | The active clan's `clan`, `active` version and `history` (`?source=1` downloads its active source). `404` without an active clan. |
+| `PUT /api/clan` | Upload a new version of the active clan (raw TypeScript body), with the models in `X-Models: model-a, model-b` (optional). Runs the sandboxed preflight first; `200` on pass, `422` on failure (keeping the previous version active), `404` without an active clan, `423` if frozen, `429` if a check is already in flight. |
+| `PATCH /api/clan` | Rename the active clan: `{"name": "New Name"}`. `200` with the new `clan` and `oldSlugs`; `400`, `404`, or `409` if the dashed name belongs to another clan. |
+| `DELETE /api/clan` | Retire the active clan: it stops playing from the next round and leaves the ladder; its games, archive, page and name stay. `200`; `404` without an active clan. |
+| `POST /api/clan/check` | Dry-run sandboxed preflight (raw TypeScript body), with or without an active clan. Returns `200` on pass or `422` with diagnostics; never saves. |
 
 ### Admin Endpoints (`Authorization: Bearer <admin-token>`, opt-in via `--admin-token`)
 
 | Method & Path | Description |
 |---|---|
-| `POST /api/admin/round` | Trigger a round immediately (joins the in-flight round if one is already running). |
+| `POST /api/admin/round` | Trigger a round immediately (joins the in-flight round if one is already running). `409` with no active clans. |
 | `POST /api/admin/freeze` | Freeze or unfreeze uploads (`{"frozen": true}` / `{"frozen": false}`). |
-| `POST /api/admin/teams` | Register a team on the fly, or change its token (`{"name": "gnomads", "token": "secret"}`). A new team is seeded at `v0` with the starter clan. The team is remembered across restarts. |
+| `GET /api/admin/teams` | Every live team: id, name, members, invitations, active clan and clans. |
+| `POST /api/admin/teams` | Add a team with a name and no members: `{"name": "gnomads"}`. `201` with its `id` and `token`. Its agent creates its clan like any team's. |
+| `POST /api/admin/teams/:id/token` | Replace a team's lost token. `200` with the new one; the old one stops working. |
+| `PATCH /api/admin/clans/:clan` | Rename a clan, by id or dashed name: `{"name": "New Name"}`, as `PATCH /api/clan` does. |
 
 ---
 
@@ -326,30 +344,42 @@ const MAP = plainMap;
 
 ```sh
 export SERVER="http://127.0.0.1:8080"
-export TOKEN="dev-gnomads"
-export TEAM="gnomads"
+export TOKEN="dev-gnomads"   # from the Your Team page; a demo team's here
 
 # Discover endpoints, rules, and countdown
 curl -s "$SERVER/api" | jq
 
-# Register your team, and keep the token from the reply as $TOKEN (it is shown once)
-curl -s -X POST "$SERVER/api/teams" -d "{\"name\": \"$TEAM\"}" | jq
+# Your team, its members and its active clan (or null)
+curl -s "$SERVER/api/team" -H "Authorization: Bearer $TOKEN" | jq
+
+# Create the team's clan, once (the demo teams have theirs already)
+jq -n --arg name "Laundry Lords" --rawfile source clan.ts '{name: $name, source: $source, models: ["model-a"]}' \
+  | curl -s -X POST "$SERVER/api/clan" -H "Authorization: Bearer $TOKEN" -d @- | jq
+export CLAN="$(curl -s "$SERVER/api/team" -H "Authorization: Bearer $TOKEN" | jq -r .clan.id)"
 
 # Dry-run test a draft clan before activating it
 curl -s -X POST "$SERVER/api/clan/check" \
   -H "Authorization: Bearer $TOKEN" \
   --data-binary @clan.ts | jq
 
-# Upload & activate (fails fast with 422 if broken, keeping your previous working version)
+# Upload a new version (fails fast with 422 if broken, keeping your previous working version)
 curl -s -X PUT "$SERVER/api/clan" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "X-Models: model-a" \
   --data-binary @clan.ts | jq
+
+# Rename the clan, or retire it (only when the team asks)
+curl -s -X PATCH "$SERVER/api/clan" -H "Authorization: Bearer $TOKEN" -d '{"name": "Gnome Sweet Gnome"}' | jq
+curl -s -X DELETE "$SERVER/api/clan" -H "Authorization: Bearer $TOKEN" | jq
+
+# Invite a teammate: they press Join on their own Your Team page
+curl -s -X POST "$SERVER/api/team/members" -H "Authorization: Bearer $TOKEN" -d '{"email": "anna@example.com"}' | jq
 
 # Inspect the rolling 5-round ladder
 curl -s "$SERVER/api/ladder" | jq
 
 # Your feedback from the latest round: points, rank, stash and your own errors
-curl -s "$SERVER/api/rounds/latest/teams/$TEAM" -H "Authorization: Bearer $TOKEN" | jq
+curl -s "$SERVER/api/rounds/latest/clans/$CLAN" -H "Authorization: Bearer $TOKEN" | jq
 
 # Collect the archive: list new games after your last cursor, fetch your own clan's lines of each one you played
 curl -s "$SERVER/api/archive?after=$CURSOR&limit=50" -H "Authorization: Bearer $TOKEN" | jq
@@ -371,39 +401,38 @@ deno task view r1-g1.json --feedback
 deno task serve --run-first --admin-token secret
 ```
 
-Open `http://127.0.0.1:8080/` in your browser to see the live ladder and featured game replay.
+Open `http://127.0.0.1:8080/` in your browser to see the live ladder and featured game replay. On the first start each demo team creates its clan through the API, named after the team, with the starter clan.
+
+To try the Your Team page on a laptop, start the server with `--behind-proxy` and send the login header yourself, for instance with a browser extension that sets `X-Auth-Request-Email`, or with `curl -H "X-Auth-Request-Email: anna@example.com"`. Never do that on an address anyone else can reach.
 
 ### Event / dry-run setup
 
-Teams can register themselves, so the server can start with none:
+People create their teams on the Your Team page, so the server starts with none. It runs behind the login proxy, listening only where the proxy reaches it:
 
 ```sh
 deno task serve \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
+  --behind-proxy \
   --no-demo-teams \
-  --join-code "$JOIN_CODE" \
-  --max-teams 10 \
+  --players ./players.csv \
   --data ./event-data \
   --admin-token "$ADMIN_TOKEN"
 ```
 
-To hand out names and tokens instead, create a `teams.json` file (never commit real tokens!), and add `--no-self-registration` if nobody else should get in:
+The list of people may instead be `players.csv` in the data directory. The organizer can still add a team with a name and no members (`POST /api/admin/teams`), or give teams at startup in a `teams.json` file (never commit real tokens!):
 
 ```json
 [
   { "name": "gnomads", "token": "replace-with-random-token-1" },
-  { "name": "burrow-bandits", "token": "replace-with-random-token-2" },
-  { "name": "laundry-lords", "token": "replace-with-random-token-3" },
-  { "name": "stash-goblins", "token": "replace-with-random-token-4" }
+  { "name": "burrow-bandits", "token": "replace-with-random-token-2" }
 ]
 ```
 
-Start the server:
-
 ```sh
 deno task serve \
-  --host 0.0.0.0 \
+  --host 127.0.0.1 \
   --port 8080 \
+  --behind-proxy \
   --teams teams.json \
   --data ./event-data \
   --interval 60 \
@@ -415,6 +444,8 @@ deno task serve \
   --admin-token "$ADMIN_TOKEN" \
   --run-first
 ```
+
+Each such team's agent creates its clan with `POST /api/clan`, like every team's.
 
 When minute 65 arrives and it is time to freeze clans for the final:
 
@@ -433,25 +464,29 @@ The image is built where it runs: on the laptop, or on the server from a checkou
 
 ```sh
 podman build -t underpants-game .
-podman run --rm -p 8080:8080 \
+podman run --rm -p 127.0.0.1:8080:8080 \
   -v underpants-data:/data \
+  -v ./players.csv:/data/players.csv:ro \
   -e UNDERPANTS_ADMIN_TOKEN="$ADMIN_TOKEN" \
+  -e UNDERPANTS_BEHIND_PROXY=1 \
   underpants-game
 ```
 
 - **Docker:** works the same. It does not look for a `Containerfile` by itself, so name it: `docker build -f Containerfile -t underpants-game .`.
 - **Flags:** anything after the image name replaces the default flags, which are `--host 0.0.0.0 --data /data --no-demo-teams`. Repeat the ones you still want: `podman run ... underpants-game --host 0.0.0.0 --data /data --no-demo-teams --interval 120`.
-- **Teams:** the image starts with none, and teams register themselves through `POST /api/teams`. The demo teams' tokens are in `serve.ts`, so a server on a public address must not have them. On a public address, add `--join-code`, so that only people in the room can register. The organizer can also add teams through `POST /api/admin/teams`, or mount a teams file and pass `--teams`. Teams added while the server runs are remembered in the data directory.
+- **Teams:** the image starts with none. Behind the login proxy (`UNDERPANTS_BEHIND_PROXY=1`, or `--behind-proxy`), people create them on the Your Team page; without it, teams register through `POST /api/teams`. The demo teams' tokens are in `serve.ts`, so a server on a public address must not have them. The organizer can also add teams through `POST /api/admin/teams`, or mount a teams file and pass `--teams`.
+- **Only the proxy reaches it:** inside the container the server listens on every address, so publish its port where only the proxy can reach it (`-p 127.0.0.1:8080:8080` with the proxy on the same host), never on a public address. Anyone who reaches the port around the proxy can send any login email.
+- **The list of people:** mount it read-only as `/data/players.csv`, as above, or anywhere with `--players`. It is not copied into the data volume, and it is not in the image.
 - **Admin token:** set `UNDERPANTS_ADMIN_TOKEN` rather than passing `--admin-token`, which would show in the process list. If the variable is unset or empty, the admin routes stay disabled.
-- **Join code:** set `UNDERPANTS_JOIN_CODE` rather than passing `--join-code`, for the same reason. If the variable is unset or empty, teams register without a code. `--join-code` wins when both are set.
-- **Data:** everything the server keeps is under `/data`. Mount a volume there, or it is gone with the container.
+- **Behind the proxy:** `UNDERPANTS_BEHIND_PROXY` set to `1` or `true` turns it on; `0`, `false`, empty or unset leave it off, and any other value stops the server.
+- **Data:** everything the server keeps is under `/data`, including `token-secret`, which the tokens are worked out from. Mount a volume there, or it is gone with the container.
 - **Lockdown:** the image runs as the unprivileged `deno` user (uid 1993) and writes only to `/data`, so it works with a read-only root filesystem and all capabilities dropped (`--read-only --cap-drop ALL`).
 - **CPU:** do not give the container a CPU limit below four cores. A game's four clans think at the same time, and a throttled container makes them miss the 50 ms turn cap through no fault of their own.
 - **Deno version:** `DENO_VERSION` in the `Containerfile` must match `mise.toml`. Clans run on that binary, so a different version means different timing and a different sandbox from a local game.
 
 ### Behind a login
 
-The public server sits behind a reverse proxy, not part of this repo, that asks for a login before any browser page outside `/api`. `/api` stays open, since the teams' agents call it with `curl` and a bearer token. The game server itself knows nothing of the login, and uses no cookies.
+The public server sits behind a reverse proxy, not part of this repo, that asks for a login before any browser page outside `/api`. `/api` stays open, since the teams' agents call it with `curl` and a bearer token. The game server itself checks no login and uses no cookies: it is told it runs behind the proxy with `--behind-proxy`, and then trusts `X-Auth-Request-Email` on every path outside `/api`, where the proxy has required a login and set the header itself. On `/api` it never trusts the header, since the proxy lets anything through there. That is why the clan page reads its profile and its rounds from `/clans/:clan/profile` and `/clans/:clan/rounds/:round`, which answer as their `/api` twins do and add what a member may see. That is safe only if nothing reaches the server around the proxy, so behind the proxy it listens only where the proxy can reach it.
 
 #### The viewer's ticket
 
@@ -462,11 +497,11 @@ The public server sits behind a reverse proxy, not part of this repo, that asks 
 - **Why it keeps agents out:** the viewer page is behind the login, so an agent with `curl` never gets a ticket. Whoever can open the page can watch, the password login included. On a laptop with no proxy, anyone can.
 - **No setting:** the key is random, made at startup and kept in memory only. A restart voids every ticket, and an open viewer gets a new one when the page is loaded again. A local viewer (`deno task play`, `deno task view`) serves the page with no ticket and its stream needs none.
 
-`GET /welcome` (`server/web/welcome.html`, filled in by `server/welcome.ts`) is where the proxy sends someone back to after the login. It says in a few lines what the game is, then what to do, in order: get the starter kit, start the agent in it and talk to it, register the team (how depends on the server: with the join code the organizer has, without one, or with a name and token from the organizer), and watch the ladder. It links to the lobby and to `GET /api`, and the lobby links to it with a small "New here?" under the quickstart.
+`GET /welcome` (`server/web/welcome.html`, filled in by `server/welcome.ts`) is where the proxy sends someone back to after the login. It says in a few lines what the game is, then what to do, in order: create the team on Your Team or join it (behind the proxy; it says so when the person is on a team already), get the starter kit, start the agent in it and talk to it, and watch the ladder. Without the proxy, the first step says that the agent registers the team through the API, or that the organizer hands out tokens. It links to the lobby and to `GET /api`, and the lobby links to it with a small "New here?" under the quickstart.
 
 `GET /about` (`server/web/about.html`, filled in by `server/about.ts`) is the page to read before any of that: what the game is, how the hack is set up (teams, clans, rounds, the ladder, feedback, the sandbox, the final) and the rules in short. The lobby's "New here?" line and the welcome page link to it.
 
-**One menu, one order.** The about page, the welcome page and the Your Clan page carry the same menu in the same order: About, Welcome, Your Clan, Live, API, with the page itself marked. The cards at the foot of a page follow that order too. The root page, `GET /` (`server/web/root.html`), is the way into the site: a list of the same five links in the same order, each with a line on what it is. On every page the gnome in the top left links to it. No page has a log-out link.
+**One menu, one order.** The about page, the welcome page and the Your Team page carry the same menu in the same order: About, Welcome, Your Team, Live, API, with the page itself marked. The cards at the foot of a page follow that order too. The root page, `GET /` (`server/web/root.html`), is the way into the site: a list of the same five links in the same order, each with a line on what it is. On every page the gnome in the top left links to it. No page has a log-out link.
 
 The root page is the game's own, not the proxy's, so that the list and the menu are kept in step in one place and the site is the same on a laptop as on the public server. The ladder is at `/live`, not at `/`, on both.
 
@@ -474,7 +509,5 @@ The root page is the game's own, not the proxy's, so that the list and the menu 
 - **No more than the teams are told:** it says what `AGENTS.md` in the starter kit says, shorter. Giant underpants and the laundry get the same hints as there and nothing else.
 - **The same for everyone:** it uses no login header and runs no script.
 
-- **What the login email is trusted with:** the proxy puts the person's address in `X-Auth-Request-Email`, and removes any value a client sent. Without that proxy, anyone can send the header, so it is never what lets a request do something. The welcome page greets by it: the name is the part of the address before the `@`, up to the first `.`, `_` or `+`, capitalised (`anna.svensson@...` is "Anna"), and only if that is letters (with `-` or `'` between them). Otherwise, and without the header, the greeting has no name. The full address is shown, escaped, as "Logged in as". The Your Clan page goes by it to tell which team a person is on, and files a person who shows a team's token under it (decision 14). On a server without the proxy, a made-up header gets a made-up person onto a team whose token the sender already has, and tells which team an address is on.
-- **The join code, if asked for:** `--show-join-code`, or `UNDERPANTS_SHOW_JOIN_CODE` set to `1` or `true` (`0`, `false`, empty or unset leave it off, and any other value stops the server). Off by default. When it is on, the server has a join code and the request carries a non-empty `X-Auth-Request-Email`, the register step shows the code, escaped. In every other case the page holds no trace of it. The code is in no API response, log line or startup banner, and registration still checks it by its hash.
-- **Only behind a login:** the game server cannot tell a real login's `X-Auth-Request-Email` from one a client made up. Showing the code is safe only behind a proxy that requires a login for `/welcome`, sets the header itself and removes any value the client sent. On a server without such a proxy, `--show-join-code` hands the code to anyone who sends the header.
+- **What the login email is trusted with:** the proxy puts the person's address in `X-Auth-Request-Email`, and removes any value a client sent. The welcome page greets by it: the name is the part of the address before the `@`, up to the first `.`, `_` or `+`, capitalised (`anna.svensson@...` is "Anna"), and only if that is letters (with `-` or `'` between them). Otherwise, and without the header, the greeting has no name. The full address is shown, escaped, as "Logged in as". Only with `--behind-proxy`, and only outside `/api`, does the address decide anything: who is on which team, who sees a team's token on Your Team, and who sees a clan's error messages on its page. Without the flag it is used for the greeting and nothing else, since anyone can send the header.
 - **Never cached, nothing run:** the page is `Cache-Control: no-store`, since it greets one person, and its `Content-Security-Policy` allows inline styles and images from the server only: no scripts at all.

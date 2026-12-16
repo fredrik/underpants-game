@@ -1,16 +1,59 @@
 // Shared data shapes for the contestant HTTP server.
-// Engine rules live in engine/types.ts; these shapes cover teams, uploads,
-// preflight checks, rounds, and the rolling ladder.
+// Engine rules live in engine/types.ts; these shapes cover teams, clans,
+// uploads, preflight checks, rounds, and the rolling ladder.
+//
+// A team is the people; a clan is what plays. A team has at most one active
+// clan, and a clan keeps its games, versions and page after it stops playing.
 
-import type { TeamGameFeedback } from "./feedback.ts";
-import type { Orders, TurnStatus } from "../engine/types.ts";
+import type { ClanGameFeedback } from "./feedback.ts";
+import type { ClanName, Orders, TurnStatus } from "../engine/types.ts";
 
-/** One registered team: configured at startup, added by an admin, or self-registered. */
+/** A team given at startup (`--teams`, `--team` or the demo teams): its name and its token. */
 export type TeamConfig = {
-  /** URL-safe slug identifying the team on the ladder and in replays. */
+  /** The name it goes by while it has no members. */
   name: string;
-  /** Secret bearer token for uploading clans and reading private metadata. */
+  /** Secret bearer token, given in the configuration rather than worked out by the server. */
   token: string;
+};
+
+/** A team as the server keeps it, in `teams.json`. Never served as it is. */
+export type StoredTeam = {
+  /** A random id, since the team's name changes with its members. */
+  id: string;
+  /** The name it was given by the organizer or a development server, used while it has no members. */
+  givenName?: string;
+  /** Given at startup: its token comes from the configuration, not the secret. */
+  configured?: boolean;
+  /** Counts up each time the token is replaced. The token is worked out from it. */
+  generation: number;
+  /** When the current token was made. */
+  tokenSince: string;
+  createdAt: string;
+  /** Who created it on the Your Team page, if anyone. */
+  createdBy?: string;
+  /** Members by login email, in the order they joined. */
+  members: { email: string; joinedAt: string }[];
+  /** People invited who have not joined yet. */
+  invitations: { email: string; invitedAt: string; invitedBy: string | null }[];
+  /** When a member last left, so Your Team can suggest replacing the token. */
+  lastLeftAt?: string;
+  /** Set when the last member left: the team no longer exists. */
+  endedAt?: string;
+  /** The team's name when it ended. */
+  endedName?: string;
+};
+
+/** Whether a clan plays: active, retired by its team, or abandoned when its team ended. */
+export type ClanStatus = "active" | "retired" | "abandoned";
+
+/** A clan's names: what the archive, the state and the server go by, and what people see. */
+export type ClanRef = {
+  /** Permanent random UUID. */
+  id: string;
+  /** Display name, chosen by the team. */
+  name: string;
+  /** Dashed name for URLs, made from the display name. */
+  slug: string;
 };
 
 /** Result of running a freshly uploaded clan through one sandboxed test turn. */
@@ -27,24 +70,33 @@ export type PreflightResult = {
   ignoredOrders?: { unknownGnome: number; invalidAction: number };
 };
 
-/** Metadata about one uploaded version of a team's clan (safe to return to that team). */
-export type TeamSubmissionMeta = {
+/** Metadata about one uploaded version of a clan (safe to return to its team). */
+export type SubmissionMeta = {
   version: number;
   sha256: string;
   bytes: number;
   uploadedAt: string;
+  /** The models the team's agent said built it. Its own word, not checked. */
+  models: string[];
   preflight: PreflightResult;
 };
 
 /** Internal submission record stored on disk, including the local file name. */
-export type StoredSubmission = TeamSubmissionMeta & {
-  /** File name inside the team's submission directory, never exposed over HTTP. */
+export type StoredSubmission = SubmissionMeta & {
+  /** File name inside the clan's directory, never exposed over HTTP. */
   file: string;
 };
 
-/** Persisted submission ledger for one team. */
-export type TeamLedger = {
+/** A clan as the server keeps it, in `clans/<id>/meta.json`. */
+export type StoredClan = ClanRef & {
+  /** The id of the team that plays it. */
   team: string;
+  /** Dashed names it had before a rename. They stay reserved and lead to its page. */
+  oldSlugs: string[];
+  status: ClanStatus;
+  createdAt: string;
+  /** When it was retired or abandoned. */
+  endedAt?: string;
   activeVersion: number;
   history: StoredSubmission[];
 };
@@ -65,9 +117,11 @@ export type GameSummary = {
   seed: number;
   /** How many underpants one gnome could carry in this game. */
   carryCap: number;
-  /** Team names, indexed by seat (0..3). */
+  /** Clan ids and names as they were when the game started, by seat (0..3). */
+  clans: ClanName[];
+  /** Team names as they were when the game started, by seat. */
   teams: string[];
-  /** True for seats filled by a house reference clan when fewer than 4 teams exist. */
+  /** True for seats filled by a house reference clan when fewer than 4 clans exist. */
   referenceSeats: boolean[];
   /** Submission version that played in each seat. */
   versions: number[];
@@ -79,10 +133,14 @@ export type GameSummary = {
 };
 
 /**
- * One team's results across its games in a single round: what the ladder needs
+ * One clan's results across its games in a single round: what the ladder needs
  * and nothing more. The rest is in the event archive.
  */
-export type TeamRoundSummary = {
+export type ClanRoundSummary = {
+  /** The clan's id. */
+  clan: string;
+  /** Its name and its team's name in the round's games. */
+  name: string;
   team: string;
   version: number;
   isReference: boolean;
@@ -103,31 +161,39 @@ export type RoundSummary = {
   /** The most eventful game of the round, showcased on the big screen. */
   featuredGameId: string | null;
   games: GameSummary[];
-  teams: TeamRoundSummary[];
+  clans: ClanRoundSummary[];
 };
 
-/** One team's feedback for a round: points, rank and final stash per game, and its own errors. */
-export type TeamRoundDetail = {
+/** One clan's feedback for a round: points, rank and final stash per game, and its own errors. */
+export type ClanRoundDetail = {
   round: number;
-  summary: TeamRoundSummary;
+  summary: ClanRoundSummary;
   games: {
     gameId: string;
     game: number | null;
     seat: number;
+    clans: ClanName[];
     teams: string[];
     versions: number[];
-    feedback: TeamGameFeedback;
+    feedback: ClanGameFeedback;
     archiveUrl: string;
     viewerUrl: string;
   }[];
 };
 
-/** One row on the rolling ladder. */
+/** One row on the rolling ladder: an active clan. */
 export type LadderEntry = {
   rank: number;
+  /** The clan's id, name and dashed name. */
+  clan: string;
+  name: string;
+  slug: string;
+  /** The name of the team that plays it, as it is now. */
   team: string;
-  points: number;
+  /** What it is ranked by: points per game over the window. */
   avgPointsPerGame: number;
+  /** Points over the window. */
+  points: number;
   avgStash: number;
   gamesPlayed: number;
   /** Points scored in each round of the window, oldest to newest (null if absent). */
@@ -152,38 +218,49 @@ export type LadderSnapshot = {
   standings: LadderEntry[];
 };
 
-/** One of a team's games in a round, as the round's summary has it. */
-export type TeamProfileGame = {
+/** One of a clan's games in a round, as the round's summary has it. */
+export type ClanProfileGame = {
   gameId: string;
   game: number | null;
-  /** The seat the team played in (0..3). */
+  /** The seat the clan played in (0..3). */
   seat: number;
   /** By seat. */
+  clans: ClanName[];
   teams: string[];
   versions: number[];
   stashes: number[];
   points: number[];
 };
 
-/** One team's public page of facts: where it stands and how its rounds went. */
-export type TeamProfile = {
+/** One version of a clan, as its public page shows it. */
+export type PublicVersion = { version: number; uploadedAt: string; models: string[] };
+
+/** One clan's public page of facts: who it is, where it stands and how its rounds went. */
+export type ClanProfile = ClanRef & {
+  status: ClanStatus;
+  createdAt: string;
+  endedAt: string | null;
+  /** Dashed names it had before, which lead here. */
+  oldSlugs: string[];
+  /** The name of the team that plays it, or played it if the team has ended. */
   team: string;
   activeVersion: number;
   lastUploadAt: string;
-  /** The team's row on the rolling ladder. */
+  versions: PublicVersion[];
+  /** The clan's row on the rolling ladder, while it is active. */
   ladder: LadderEntry | null;
-  /** How many teams the ladder ranks. */
-  teamsOnLadder: number;
+  /** How many clans the ladder ranks. */
+  clansOnLadder: number;
   currentRound: number;
-  /** How many rounds the team has played in all. */
+  /** How many rounds the clan has played in all. */
   roundsPlayed: number;
-  /** The team's latest rounds, newest first. At most 60 of them. */
-  rounds: (TeamRoundSummary & {
+  /** The clan's latest rounds, newest first. At most 60 of them. */
+  rounds: (ClanRoundSummary & {
     round: number;
     finishedAt: string;
     /** False once the round's replays, events and per-game feedback are gone. */
     retained: boolean;
-    games: TeamProfileGame[];
+    games: ClanProfileGame[];
   })[];
 };
 
@@ -195,9 +272,11 @@ export type GameFeedbackDocument = {
   seed: number;
   /** How many underpants one gnome could carry in this game. */
   carryCap: number;
+  clans: ClanName[];
   teams: string[];
   versions: number[];
-  clans: TeamGameFeedback[];
+  /** Each seat's feedback, by seat. */
+  feedback: ClanGameFeedback[];
 };
 
 /** One finished game in the event archive's listing. */
