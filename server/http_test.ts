@@ -1648,7 +1648,7 @@ Deno.test("the welcome page says how a team gets going on this server", async ()
   const proxied = await startTestServer({ teams: [], behindProxy: true });
   try {
     const before = await (await fetch(`${proxied.base}/welcome`, { headers: LOGIN })).text();
-    assertStringIncludes(before, "Create your team, or join it");
+    assertStringIncludes(before, "Create or join a team");
     const made = await teamForm(proxied.base, "anna.svensson@example.com", { action: "create" });
     await made.body?.cancel();
     const after = await (await fetch(`${proxied.base}/welcome`, { headers: LOGIN })).text();

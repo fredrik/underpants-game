@@ -68,7 +68,7 @@ function teamStep(ctx: WelcomeContext): string {
           give the token to your agent.</p>`;
   }
   if (ctx.behindProxy) {
-    return `<h3>Create your team, or join it</h3>
+    return `<h3>Create or join a team</h3>
           <p>One of you creates the team on <a href="/team">Your Team</a>, with one button, and
           invites the others there. An invited teammate presses Join on their own Your Team page.
           The page shows the team's token, the key your agent needs.</p>`;
