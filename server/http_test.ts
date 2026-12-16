@@ -2253,7 +2253,7 @@ Deno.test("a team's agent lists and invites people, withdraws invitations, and n
 });
 
 Deno.test("the about page tells the game and its rules with the server's numbers", async () => {
-  const config = { ...FAST_CONFIG, turns: 77, vision: 4, sleepTurns: 13, carryCap: 2 };
+  const config = { ...FAST_CONFIG, turns: 77, sleepTurns: 13, carryCap: 2 };
   const srv = await startTestServer({ config, clans: false });
   try {
     const res = await fetch(`${srv.base}/about`);
@@ -2268,7 +2268,7 @@ Deno.test("the about page tells the game and its rules with the server's numbers
     // Every marker is filled in, from this server's settings.
     assertEquals(html.includes("{{"), false);
     assertStringIncludes(html, "after 77 turns");
-    assertStringIncludes(html, "sees 4 tiles");
+    assertEquals(/The map|A turn|Sight/.test(html), false);
     assertStringIncludes(html, "for 13 turns");
     assertStringIncludes(html, "up to 2 underpants");
     assertStringIncludes(html, `${DEFAULT_BUDGET.turnMs} ms`);

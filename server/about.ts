@@ -24,7 +24,6 @@ export type AboutContext = {
     | "maxHp"
     | "carryCap"
     | "sleepTurns"
-    | "vision"
   >;
   budget: TimeBudget;
   /** How many rounds the ladder adds up. */
@@ -45,7 +44,6 @@ export async function renderAbout(ctx: AboutContext): Promise<string> {
     maxHp: rules.maxHp,
     carryCap: rules.carryCap,
     sleepTurns: rules.sleepTurns,
-    vision: rules.vision,
     firstTurnMs: budget.firstTurnMs,
     turnMs: budget.turnMs,
     windowRounds: ctx.windowRounds,
