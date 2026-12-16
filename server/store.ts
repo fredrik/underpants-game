@@ -23,6 +23,8 @@ import type {
   ClanRoundSummary,
   GameFeedbackDocument,
   GameSummary,
+  Kit,
+  KitColours,
   PreflightResult,
   RoundSummary,
   StoredClan,
@@ -31,6 +33,7 @@ import type {
   SubmissionMeta,
   TeamConfig,
 } from "./types.ts";
+import { freeKit, isKit, kitColours, sameKit } from "../viewer/browser/kits.js";
 
 export { normalizeEmail };
 
@@ -171,6 +174,8 @@ export type ActiveClanSnapshot = {
   clan: ClanRef;
   /** The name of its team when the round starts. */
   team: string;
+  /** Its team's colours when the round starts. */
+  kit?: Kit;
   version: number;
   filePath: string;
 };
@@ -353,6 +358,64 @@ export class ServerStore {
       this.#teams.set(team.id, team);
     }
     for (const id of this.#teams.keys()) await this.#indexToken(id);
+    // Teams from before kits, or with colours that are no longer offered,
+    // get a kit each, oldest first.
+    const bare = this.liveTeamIds().map((id) => this.#teams.get(id)!).filter((t) => !isKit(t.kit));
+    for (const team of bare) {
+      delete team.kit;
+      team.kit = this.#freeKit();
+    }
+    if (bare.length) await this.#saveTeams();
+  }
+
+  /** The kits live teams wear, but for `except`'s. */
+  #wornKits(except?: string): Kit[] {
+    return [...this.#teams.values()]
+      .filter((t) => !t.endedAt && t.kit && t.id !== except)
+      .map((t) => t.kit!);
+  }
+
+  /**
+   * The kit for a new team: the first ready-made one that no live team wears,
+   * or any other no live team wears. With all 256 worn, sky blue.
+   */
+  #freeKit(): Kit {
+    return freeKit(this.#wornKits()) ?? { hat: "sky", tunic: "sky" };
+  }
+
+  /** The kit a team keeps, or undefined if there is no such team. */
+  kitOf(teamId: string): Kit | undefined {
+    return this.#teams.get(teamId)?.kit;
+  }
+
+  /** The colours a team's gnomes are drawn in, or undefined if there is no such team. */
+  kitColoursOf(teamId: string): KitColours | undefined {
+    const kit = this.kitOf(teamId);
+    return kit ? kitColours(kit) : undefined;
+  }
+
+  /** The kits live teams other than `by` wear. */
+  takenKits(by?: string): Kit[] {
+    return this.#wornKits(by).map((k) => ({ ...k }));
+  }
+
+  /** Whether a live team other than `by` wears `kit`. */
+  kitTaken(kit: Kit, by?: string): boolean {
+    return this.#wornKits(by).some((k) => sameKit(k, kit));
+  }
+
+  /**
+   * Gives a live team the colours its members picked. Answers `taken` if
+   * another live team wears them: no two live teams wear the same kit.
+   */
+  async setKit(teamId: string, kit: Kit): Promise<"set" | "taken" | "no-team" | "invalid"> {
+    const team = this.#teams.get(teamId);
+    if (!team || team.endedAt) return "no-team";
+    if (!isKit(kit)) return "invalid";
+    if (this.kitTaken(kit, teamId)) return "taken";
+    team.kit = { hat: kit.hat, tunic: kit.tunic };
+    await this.#saveTeams();
+    return "set";
   }
 
   /** Writes the teams as they stand when the write starts, one write after another. */
@@ -376,6 +439,7 @@ export class ServerStore {
       createdAt: now,
       members: [],
       invitations: [],
+      kit: this.#freeKit(),
       ...fields,
     };
   }
@@ -783,7 +847,12 @@ export class ServerStore {
   }
 
   /** The active clans, by name, with what the rankings need. */
-  rankedClans(): (ClanRef & { team: string; activeVersion: number; lastUploadAt: string })[] {
+  rankedClans(): (ClanRef & {
+    team: string;
+    activeVersion: number;
+    lastUploadAt: string;
+    kit?: KitColours;
+  })[] {
     return [...this.#clans.values()]
       .filter((c) => c.status === "active")
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
@@ -792,6 +861,7 @@ export class ServerStore {
         team: this.teamName(c.team),
         activeVersion: c.activeVersion,
         lastUploadAt: activeSubmission(c).uploadedAt,
+        kit: this.kitColoursOf(c.team),
       }));
   }
 
@@ -805,6 +875,7 @@ export class ServerStore {
         return {
           clan: clanRef(c),
           team: this.teamName(c.team),
+          kit: this.kitOf(c.team),
           version: active.version,
           filePath: `${this.dataDir}/clans/${c.id}/${active.file}`,
         };

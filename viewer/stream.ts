@@ -3,6 +3,7 @@
 //   GET /                    the page (viewer/browser/index.html)
 //   GET /viewer.js           the page's script (viewer/browser/viewer.js)
 //   GET /sight.js            what a clan sees, which the script imports (viewer/browser/sight.js)
+//   GET /kits.js             the teams' colours, which the script imports (viewer/browser/kits.js)
 //   GET /sprites/<name>.png  the pixel-art sprite sheets (viewer/browser/sprites/)
 //   GET /events              the game:
 //     event: start  data: GameStart
@@ -15,9 +16,17 @@ import type { ClanName, Config, Frame, GameMap } from "../engine/types.ts";
 
 /**
  * What a viewer needs before the first frame: team names by clan, and clan
- * names, which games from before them do not have.
+ * names, which games from before them do not have. `kits` is the colours each
+ * seat wore (see viewer/browser/kits.js); a game without them shows each seat
+ * in its own colours.
  */
-export type GameStart = { map: GameMap; teams: string[]; clans?: ClanName[]; config: Config };
+export type GameStart = {
+  map: GameMap;
+  teams: string[];
+  clans?: ClanName[];
+  config: Config;
+  kits?: { hat: string; tunic: string; accent: string }[];
+};
 
 const encoder = new TextEncoder();
 
@@ -157,6 +166,18 @@ const PAGE_FILES: Record<string, { file: URL; type: string }> = {
   "/sight.js": {
     file: new URL("./browser/sight.js", import.meta.url),
     type: "text/javascript; charset=utf-8",
+  },
+  "/kits.js": {
+    file: new URL("./browser/kits.js", import.meta.url),
+    type: "text/javascript; charset=utf-8",
+  },
+  "/sprites/gnomes-kit.png": {
+    file: new URL("./browser/sprites/gnomes-kit.png", import.meta.url),
+    type: "image/png",
+  },
+  "/sprites/burrows-kit.png": {
+    file: new URL("./browser/sprites/burrows-kit.png", import.meta.url),
+    type: "image/png",
   },
   "/sprites/gnomes.png": {
     file: new URL("./browser/sprites/gnomes.png", import.meta.url),

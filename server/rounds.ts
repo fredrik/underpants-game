@@ -16,6 +16,7 @@ import {
 } from "./feedback.ts";
 import { gameSeed, type MatchEntrant, type ScheduledGame, scheduleRound } from "./matchmaking.ts";
 import type { ServerStore } from "./store.ts";
+import { seatKits } from "../viewer/browser/kits.js";
 import type { ClanRoundSummary, GameFeedbackDocument, GameSummary, RoundSummary } from "./types.ts";
 
 /** A fresh seed for a clan's Math.random, unrelated to the game's seed. */
@@ -325,6 +326,7 @@ export class RoundCoordinator {
       name: s.clan.id,
       display: s.clan.name,
       team: s.team,
+      kit: s.kit,
       file: s.filePath,
       version: s.version,
       isReference: false,
@@ -382,6 +384,7 @@ export class RoundCoordinator {
     const teams = scheduled.entrants.map((e) => e.team);
     const versions = scheduled.entrants.map((e) => e.version);
     const referenceSeats = scheduled.entrants.map((e) => e.isReference);
+    const kits = seatKits(scheduled.entrants.map((e) => e.kit));
 
     const runners = await Promise.all(
       // Clans get a random number generator of their own, not seeded from the game's seed,
@@ -411,6 +414,7 @@ export class RoundCoordinator {
         clans,
         teams,
         referenceSeats,
+        kits,
         versions,
         stashes: clansFeedback.map((c) => c.stash),
         points: clansFeedback.map((c) => c.points),

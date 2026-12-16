@@ -202,10 +202,11 @@
       gap: 0.5rem;
       flex-wrap: wrap;
     }
+    /* A row's --kit is its team's accent colour, for its name and its trend line. */
     .team-name {
       font-weight: 700;
       font-size: 1.05rem;
-      color: #f3f5fa;
+      color: var(--kit, #f3f5fa);
     }
     .team-of {
       flex-basis: 100%;
@@ -244,13 +245,13 @@
     }
     .spark .line {
       fill: none;
-      stroke: #56b4e9;
+      stroke: var(--kit, #56b4e9);
       stroke-width: 2;
       stroke-linejoin: round;
       stroke-linecap: round;
     }
     .spark .pt {
-      fill: #56b4e9;
+      fill: var(--kit, #56b4e9);
     }
     .spark .hit {
       fill: transparent;
@@ -348,6 +349,14 @@
       height: 9px;
       border-radius: 2px;
       flex: none;
+    }
+    /* A team's kit: its gnomes' hat colour over their tunic colour. */
+    .kit {
+      width: 10px;
+      height: 14px;
+      border-radius: 3px;
+      flex: none;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
     }
     .seat-score {
       margin-left: auto;
@@ -499,7 +508,12 @@
     </p>
 
     <script>
+    /** Seat colours, for a clan that is not on the ladder. */
     const CLAN_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
+    /** A badge in a team's kit: hat colour over tunic colour. */
+    function kitBadge(kit) {
+      return `<span class="kit" style="background:linear-gradient(${kit.hat} 0 45%, ${kit.tunic} 45% 100%)"></span>`;
+    }
     const rankingsBody = document.getElementById("rankings-body");
     const windowMeta = document.getElementById("window-meta");
     const carryPill = document.getElementById("carry-pill");
@@ -654,10 +668,11 @@
             trendHtml = `<span class="trend down">&#9660;${Math.abs(row.trend)}</span>`;
           }
           const trendLine = sparkline(row.roundPoints, data.roundsIncluded);
-          return `<tr>
+          return `<tr${row.kit ? ` style="--kit: ${esc(row.kit.accent)}"` : ""}>
             <td class="${rankClass}">${row.rank}</td>
             <td>
               <div class="team-cell">
+                ${row.kit ? kitBadge(row.kit) : ""}
                 <a class="team-name" href="/clans/${esc(row.slug)}" title="Clan page">${
             esc(row.name)
           }</a>
@@ -696,8 +711,15 @@
         const isFeatured = g.id === round.featuredGameId;
         const seats = (g.clans ?? g.teams.map((name) => ({ name }))).map((clan, seat) => {
           const ver = g.referenceSeats[seat] ? "house" : `v${g.versions[seat]}`;
+          const kit = g.kits?.[seat];
           return `<li>
-            <span class="swatch" style="background:${CLAN_COLORS[seat % CLAN_COLORS.length]}"></span>
+            ${
+            kit
+              ? kitBadge(kit)
+              : `<span class="swatch" style="background:${
+                CLAN_COLORS[seat % CLAN_COLORS.length]
+              }"></span>`
+          }
             <span title="${esc(g.teams[seat])}">${esc(clan.name)} <span class="ver">${ver}</span></span>
             <span class="seat-score">${g.stashes[seat]}</span>
             <span class="seat-pts">${g.points[seat]}pt</span>

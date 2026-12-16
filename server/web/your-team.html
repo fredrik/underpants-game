@@ -186,7 +186,8 @@
       outline: 2px solid #56b4e9;
       outline-offset: 1px;
     }
-    form.join button {
+    form.join button,
+    form.kit button:not(.small) {
       font: inherit;
       font-weight: 700;
       padding: 0.45rem 1.1rem;
@@ -196,8 +197,12 @@
       border-radius: 6px;
       cursor: pointer;
     }
-    form.join button:hover {
+    form.join button:hover,
+    form.kit button:not(.small):not(:disabled):hover {
       background: #7cc6f0;
+    }
+    .kit-buttons button {
+      justify-self: start;
     }
     ol.steps {
       margin: 0;
@@ -245,6 +250,87 @@
     }
     .muted {
       color: #8a93a6;
+    }
+    /* Your colours: a picture of the team's gnomes and a swatch per colour. */
+    form.kit {
+      padding: 1rem 1.25rem;
+      display: grid;
+      gap: 0.75rem;
+    }
+    .kit-preview {
+      width: 320px;
+      max-width: 100%;
+      height: auto;
+      image-rendering: pixelated;
+      background: #2a303b;
+      border-radius: 10px;
+      padding: 6px 10px;
+    }
+    form.kit p {
+      margin: 0;
+    }
+    form.kit fieldset {
+      border: 0;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+    form.kit legend {
+      width: 100%;
+      margin-bottom: 0.35rem;
+      color: #b4bccb;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .swatch {
+      position: relative;
+      cursor: pointer;
+    }
+    .swatch input {
+      position: absolute;
+      opacity: 0;
+      inset: 0;
+      margin: 0;
+      cursor: pointer;
+    }
+    .swatch span:not(.sr) {
+      display: block;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+    }
+    .swatch input:checked + span {
+      box-shadow: 0 0 0 2px #111318, 0 0 0 4px #f3f5fa;
+    }
+    .swatch input:focus-visible + span {
+      outline: 2px solid #56b4e9;
+      outline-offset: 4px;
+    }
+    /* Worn by another team together with the other part as picked. */
+    .swatch.taken span:not(.sr) {
+      opacity: 0.35;
+      background-image: linear-gradient(135deg, transparent 45%, #111318 45% 55%, transparent 55%)
+        !important;
+    }
+    .sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    .kit-buttons {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    form.kit button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
     }
     form.inline {
       display: inline;
@@ -359,6 +445,7 @@
     }
     </style>
     <script src="/copy.js" defer></script>
+    <script src="/kit-picker.js" defer></script>
   </head>
   <body>
     <header>

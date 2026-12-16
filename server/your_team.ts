@@ -9,6 +9,7 @@
 // server and changes nothing. The page never changes a clan: clans are made,
 // uploaded to, renamed and retired by the team's agent, through the API.
 
+import { COLOURS, isKit, type Kit } from "../viewer/browser/kits.js";
 import type { ServerStore } from "./store.ts";
 import { MAX_TEAM_MEMBERS } from "./store.ts";
 import { escapeHtml, fillMarkers } from "./welcome.ts";
@@ -22,7 +23,8 @@ export type YourTeamNote =
   | "invited"
   | "withdrawn"
   | "left"
-  | "ended";
+  | "ended"
+  | "kit";
 
 const NOTES: Record<YourTeamNote, string> = {
   "created": "Your team is created. Invite your teammates below, and give the token to your agent.",
@@ -32,6 +34,7 @@ const NOTES: Record<YourTeamNote, string> = {
   "withdrawn": "The invitation is withdrawn.",
   "left": "You have left the team.",
   "ended": "You have left, and the team has ended. Its clan is abandoned.",
+  "kit": "Your gnomes wear their new colours from the next round.",
 };
 
 export type YourTeamContext = {
@@ -45,6 +48,8 @@ export type YourTeamContext = {
   token: string | null;
   note: YourTeamNote | null;
   problem: string | null;
+  /** Colours to show instead of the team's own, picked but not yet worn. */
+  trying?: Kit | null;
 };
 
 const e = escapeHtml;
@@ -255,9 +260,66 @@ function teamCards(ctx: YourTeamContext, team: string, email: string): string {
         </form>`,
   );
 
-  return [teamCard, tokenCard, clanCard, invitationCards(ctx, email), leaveCard]
+  return [teamCard, kitCard(ctx, team), tokenCard, clanCard, invitationCards(ctx, email), leaveCard]
     .filter((c) => c !== "")
     .join("\n      ");
+}
+
+/** The picture of a kit, as `/kit.png` draws it. */
+export function kitImageUrl(kit: Kit): string {
+  return `/kit.png?hat=${encodeURIComponent(kit.hat)}&tunic=${encodeURIComponent(kit.tunic)}`;
+}
+
+/** One row of colour swatches to pick a hat or a tunic from. */
+function swatches(part: "hat" | "tunic", picked: string): string {
+  return COLOURS.map((c) =>
+    `<label class="swatch" title="${e(c.name)}"><input type="radio" name="${part}" value="${c.id}"${
+      c.id === picked ? " checked" : ""
+    }><span style="background:${part === "hat" ? c.hat : c.tunic}"></span><span class="sr">${
+      e(c.name)
+    }</span></label>`
+  ).join("");
+}
+
+/**
+ * The team's colours: a picture of its gnomes and burrow, and a swatch for
+ * each colour of hat and tunic. Works as a plain form; the page's script only
+ * redraws the picture as colours are picked and marks those other teams wear.
+ */
+function kitCard(ctx: YourTeamContext, team: string): string {
+  const own = ctx.store.kitOf(team)!;
+  const shown = ctx.trying && isKit(ctx.trying) ? ctx.trying : own;
+  const trying = shown.hat !== own.hat || shown.tunic !== own.tunic;
+  const taken = ctx.store.takenKits(team).map((k) => `${k.hat}/${k.tunic}`).join(" ");
+  const name = (id: string) => COLOURS.find((c) => c.id === id)!.name.toLowerCase();
+  return card(
+    "Your colours",
+    `<form class="kit" method="post" action="/team" data-taken="${e(taken)}" data-worn="${
+      e(`${own.hat}/${own.tunic}`)
+    }">
+          ${hidden("action", "kit")}
+          <img class="kit-preview" src="${e(kitImageUrl(shown))}" width="320" height="96"
+            alt="Your gnomes and burrow, with a ${e(name(shown.hat))} hat and a ${
+      e(name(shown.tunic))
+    } tunic">
+          <p class="muted kit-status">${
+      trying
+        ? "Not worn yet: press Wear these to keep them."
+        : "What your gnomes wear in every game, and your burrow too."
+    }</p>
+          <fieldset><legend>Hat</legend>${swatches("hat", shown.hat)}</fieldset>
+          <fieldset><legend>Tunic</legend>${swatches("tunic", shown.tunic)}</fieldset>
+          <p class="muted kit-taken" hidden>Another team wears these colours. Pick another hat or tunic.</p>
+          <div class="kit-buttons">
+            <button class="small" type="submit" formmethod="get" formaction="/team" name="try" value="1">Preview</button>
+            <button type="submit">Wear these</button>
+          </div>
+        </form>
+        <div class="card-body card-foot">
+          <p>No two teams wear the same colours. New colours show from the next round's games;
+          games already played keep the colours they had.</p>
+        </div>`,
+  );
 }
 
 /** The Your Team page, with every value that came from outside escaped. */

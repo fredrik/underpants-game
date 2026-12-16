@@ -181,6 +181,14 @@
       color: #9aa3b5;
       font-size: 0.85rem;
     }
+    .clan-head .kit {
+      display: inline-block;
+      width: 0.5em;
+      height: 0.7em;
+      margin-right: 0.35em;
+      border-radius: 4px;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+    }
     .clan-meta {
       margin: 0.3rem 0 0;
       color: #9aa3b5;
@@ -881,7 +889,18 @@
     }
 
     function renderWho() {
-      $("clan-name").textContent = profile.name;
+      if (profile.kit) {
+        // The team's kit: its gnomes' hat colour over their tunic colour.
+        const kit = el("span", {
+          class: "kit",
+          title: "The colours this clan's gnomes wear in every game",
+        });
+        kit.style.background =
+          `linear-gradient(${profile.kit.hat} 0 45%, ${profile.kit.tunic} 45% 100%)`;
+        $("clan-name").replaceChildren(kit, profile.name);
+      } else {
+        $("clan-name").textContent = profile.name;
+      }
       document.title = `${profile.name} — Underpants Game`;
       const ended = profile.status === "retired"
         ? el("span", { class: "ended", text: "retired" })
@@ -1215,7 +1234,7 @@
             game.clans.map((clan, seat) => {
               const bar = el("span", { class: "bar" });
               bar.style.width = `${(game.stashes[seat] / top) * 100}%`;
-              bar.style.background = SEAT_COLORS[seat % SEAT_COLORS.length];
+              bar.style.background = game.kits?.[seat]?.tunic ?? SEAT_COLORS[seat % SEAT_COLORS.length];
               return el(
                 "li",
                 { class: seat === game.seat ? "own" : null },

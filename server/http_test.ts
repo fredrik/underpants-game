@@ -8,7 +8,7 @@ import { Players } from "./players.ts";
 import { escapeHtml, greetingName } from "./welcome.ts";
 import { RoundCoordinator } from "./rounds.ts";
 import { ServerStore } from "./store.ts";
-import type { GameSummary, TeamConfig } from "./types.ts";
+import type { GameSummary, Kit, TeamConfig } from "./types.ts";
 
 const STARTER = new URL("../clans/starter.ts", import.meta.url).pathname;
 const STARTER_SOURCE = await Deno.readTextFile(STARTER);
@@ -554,6 +554,15 @@ Deno.test("running a round updates the rankings, serves feedback & replays, stre
       const sseText = await sseRes.text();
       assertStringIncludes(sseText, "event: start\n");
       assertStringIncludes(sseText, '"clans":[{"id":');
+      // Every seat wears colours of its own, and a team's are the ones the rankings show.
+      const start = JSON.parse(sseText.split("\n")[1].slice("data: ".length));
+      assertEquals(start.kits.length, 4);
+      assertEquals(new Set(start.kits.map((k: Kit) => `${k.hat}${k.tunic}`)).size, 4);
+      for (const row of rankings.standings) {
+        assertEquals(Object.keys(row.kit), ["hat", "tunic", "accent"]);
+        const seat = start.clans.findIndex((c: { id: string }) => c.id === row.clan);
+        if (seat >= 0) assertEquals(start.kits[seat], row.kit);
+      }
       assertStringIncludes(sseText, "event: frame\n");
       assertStringIncludes(sseText, `event: end\ndata: {"frames":${FAST_CONFIG.turns + 1}}`);
     } finally {
@@ -2429,6 +2438,67 @@ Deno.test("the viewer stream answers the viewer page's ticket and the organizer,
       assertEquals(denied.status, 401, url);
       assertStringIncludes(denied.body.hint, "/api/archive/games/");
     }
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a member picks the team's colours on Your Team, and no two teams wear the same", async () => {
+  const srv = await startTestServer({ teams: [], behindProxy: true });
+  const anna = "anna@example.com";
+  const bo = "bo@example.com";
+  try {
+    assertEquals((await teamForm(srv.base, anna, { action: "create" })).status, 303);
+    assertEquals((await teamForm(srv.base, bo, { action: "create" })).status, 303);
+
+    // Each team starts in a ready-made kit of its own, shown as a picture.
+    const page = await teamPage(srv.base, anna);
+    assertStringIncludes(page, "Your colours");
+    assertStringIncludes(page, 'src="/kit.png?hat=sky&amp;tunic=sky"');
+    assertStringIncludes(page, 'data-taken="orange/orange"');
+    assertStringIncludes(page, '<script src="/kit-picker.js" defer></script>');
+    const picker = await fetch(`${srv.base}/kit-picker.js`);
+    assertEquals(picker.status, 200);
+    assertStringIncludes(picker.headers.get("content-type")!, "javascript");
+    assertStringIncludes(await picker.text(), "form.kit");
+
+    // The picture is a PNG, for any two of the sixteen colours.
+    const png = await fetch(`${srv.base}/kit.png?hat=neon-pink&tunic=charcoal`);
+    assertEquals(png.status, 200);
+    assertEquals(png.headers.get("content-type"), "image/png");
+    assertEquals([...new Uint8Array(await png.arrayBuffer()).slice(1, 4)], [0x50, 0x4e, 0x47]);
+    const bad = await fetch(`${srv.base}/kit.png?hat=neon-pink&tunic=plaid`);
+    assertEquals(bad.status, 400);
+    await bad.body?.cancel();
+
+    // Preview shows picked colours without keeping them.
+    const trying = await (await fetch(`${srv.base}/team?hat=red&tunic=navy&try=1`, {
+      headers: { "x-auth-request-email": anna },
+    })).text();
+    assertStringIncludes(trying, 'src="/kit.png?hat=red&amp;tunic=navy"');
+    assertStringIncludes(trying, "Not worn yet");
+
+    // Wear these keeps them; another team's are refused.
+    const saved = await teamForm(srv.base, anna, { action: "kit", hat: "red", tunic: "navy" });
+    assertEquals(saved.status, 303);
+    assertEquals(saved.headers.get("location"), "/team?done=kit");
+    const refused = await teamForm(srv.base, bo, { action: "kit", hat: "red", tunic: "navy" });
+    assertEquals(refused.status, 409);
+    assertStringIncludes(await refused.text(), "Another team wears those colours");
+    const nonsense = await teamForm(srv.base, bo, { action: "kit", hat: "red", tunic: "plaid" });
+    assertEquals(nonsense.status, 400);
+    await nonsense.body?.cancel();
+    // Someone on no team changes nothing.
+    const outsider = await teamForm(srv.base, "cy@example.com", {
+      action: "kit",
+      hat: "green",
+      tunic: "green",
+    });
+    assertEquals(outsider.status, 409);
+    await outsider.body?.cancel();
+
+    assertStringIncludes(await teamPage(srv.base, anna), 'src="/kit.png?hat=red&amp;tunic=navy"');
+    assertStringIncludes(await teamPage(srv.base, bo), 'data-taken="red/navy"');
   } finally {
     await srv.close();
   }
