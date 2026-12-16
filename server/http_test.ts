@@ -2252,8 +2252,8 @@ Deno.test("a team's agent lists and invites people, withdraws invitations, and n
   }
 });
 
-Deno.test("the about page tells the game, the setup and the rules with the server's numbers", async () => {
-  const config = { ...FAST_CONFIG, turns: 77, vision: 4, sleepTurns: 13, carryCap: 2 };
+Deno.test("the about page tells the game and its rules with the server's numbers", async () => {
+  const config = { ...FAST_CONFIG, turns: 77, sleepTurns: 13, carryCap: 2 };
   const srv = await startTestServer({ config, clans: false });
   try {
     const res = await fetch(`${srv.base}/about`);
@@ -2263,15 +2263,14 @@ Deno.test("the about page tells the game, the setup and the rules with the serve
     // Line breaks in the page's source are not part of what it says.
     const html = (await res.text()).replace(/\s+/g, " ");
     assertStringIncludes(html, "About the Underpants Game");
-    assertStringIncludes(html, "The setup");
-    assertStringIncludes(html, "The rules in short");
+    assertStringIncludes(html, "The rules");
+    assertEquals(html.includes("The setup"), false);
     // Every marker is filled in, from this server's settings.
     assertEquals(html.includes("{{"), false);
-    assertStringIncludes(html, "A game lasts 77 turns");
-    assertStringIncludes(html, "sees 4 tiles");
+    assertStringIncludes(html, "after 77 turns");
+    assertEquals(/The map|A turn|Sight|<dt>Time/.test(html), false);
     assertStringIncludes(html, "for 13 turns");
     assertStringIncludes(html, "up to 2 underpants");
-    assertStringIncludes(html, `${DEFAULT_BUDGET.turnMs} ms`);
     assertStringIncludes(html, "over the last 5 rounds");
     // What the teams are left to find out is not on the page.
     assertEquals(/helper|worth 5|walk|washing machine|clothesline|clock hand/i.test(html), false);

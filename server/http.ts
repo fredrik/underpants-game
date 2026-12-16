@@ -525,7 +525,7 @@ export function createServerHandler(
         clanPage: "GET /clans/:clan  (a clan's page, by its dashed name or id)",
         yourTeamPage:
           "GET /team  (for a logged-in person: their team, its members, its token and its clans; or the forms to create or join one)",
-        aboutPage: "GET /about  (the game, the setup and the rules in short, for people)",
+        aboutPage: "GET /about  (the game and its rules in short, for people)",
         health: "GET /api/health",
         ladder: "GET /api/ladder  (the active clans, ranked by points per game)",
         rounds: "GET /api/rounds",
@@ -1090,11 +1090,11 @@ export function createServerHandler(
       });
     }
 
-    // The about page: the game, the setup and the rules in short, for people.
+    // The about page: the game and its rules in short, for people.
     // Its numbers are the public rules, the ones `GET /api` gives out.
     if (pathname === "/about") {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
-      const body = await renderAbout({ rules: publicRules(config), budget, windowRounds });
+      const body = await renderAbout({ rules: publicRules(config), windowRounds });
       return page(req, body, {
         // Nothing on it runs a script or loads anything but the gnome sprite.
         "content-security-policy": STATIC_PAGE_CSP,

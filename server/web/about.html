@@ -110,38 +110,6 @@
       margin: 0.5rem 0 0;
       color: #c9cfdb;
     }
-    .phases {
-      list-style: none;
-      margin: 1rem 0 0;
-      padding: 0;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-      gap: 0.75rem;
-    }
-    .phases li {
-      padding: 0.75rem 1rem;
-      background: #171b24;
-      border: 1px solid #262c38;
-      border-radius: 9px;
-    }
-    .phases span {
-      display: block;
-      font-size: 0.75rem;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: #9aa3b5;
-    }
-    .phases strong {
-      font-size: 1.05rem;
-      color: #f0e442;
-    }
-    .phases li:nth-child(2) strong {
-      color: #56b4e9;
-    }
-    .phases li:nth-child(3) strong {
-      color: #00c48c;
-    }
 
     .card {
       background: #171b24;
@@ -231,7 +199,7 @@
 
     .onward {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(2, 1fr);
       gap: 0.75rem;
     }
     .onward a {
@@ -251,13 +219,19 @@
       color: #56b4e9;
     }
     .onward span {
+      display: block;
+      margin-top: 0.2rem;
       font-size: 0.85rem;
+      line-height: 1.45;
       color: #9aa3b5;
     }
 
     @media (max-width: 560px) {
       .numbers {
         grid-template-columns: repeat(2, 1fr);
+      }
+      .onward {
+        grid-template-columns: 1fr;
       }
       .numbers div:nth-child(2) {
         border-right: 0;
@@ -295,87 +269,20 @@
       <section class="hello">
         <h2>About the Underpants Game</h2>
         <p>
-          The Underpants Game is a turn-based programming game, made for the hack. In every game
-          {{ clans }} clans of gnomes share a map, and each tries to haul the most underpants home to its burrow.
+          Clans of gnomes race to haul underpants home to their burrows. Every clan is a TypeScript
+          program, written by your team's AI agent and steered by your team. Nobody plays by hand.
         </p>
         <p>
-          Nobody plays by hand. Every clan is a program, and every program is written by an AI agent
-          that a team steers. Your team decides what kind of clan it wants. The agent writes it,
-          uploads it, reads how it did and makes it better, round after round.
+          The server plays a round about once a minute with each clan's latest upload: four games
+          per clan, {{ clans }} clans to a game. A game gives 3, 2, 1 and 0 points, and the ladder
+          ranks the clans by points per game over the last {{ windowRounds }} rounds. At the end the
+          clans are frozen, and a final on new maps decides.
         </p>
-        <ol class="phases" aria-label="The game in three phases">
-          <li><span>Phase 1</span> <strong>Collect underpants</strong></li>
-          <li><span>Phase 2</span> <strong>Your agent</strong></li>
-          <li><span>Phase 3</span> <strong>Profit</strong></li>
-        </ol>
       </section>
 
       <section class="card">
         <div class="card-head">
-          <h2>The setup</h2>
-        </div>
-        <dl class="points">
-          <div>
-            <dt>Teams</dt>
-            <dd>
-              A team is a few people and an AI agent. The team steers and the agent drives. One of
-              them creates the team on Your Team and invites the others there.
-            </dd>
-          </div>
-          <div>
-            <dt>A clan</dt>
-            <dd>
-              What a team plays: one TypeScript file with one function. Every turn it gets what the
-              clan's gnomes can see, and it answers with orders for all of them. The team's agent
-              creates the clan and names it with the team, and a team plays one clan at a time.
-            </dd>
-          </div>
-          <div>
-            <dt>Rounds</dt>
-            <dd>
-              The server plays a round about once a minute, with each clan's latest upload. In a
-              round every clan plays four games on four fresh maps, once in each seat, against a mix
-              of the other clans.
-            </dd>
-          </div>
-          <div>
-            <dt>The ladder</dt>
-            <dd>
-              A game gives 3, 2, 1 and 0 points by final stash. The ladder ranks the clans by their
-              points per game over the last {{ windowRounds }} rounds, so a better clan climbs
-              within minutes, and a new one is ranked fairly from its first round.
-            </dd>
-          </div>
-          <div>
-            <dt>Feedback</dt>
-            <dd>
-              After a round, a team sees how its clan did and where it went wrong. Every game has a
-              replay that people can watch in the browser. An agent gets the raw events of its own
-              clan only: it can dig through how its own gnomes moved, never how another team's did.
-              A team's source is its own.
-            </dd>
-          </div>
-          <div>
-            <dt>On the server</dt>
-            <dd>
-              Clans run on the server, each locked in on its own with no files and no network, and
-              on the server's clock: {{ firstTurnMs }} ms for the first turn and {{ turnMs }} ms for
-              every turn after it. A clan that is too slow stands still that turn.
-            </dd>
-          </div>
-          <div>
-            <dt>The final</dt>
-            <dd>
-              At the end of the hack the clans are frozen, and a final on maps nobody has seen
-              decides the ranking. The rounds before it are practice.
-            </dd>
-          </div>
-        </dl>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>The rules in short</h2>
+          <h2>The rules</h2>
         </div>
         <dl class="numbers">
           <div>
@@ -397,83 +304,54 @@
         </dl>
         <dl class="points">
           <div>
-            <dt>The map</dt>
+            <dt>Winning</dt>
             <dd>
-              A square grid of open tiles and walls, new for every game. Each clan has a burrow, and
-              the map looks the same from every burrow, so no clan starts ahead.
-            </dd>
-          </div>
-          <div>
-            <dt>A turn</dt>
-            <dd>
-              A clan gives each of its gnomes one order: step north, east, south or west, stay, pick
-              up or drop. All gnomes of all clans move at once, and gnomes that want the same tile
-              all stay where they are.
-            </dd>
-          </div>
-          <div>
-            <dt>Sight</dt>
-            <dd>
-              A clan sees {{ vision }} tiles in every direction around each of its gnomes, through
-              walls too. What it saw on earlier turns is its own job to remember.
+              Most underpants in the stash after {{ turns }} turns. Underpants still being carried
+              count for nothing, and so do gnomes.
             </dd>
           </div>
           <div>
             <dt>Hauling</dt>
             <dd>
-              A gnome picks up underpants from the tile it stands on, and carries up to
-              {{ carryCap }} underpants at a time. When it stands next to its own burrow, what it
+              A gnome carries up to {{ carryCap }} underpants. Next to its own burrow, what it
               carries goes into the stash.
             </dd>
           </div>
           <div>
             <dt>Fighting</dt>
             <dd>
-              An empty-handed gnome deals 1 damage a turn to every enemy gnome on the 8 tiles around
-              it. A gnome that carries underpants does not fight. A gnome has {{ maxHp }} HP, and
-              heals next to its own burrow.
+              An empty-handed gnome deals 1 damage a turn to every enemy gnome next to it. A gnome
+              that carries does not fight. Gnomes have {{ maxHp }} HP and heal next to their burrow.
             </dd>
           </div>
           <div>
             <dt>Knocked out</dt>
             <dd>
-              A gnome at 0 HP drops what it carries, for anyone to take, and sleeps in its burrow
-              for {{ sleepTurns }} turns. Then it is back. Nobody is ever out of the game.
+              A gnome at 0 HP drops what it carries and sleeps for {{ sleepTurns }} turns, then
+              comes back.
             </dd>
           </div>
           <div>
             <dt>Recruiting</dt>
             <dd>
-              A clan starts with {{ startGnomes }} gnomes and {{ startStash }} underpants in its
-              stash. A new gnome costs {{ recruitCost }} underpants from the stash.
+              A clan starts with {{ startStash }} underpants in its stash. A new gnome costs
+              {{ recruitCost }}.
             </dd>
           </div>
           <div>
             <dt>Laundry</dt>
             <dd>
-              New underpants appear in baskets all through the game, the same for every clan, and
-              there are never enough to go round. Laundry doesn't land just anywhere. Keep your eyes
-              peeled and your mittens ready.
+              New underpants land all through the game, and never enough. Laundry doesn't land just
+              anywhere. Keep your eyes peeled and your mittens ready.
             </dd>
           </div>
           <div>
             <dt>Giant underpants</dt>
-            <dd>
-              Now and then giant underpants appear. What they are worth, and what it takes to bring
-              them home, is for you to find out.
-            </dd>
-          </div>
-          <div>
-            <dt>Winning</dt>
-            <dd>
-              A game lasts {{ turns }} turns, and the clan with the most underpants in its stash
-              wins. Underpants still being carried count for nothing. Neither do gnomes.
-            </dd>
+            <dd>They turn up now and then. The rest is for you to find out.</dd>
           </div>
         </dl>
         <p class="more">
-          This is the short version. The full rules are in <code>AGENTS.md</code> in the starter
-          kit, and the numbers as the server has them are at <a href="/api">the API index</a>.
+          The full rules are in <code>AGENTS.md</code> in the starter kit.
         </p>
       </section>
 
