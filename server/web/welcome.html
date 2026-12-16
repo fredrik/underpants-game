@@ -243,7 +243,58 @@
       line-height: 1.45;
       color: #9aa3b5;
     }
+
+    /* A copy button in the corner of a command or a token. copy.js shows it. */
+    .copyable {
+      position: relative;
+      margin: 0.6rem 0 0;
+    }
+    .copyable > [data-copy-text] {
+      margin: 0;
+      padding-right: 2.9rem;
+    }
+    button.copy {
+      position: absolute;
+      top: 0.45rem;
+      right: 0.45rem;
+      display: flex;
+      padding: 0.35rem;
+      border: 1px solid #333b4c;
+      border-radius: 6px;
+      background: #1f2430;
+      color: #c9cfdb;
+      cursor: pointer;
+    }
+    button.copy svg {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    button.copy .done,
+    button.copy.copied .idle {
+      display: none;
+    }
+    button.copy.copied .done {
+      display: block;
+    }
+    button.copy.copied {
+      border-color: #4fbf8a;
+      color: #4fbf8a;
+    }
+    button.copy:hover,
+    button.copy:focus-visible {
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+    button.copy[hidden] {
+      display: none;
+    }
     </style>
+    <script src="/copy.js" defer></script>
   </head>
   <body>
     <header>
@@ -290,8 +341,14 @@
           <li>
             <h3>Get the starter kit</h3>
             <p>Clone it, with your team's name in place of <code>our-team</code>:</p>
-            <pre
-              class="command">git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git our-team</pre>
+            <div class="copyable">
+              <pre
+                class="command"
+                data-copy-text
+              >git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git our-team</pre>
+              <button type="button" class="copy" data-copy hidden title="Copy"
+                aria-label="Copy"><svg class="idle" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="done" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg></button>
+            </div>
             <p>
               It holds <code>clan.ts</code>, the starter clan, and <code>AGENTS.md</code>, the
               instruction file for your agent: the rules, and how to create your clan, upload it

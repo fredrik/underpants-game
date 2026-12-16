@@ -171,7 +171,7 @@ Humans and curious agents running `curl -i` get a smile; JSON parsers never stum
 
 The organizer gives the server the company's list of people as a `name,email` CSV file, with or without a header line: `--players FILE`, or `players.csv` in the data directory when the flag is not given (`server/players.ts`). The server reads it once and will not start on a list it cannot read, or one with a malformed line or an address twice; a change takes a restart, which loses nothing. Without a list the server still runs. Names and emails are matched without regard to case or accents. It never goes in this repo or the starter kit.
 
-On the Your Team page, the invite field offers the list as you type (an HTML `datalist`, so the page still runs no script), with who is already on a team. What is sent is matched again on the server: an address is taken as it is, and a name that matches one person on the list is taken as that person's address. Any address can be invited, on the list or not.
+On the Your Team page, the invite field offers the list as you type (an HTML `datalist`, so it needs no script of its own), with who is already on a team. What is sent is matched again on the server: an address is taken as it is, and a name that matches one person on the list is taken as that person's address. Any address can be invited, on the list or not.
 
 ---
 
@@ -510,4 +510,4 @@ The root page is the game's own, not the proxy's, so that the list and the menu 
 - **The same for everyone:** it uses no login header and runs no script.
 
 - **What the login email is trusted with:** the proxy puts the person's address in `X-Auth-Request-Email`, and removes any value a client sent. The welcome page greets by it: the name is the part of the address before the `@`, up to the first `.`, `_` or `+`, capitalised (`anna.svensson@...` is "Anna"), and only if that is letters (with `-` or `'` between them). Otherwise, and without the header, the greeting has no name. Every page has a footer with the address, in lower case and escaped, as "Logged in as", and, behind the proxy, the person's team as "You are in team '...'". A page with that footer is sent with `Cache-Control: no-store`. Only with `--behind-proxy`, and only outside `/api`, does the address decide anything: who is on which team, who sees a team's token on Your Team, and who sees a clan's error messages on its page. Without the flag it is used for the greeting and nothing else, since anyone can send the header.
-- **Never cached, nothing run:** the page is `Cache-Control: no-store`, since it greets one person, and its `Content-Security-Policy` allows inline styles and images from the server only: no scripts at all.
+- **Never cached, little run:** the page is `Cache-Control: no-store`, since it greets one person, and its `Content-Security-Policy` allows inline styles, and images and scripts from the server only. The one script is `/copy.js`, behind the copy buttons.

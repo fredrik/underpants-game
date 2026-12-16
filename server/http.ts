@@ -42,6 +42,7 @@ import type { ClanProfile, ClanRoundDetail, GameSummary, RankingsSnapshot } from
 const ROOT_HTML = new URL("./web/root.html", import.meta.url);
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
+const COPY_JS = new URL("./web/copy.js", import.meta.url);
 // The rounds a clan's profile lists. The day has about 60 rounds.
 const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
@@ -152,11 +153,14 @@ async function readBoundedText(
 
 /** For the Your Team page, whose forms post back to the page itself. */
 const YOUR_TEAM_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-/** For the pages that run no script and load nothing but the gnome sprite. */
+/**
+ * For the pages that load nothing but the gnome sprite and, for their copy
+ * buttons, the server's own copy script.
+ */
 const STATIC_PAGE_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /** Public game parameters safe to share with contestants (omits internal laundry weights). */
 function publicRules(config: Config) {
@@ -1061,6 +1065,16 @@ export function createServerHandler(
       if (method !== "POST") return apiError(405, "method not allowed");
       if (!behindProxy) return await yourTeamPage(req, null, { status: 403 });
       return await handleYourTeamPost(req);
+    }
+
+    // The script behind the copy buttons on the root, welcome and Your Team pages.
+    if (pathname === "/copy.js" && (method === "GET" || method === "HEAD")) {
+      return new Response(await Deno.readFile(COPY_JS), {
+        headers: gnomeHeaders({
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
     }
 
     // Reused sprites for the lobby and clan pages.
