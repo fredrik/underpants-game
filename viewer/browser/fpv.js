@@ -582,8 +582,10 @@ function drawBillboard(b, far, maxHp) {
     const open = depth < zbuf[a];
     let e = a + 1;
     while (e < x1 && (depth < zbuf[e]) === open) e++;
-    const u0 = (a - left) / w;
-    const u1 = (e - left) / w;
+    // x0 and x1 are rounded, so the edge runs can reach just past the sprite:
+    // clamp, or a far sprite samples the next cell on its sheet.
+    const u0 = Math.max(0, (a - left) / w);
+    const u1 = Math.min(1, (e - left) / w);
     ctx.globalAlpha = open ? light : light * THROUGH_WALL;
     if (b.flip) {
       ctx.save();
