@@ -4089,3 +4089,41 @@ Deno.test("a qualifier game that cannot be played stops the qualifier, and the o
     await Deno.remove(dataDir, { recursive: true }).catch(() => {});
   }
 });
+
+Deno.test("the final's page and its scripts are served, with a rehearsal that needs no final", async () => {
+  const srv = await startTestServer({ teams: [DEFAULT_TEAMS[0]] });
+  try {
+    const page = await fetch(`${srv.base}/final`);
+    assertEquals(page.status, 200);
+    assertStringIncludes(page.headers.get("content-type")!, "text/html");
+    const html = await page.text();
+    assertStringIncludes(html, 'src="/final.js"');
+    assert(
+      /<a class="brand" href="\/"[^>]*>\s*<span class="gnome-badge"/.test(html),
+      "the gnome links to /",
+    );
+    // Nothing on it comes from anywhere but this server: there may be no internet in the room.
+    assertEquals(/(?:src|href)="https?:/.test(html), false);
+    for (const path of ["/final.js", "/final-rehearsal.js"]) {
+      const script = await fetch(`${srv.base}${path}`);
+      assertEquals(script.status, 200, path);
+      assertStringIncludes(script.headers.get("content-type")!, "text/javascript");
+      await script.body?.cancel();
+    }
+    const js = await (await fetch(`${srv.base}/final.js`)).text();
+    assertStringIncludes(js, "/final/state");
+    assertStringIncludes(js, "final-rehearsal.js");
+
+    // What the page is fed carries the server's clock and, for a clan, its seed.
+    const state = await finalState(srv.base);
+    assert(Math.abs(Date.parse(state.now) - Date.now()) < 5000);
+    assertEquals(state.entrants.map((e: { name: string; seed: number }) => [e.name, e.seed]), [
+      ["gnomads", 1],
+    ]);
+
+    // The rankings page and the clan pages link to it in the final.
+    assertStringIncludes(await (await fetch(`${srv.base}/phase.js`)).text(), 'href: "/final"');
+  } finally {
+    await srv.close();
+  }
+});

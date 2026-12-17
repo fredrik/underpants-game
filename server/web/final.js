@@ -907,7 +907,12 @@
   function renderResults(v, now) {
     const results = v.final.results;
     const key = `${results.map((r) => `${r.clan}:${r.place}`).join()}|${entrantsKey}`;
-    if (res.seenAt === null) res.seenAt = now;
+    // From when the results were shown, so a reloaded page does not start the
+    // podium over. A view without the time counts from when the page saw them.
+    if (res.seenAt === null) {
+      const shownAt = Date.parse(v.final.resultsAt ?? "");
+      res.seenAt = Number.isFinite(shownAt) ? shownAt : now;
+    }
     if (key !== res.key) {
       res.key = key;
       const top = results.filter((r) => r.place <= 4).sort((a, b) => a.place - b.place);

@@ -39,6 +39,10 @@
       border-bottom: 1px solid #262c38;
       z-index: 5;
     }
+    a.brand {
+      display: flex;
+      flex: none;
+    }
     .gnome-badge {
       width: 3rem;
       height: 3rem;
@@ -1323,7 +1327,9 @@
   </head>
   <body>
     <header>
-      <span class="gnome-badge" aria-hidden="true"></span>
+      <a class="brand" href="/" aria-label="Underpants Game: all pages">
+        <span class="gnome-badge" aria-hidden="true"></span>
+      </a>
       <h1>Underpants Game <span>&middot; The final</span></h1>
       <span id="offline" class="pill" hidden>Reconnecting&hellip;</span>
       <span id="state-pill" class="pill">Connecting</span>
@@ -1341,7 +1347,9 @@
     </section>
 
     <section id="s-qual" class="screen">
-      <div class="card"><div id="q-board"></div></div>
+      <div class="card">
+        <div id="q-board"></div>
+      </div>
       <div id="q-panel" class="card">
         <div id="q-stream" class="stream"></div>
         <div class="q-top">
