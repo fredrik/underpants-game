@@ -238,7 +238,14 @@ function finalStepBodies(ctx: AdminContext): [string, string[]] {
       ]];
     default:
       return ["The final is over", [
-        body(`<p>The results stay on <a href="/final">the final's page</a>.</p>`),
+        body(
+          `<p>The results stay on <a href="/final">the final's page</a>.</p>`,
+          `<p>Watch the grand final again: ${
+            (final?.grand ?? []).map((g) =>
+              `<a href="/games/${e(g.id)}/" target="_blank" rel="noopener">game ${g.n}</a>`
+            ).join(", ")
+          }.</p>`,
+        ),
       ]];
   }
 }

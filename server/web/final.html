@@ -1346,6 +1346,13 @@
       flex: 1;
       min-height: 0;
     }
+    /* Below the line the figures are the qualifier's, a different count: quieter, so
+       that 29 points there do not read as more than the winner's 7.5. */
+    #results-board .row:not(.gf) .num,
+    #results-board .row:not(.gf) .num.pts {
+      color: #8791a6;
+      font-weight: 600;
+    }
     #results-board .row.gf {
       background: linear-gradient(
         90deg,
@@ -1358,6 +1365,30 @@
     }
     #results-board {
       --cols: 3rem 1.6rem minmax(0, 1fr) 0 6rem 5.4rem;
+    }
+    /* The grand final's games, to watch again. */
+    #results-games {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.7rem;
+      margin: 0.8rem 0 0;
+      font-size: 1.05rem;
+      color: #aab3c5;
+    }
+    #results-games:empty {
+      display: none;
+    }
+    #results-games a {
+      padding: 0.2rem 0.85rem;
+      border: 1px solid #56b4e9;
+      border-radius: 999px;
+      color: #9fd4f5;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    #results-games a:hover {
+      background: #17344a;
     }
     #results-note {
       margin: 0;
@@ -1476,6 +1507,7 @@
       <div class="rtable card">
         <div id="results-board"></div>
         <p id="results-note"></p>
+        <p id="results-games"></p>
       </div>
     </section>
 

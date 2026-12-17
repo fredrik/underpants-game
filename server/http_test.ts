@@ -3811,6 +3811,16 @@ Deno.test("the final: a qualifier shown wave by wave, a grand final game by game
     assertEquals([results.status, results.body.phase, results.body.step], [200, "results", "over"]);
     const over = await finalState(srv.base);
     assertEquals(over.phase, "results");
+    // Its games can still be watched: the results screen links to them.
+    assertEquals(over.final.grand.games.map((g: { viewer: string }) => g.viewer), [
+      "/games/final-g1/",
+      "/games/final-g2/",
+      "/games/final-g3/",
+      "/games/final-g4/",
+    ]);
+    const again = await fetch(`${srv.base}/games/final-g4/`);
+    assertEquals(again.status, 200);
+    await again.body?.cancel();
     assert(Date.parse(over.final.resultsAt) <= Date.now());
     assertEquals(over.final.results.map((r: { place: number }) => r.place), [1, 2, 3, 4]);
     assertEquals(
@@ -3998,6 +4008,8 @@ Deno.test("the organizer runs the final from the admin page, ticking a box befor
     const over = await adminPage(srv.base, cookie);
     assertStringIncludes(over.html, 'aria-current="step">Results</li>');
     assertStringIncludes(over.html, "The final is over");
+    // The grand final's games can be watched again from here.
+    for (let n = 1; n <= 4; n++) assertStringIncludes(over.html, `href="/games/final-g${n}/"`);
 
     const kept = await adminForm(srv.base, { action: "final-discard" }, cookie);
     assertEquals(kept.status, 400);

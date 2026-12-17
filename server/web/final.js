@@ -329,7 +329,9 @@
     }</span>
         ${gain ? `<span class="num gain">${labels.gain ?? "This wave"}</span>` : ""}
         <span class="num pts">${labels.points ?? "Points"}</span>
-      </div><div class="bbody"><div class="cut" hidden><span>${cutLabel} &#9650;</span></div></div>`;
+      </div><div class="bbody"><div class="cut" hidden>${
+      cutLabel ? `<span>${cutLabel} &#9650;</span>` : ""
+    }</div></div>`;
     const body = el.querySelector(".bbody");
     const cutEl = body.querySelector(".cut");
     const rows = new Map();
@@ -980,7 +982,8 @@
       if (!res.board) {
         res.board = makeBoard($("results-board"), {
           cut: 4,
-          cutLabel: "Grand final",
+          // No label on the line: in this narrower table it sat on the names.
+          cutLabel: "",
           maxRow: 64,
           games: false,
         });
@@ -993,6 +996,15 @@
         results.filter((r) => r.from === "grand-final").map((r) => r.clan),
       );
       markGrand(grandClans);
+      // The grand final's games can be watched again, each in a tab of its own.
+      const played = v.final.grand?.games ?? [];
+      $("results-games").innerHTML = played.length === 0 || REHEARSAL
+        ? ""
+        : `<span>Watch the grand final again:</span>${
+          played.map((g) =>
+            `<a href="${esc(g.viewer)}" target="_blank" rel="noopener">Game ${esc(g.n)}</a>`
+          ).join("")
+        }`;
       setText(
         "results-note",
         grandClans.size
