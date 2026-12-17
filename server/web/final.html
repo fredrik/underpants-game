@@ -973,8 +973,13 @@
     /* View 4: a grand final game is being played */
     #s-play {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 36rem;
-      gap: 1.4rem;
+      grid-template-columns: minmax(0, 1fr) 30rem;
+      gap: 1.2rem;
+      padding: 0.7rem 1.2rem 0.8rem;
+    }
+    #play-title {
+      margin: 0.2rem 0 0;
+      font-size: 2.2rem;
     }
     .play-main {
       display: flex;
@@ -1048,6 +1053,13 @@
     .board.narrow {
       --cols: 2.2rem 1.4rem minmax(0, 1fr) 2.6rem 3rem 3.6rem 4.6rem;
     }
+    .board.narrow.no-games {
+      --cols: 1.6rem 1.2rem minmax(0, 1fr) 0.2rem 2.8rem 3.2rem;
+    }
+    /* Beside the game: smaller, so that a clan's name fits. */
+    #play-board.board .row {
+      font-size: 1.15rem;
+    }
     .board.narrow .bhead,
     .board.narrow .row {
       column-gap: 0.5rem;
@@ -1063,41 +1075,6 @@
       --size: 1.9rem;
       margin-left: auto;
     }
-    .seats {
-      list-style: none;
-      margin: 0.6rem 0 0;
-      padding: 0;
-      display: grid;
-      gap: 0.5rem;
-    }
-    .seats li {
-      display: grid;
-      grid-template-columns: 4.6rem 1.2rem minmax(0, 1fr);
-      align-items: center;
-      gap: 0.6rem;
-      font-size: 1.35rem;
-      padding: 0.35rem 0.6rem;
-      border-left: 0.3rem solid var(--hat);
-      background: #191d27;
-      border-radius: 0.3rem;
-    }
-    .seats .who {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 0;
-    }
-    .seats .seatno {
-      font-size: 0.85rem;
-      font-weight: 750;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: #8791a6;
-    }
-    .seats li.house {
-      opacity: 0.5;
-      filter: grayscale(1);
-    }
-
     /* View 5: a grand final game's result */
     #s-result {
       display: grid;
@@ -1459,18 +1436,14 @@
 
     <section id="s-play" class="screen">
       <div class="play-main">
-        <h2 id="play-title" class="title">Grand final</h2>
         <div id="play-stage" class="card"></div>
       </div>
       <div class="side">
+        <h2 id="play-title" class="title">Grand final</h2>
         <div class="card">
           <div class="label">The finalists</div>
           <p id="play-sub" class="sub" style="font-size: 1rem"></p>
           <div id="play-board"></div>
-        </div>
-        <div class="card">
-          <div class="label">Who sits where</div>
-          <ul id="play-seats" class="seats"></ul>
         </div>
       </div>
     </section>

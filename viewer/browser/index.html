@@ -263,6 +263,18 @@
       border-radius: 3px;
     }
 
+    /* On a big screen, inside another page (`?screen`): the map as large as it goes. */
+    body.screen {
+      grid-template-columns: minmax(0, 1fr) clamp(340px, 28vw, 460px);
+    }
+    body.screen #stage {
+      padding: 0.6vmin;
+    }
+    body.screen #controls,
+    body.screen #keys {
+      display: none;
+    }
+
     /* The controls */
     #controls {
       grid-column: 1;

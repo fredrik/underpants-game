@@ -809,26 +809,16 @@
       .map((r, i) => ({ ...r, place: i + 1, points: Math.round(r.points * 100) / 100 }));
   }
 
-  function seatsHtml(game) {
-    return game.seats.map((s, i) => {
-      const e = s.house ? null : ent(s.clan);
-      return `<li class="${s.house ? "house" : ""}" style="${kitStyle(s.house ? null : e.kit)}">
-        <span class="seatno">Seat ${i + 1}</span>${badge(s.house ? null : e.kit)}
-        <span class="who"><span class="name">${
-        esc(s.house ? s.name : e.name)
-      }</span><span class="team">${s.house ? "house clan" : esc(e.team)}</span></span></li>`;
-    }).join("");
-  }
-
   function renderPlay(v) {
     const g = v.final.grand;
     const game = g.games[g.games.length - 1];
     if (!grand.playBoard) {
-      grand.playBoard = makeBoard($("play-board"), { maxRow: 84, narrow: true });
+      // No games column: beside the game there is room for the names or for it, not both.
+      grand.playBoard = makeBoard($("play-board"), { maxRow: 84, narrow: true, games: false });
     }
     if (grand.playKey !== game.id) {
       grand.playKey = game.id;
-      setText("play-title", `Grand final: game ${game.n} of ${g.total}`);
+      setText("play-title", `Game ${game.n} of ${g.total}`);
       const stage = $("play-stage");
       if (REHEARSAL) {
         stage.innerHTML = `<div class="standin">
@@ -842,12 +832,12 @@
       } else {
         stage.innerHTML = "";
         const iframe = document.createElement("iframe");
-        iframe.src = game.viewer;
+        // `?screen`: the viewer with the map as large as it goes and nothing to press.
+        iframe.src = `${game.viewer}?screen`;
         iframe.title = `Grand final game ${game.n}`;
         iframe.allow = "autoplay; fullscreen";
         stage.appendChild(iframe);
       }
-      $("play-seats").innerHTML = seatsHtml(game);
       grand.playBoard.update(g.standings.map((s) => ({ ...s, delta: 0 })), true);
     }
     grand.playBoard.update(g.standings.map((s) => ({ ...s, delta: 0 })), false);
