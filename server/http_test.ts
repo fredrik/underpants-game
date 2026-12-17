@@ -3787,8 +3787,9 @@ Deno.test("the final: a qualifier shown wave by wave, a grand final game by game
     }
     assertEquals((await finalStep(srv.base, "play-game")).status, 409);
 
-    // The results end it, and only then does the API have the ranking.
+    // The results end it, and only then does the API have the ranking and a clan's page its place.
     assertEquals((await getJson(`${srv.base}/api/final`)).body.results, null);
+    assertEquals((await getJson(`${srv.base}/api/clans/gnomads`)).body.final, null);
     const results = await finalStep(srv.base, "show-results");
     assertEquals([results.status, results.body.phase, results.body.step], [200, "results", "over"]);
     const over = await finalState(srv.base);
@@ -3805,6 +3806,12 @@ Deno.test("the final: a qualifier shown wave by wave, a grand final game by game
       ["bandits", "gnomads", "goblins", "lords"],
     );
     assertEquals(ranking.results[0].decidedIn, "grand-final");
+    const winner = (await getJson(`${srv.base}/api/clans/${ranking.results[0].slug}`)).body;
+    assertEquals(winner.final, { place: 1, of: 4, decidedIn: "grand-final" });
+    assertStringIncludes(
+      (await getJson(`${srv.base}/api`)).body.endpoints.finalRanking,
+      "/api/final",
+    );
     assertEquals((await getJson(`${srv.base}/api/health`)).body.phase, "results");
     const upload423 = await upload(srv.base, "tok-gnomads", VALID_CLAN);
     assertEquals(upload423.status, 423);

@@ -518,6 +518,13 @@ export function createServerHandler(
     };
   }
 
+  /** A clan's place in the final, once the results have been shown. */
+  function finalPlaceOf(clanId: string): ClanProfile["final"] {
+    const results = coordinator.finalView([]).final?.results ?? null;
+    const mine = results?.find((r) => r.clan === clanId);
+    return mine ? { place: mine.place, of: results!.length, decidedIn: mine.from } : null;
+  }
+
   /**
    * What the clan page shows about a clan: who it is, its row in the rankings and its
    * rounds, from the round summaries, which are kept all event. Nothing here
@@ -556,6 +563,7 @@ export function createServerHandler(
       status: clan.status,
       createdAt: clan.createdAt,
       endedAt: clan.endedAt ?? null,
+      final: finalPlaceOf(clan.id),
       oldSlugs: clan.oldSlugs,
       team: store.teamName(clan.team),
       ...(store.kitColoursOf(clan.team) ? { kit: store.kitColoursOf(clan.team) } : {}),
@@ -626,6 +634,8 @@ export function createServerHandler(
         yourTeamPage:
           "GET /team  (for a logged-in person: their team, its members, its token and its clans; or the forms to create or join one)",
         aboutPage: "GET /about  (the game and its rules in short, for people)",
+        finalRanking:
+          "GET /api/final  (the final ranking, once the final has been played and its results shown; the final's games are in no API)",
         health:
           "GET /api/health  (the phase of the event: rounds, last-rounds, last-call, frozen, final or results; how many rounds are left, and when uploads close)",
         rankings: "GET /api/rankings  (the active clans, ranked by points per game)",

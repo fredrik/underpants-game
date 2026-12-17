@@ -293,6 +293,8 @@ export type ClanProfile = ClanRef & {
   kit?: KitColours;
   activeVersion: number;
   lastUploadAt: string;
+  /** Its place in the final, once the results have been shown. Null before, and for a clan not in it. */
+  final: { place: number; of: number; decidedIn: "grand-final" | "qualifier" } | null;
   versions: PublicVersion[];
   /** The clan's row in the rolling rankings, while it is active. */
   ranking: RankingEntry | null;

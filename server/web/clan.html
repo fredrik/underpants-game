@@ -990,6 +990,14 @@
       $("clan-meta").replaceChildren(
         el("span", { class: "ver active", text: `v${profile.activeVersion}` }),
         ` active, ${since}. Uploaded ${ago(profile.lastUploadAt)}.`,
+        // Once the final's results are out: where the clan came.
+        profile.final
+          ? el("strong", {
+            text: ` Place ${profile.final.place} of ${profile.final.of} in the final${
+              profile.final.decidedIn === "grand-final" ? ", after the grand final" : ""
+            }.`,
+          })
+          : "",
       );
 
       const tiles = [];

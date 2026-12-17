@@ -161,8 +161,13 @@ The event goes through six phases, always in this order: rounds, last rounds, la
 - **Last call:** no rounds are played, and uploads stay open. It starts when the last round's results are out, so a slow round does not eat into it. It is for acting on the last round, usually by uploading the best version again. Anything new uploaded now goes into the final unplayed. Practice games stay open through the last call and close at the freeze, so a late change can still be tried against the team's active clan.
 - **Frozen:** when the last call runs out, the clans are frozen. An upload counts if it reached the server before the deadline, even if its check finishes after. Each team's active clan, at its latest version, is what plays the final. Nothing more happens until the organizer starts the final.
 - **Everyone is told:** the rankings page shows how many rounds are left, then counts the last call down, then says the burrows are sealed. The API says the same (the phase, the rounds left and when uploads close), since an agent waiting for a round that never comes needs to know why.
-- **Stepping back:** until the final starts, the organizer can add a round, add a minute to the last call, freeze the clans at once, open uploads again after the freeze for a last call of a minute or so, or go back to rounds, so a mistake or a team in trouble on the day can be put right. One more round asked for in the last call goes back to the last rounds for that round, and the last call then starts over in full. Once the final has started there is no way back.
+- **Stepping back:** until the final starts, the organizer can add a round, add a minute to the last call, freeze the clans at once, open uploads again after the freeze for a last call of a minute or so, or go back to rounds, so a mistake or a team in trouble on the day can be put right. One more round asked for in the last call goes back to the last rounds for that round, and the last call then starts over in full. Once the final has started there is no way back to the rounds. All that can be done is to discard the whole final, for a dry run or a final that went wrong: every game played in it is thrown away, the clans are frozen as they were before it, and it can be started anew.
 - **Restarts:** the phase, the rounds left and the deadline are kept with the rest of the server's state. A server restarted in the last call counts down to the same deadline, and one restarted in the final plays only the games it had not finished.
+
+### The final's page
+
+- The final has a page of its own for the big screen, `/final`. It shows the line-up before the final starts, then the qualifier, the grand final game by game, and the results, and it follows the organizer by itself: nobody touches the big screen's computer during the final. A rankings page that is open when the final starts goes there by itself.
+- **Rehearsal:** `/final?rehearsal` runs the whole show with made-up clans and no final, so the organizer can see it on the room's projector beforehand.
 
 ### The qualifier
 
@@ -176,27 +181,29 @@ The event goes through six phases, always in this order: rounds, last rounds, la
 ### The grand final
 
 - The top four play four games, each clan in each seat once. With fewer than four clans, house clans fill the seats as in a round and take no place.
-- The organizer starts each game from the admin page. The big screen plays it from start to end, and shows its result when the organizer says so, not before.
+- The organizer starts each game from the admin page. The game is played at once, in a few seconds; the big screen then plays it back from start to end, and shows its result when the organizer says so, not before.
 - Points over the four games decide places one to four. Ties go to the bigger total stash over the four games, then to the better place in the qualifier.
 - **Why two stages:** a fair ranking needs many games and a show needs few. One game is not fair, since a seat can be worth over a point (see "Starter clan"). Twenty games per clan cannot be watched. So the qualifier ranks everyone, and the four best play for the podium in games the whole room watches.
 
 ### Results
 
 - The big screen shows the podium and then the whole table: the grand final's four, then the qualifier's order from fifth place down.
-- The rankings page shows the final ranking from then on. No more rounds are played.
+- The final's page keeps the results up from then on, and the rankings page and the clan pages link to it. No more rounds are played.
 
 ### The final and the API
 
 - The final's games are kept apart from the rounds' games. They are not in the rounds, the rankings, the feedback, the archive or the clan pages' rounds, and a team's agent cannot ask for them. Only the final's own pages read them.
 - **Why:** after the freeze an agent can change nothing, so the games are of no use to it. And a result that is in no API cannot get out ahead of the big screen, so there is one feed to time, not four places to guard.
-- **What the API does say:** the phase, all the way through, and the final ranking once the results have been shown. That is enough for an agent to tell its team how it went.
-- **Afterwards:** the rounds' rankings and every clan's rounds stay as they were when the clans were frozen. A clan's page adds its place in the final. The results page links to the grand final's four games in the viewer, for anyone who wants to watch them again.
+- **What the API does say:** the phase, all the way through, and the final ranking once the results have been shown (`GET /api/final`). That is enough for an agent to tell its team how it went.
+- **Afterwards:** the rounds' rankings and every clan's rounds stay as they were when the clans were frozen. A clan's page adds its place in the final.
+- **The viewer:** the game viewer plays a grand final game from the moment the organizer starts it, since that is how the big screen shows it, and a qualifier game once the qualifier is over. A person in the room could open a grand final game and skip to its end before the big screen gets there; that is theirs to spoil for themselves.
 
 ### The admin page
 
 - `/admin` is for the organizer only. Behind the login proxy the server is told the organizer's login email when it starts, and the page and everything it does answer to that login alone: the admin token is no second way in there. The admin token still works for the admin API, and on a development laptop, where there is no login, the page asks for it once and remembers it for the browser session.
 - The page keeps itself current: its countdowns tick, and a team's upload shows within a couple of seconds, with nobody reloading it.
-- It shows the phase and one button for the next step, with the numbers that step takes, and asks before a step that cannot be undone. It shows what is running: the round or wave in play, the rounds left, the countdown.
+- It shows the phase and one button for the next step, with the numbers that step takes. It shows what is running: the round or wave in play, the rounds left, the countdown.
+- In the final the steps are: start the final, then, when the qualifier has shown itself to its end, play grand final game one, show its result, and so on through game four, and show the results. Starting the final and discarding it ask for a tick in a box first.
 - It lists every team with its active clan, its latest version and when that was uploaded, and marks a team that has no clan, so the organizer can see who is not ready before the clans are frozen.
 
 ## For the teams
