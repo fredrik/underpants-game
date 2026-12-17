@@ -1,4 +1,10 @@
-import { assert, assertEquals, assertNotEquals, assertStringIncludes } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertMatch,
+  assertNotEquals,
+  assertStringIncludes,
+} from "@std/assert";
 import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "../engine/config.ts";
 import { generateMap } from "../engine/map.ts";
 import type { Config, Replay } from "../engine/types.ts";
@@ -1702,7 +1708,7 @@ Deno.test("the welcome page says how a team gets going on this server", async ()
 });
 
 Deno.test("every page has a footer saying who is logged in and, behind the proxy, their team", async () => {
-  const PAGES = ["/", "/live", "/welcome", "/about", "/team"];
+  const PAGES = ["/", "/live", "/welcome", "/about", "/team", "/teams"];
   const srv = await startTestServer({ teams: [], behindProxy: true });
   try {
     for (const path of PAGES) {
@@ -1806,7 +1812,7 @@ Deno.test("the root page is at / and lists the pages in the menu's order, the lo
     const root = await rootRes.text();
     assertEquals(
       [...root.matchAll(/<li>\s*<a href="([^"]+)">/g)].map((m) => m[1]),
-      ["/about", "/welcome", "/team", "/live", "/api"],
+      ["/about", "/welcome", "/team", "/teams", "/live", "/api"],
     );
     // It is a list of links and no more: the rankings are not on it.
     assertEquals(root.includes("<h2>Rankings</h2>"), false);
@@ -1845,6 +1851,7 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
       about: await page("/about"),
       welcome: await page("/welcome"),
       yourTeam: await page("/team"),
+      teams: await page("/teams"),
       clan: await page("/clans/gnomads"),
     };
     for (const [name, html] of Object.entries(pages)) {
@@ -1859,15 +1866,23 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
       assertEquals(/href="\/"[^>]*>[^<]*rankings/i.test(html), false, `${name}: rankings at /live`);
     }
 
-    // The menu: About, Welcome, Your Team, Live, API, with the page itself marked.
+    // The menu: About, Welcome, Your Team, Teams, Live, API, with the page itself marked.
     const menu = (html: string) =>
       [...html.matchAll(/<a class="pill" href="([^"]+)"( aria-current="page")?>([^<]+)<\/a>/g)]
         .map((m) => `${m[3]} ${m[1]}${m[2] ? " *" : ""}`);
-    const order = ["About /about", "Welcome /welcome", "Your Team /team", "Live /live", "API /api"];
+    const order = [
+      "About /about",
+      "Welcome /welcome",
+      "Your Team /team",
+      "Teams /teams",
+      "Live /live",
+      "API /api",
+    ];
     const marked = (current: number) => order.map((item, i) => i === current ? `${item} *` : item);
     assertEquals(menu(pages.about), marked(0));
     assertEquals(menu(pages.welcome), marked(1));
     assertEquals(menu(pages.yourTeam), marked(2));
+    assertEquals(menu(pages.teams), marked(3));
 
     // The cards at the foot of a page come in the same order.
     const cards = (html: string) => {
@@ -2122,6 +2137,84 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
     }
   } finally {
     await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("the Teams page lists every live team, oldest first, with its people and clans and nothing private", async () => {
+  const srv = await startTestServer({ teams: [], behindProxy: true });
+  const anna = "anna.svensson@example.com";
+  const erik = "erik.lindqvist@example.com";
+  const lina = "lina.holm@example.com";
+  const page = async (email: string | null) => {
+    const res = await fetch(`${srv.base}/teams`, {
+      headers: email === null ? {} : { "x-auth-request-email": email },
+    });
+    assertEquals(res.status, 200);
+    assertStringIncludes(res.headers.get("content-security-policy")!, "form-action 'none'");
+    return await res.text();
+  };
+  try {
+    assertStringIncludes(await page(null), "No team has been created yet");
+
+    // Anna's team, with Erik invited and joined, makes a clan and retires it for another.
+    await (await teamForm(srv.base, anna, { action: "create" })).body?.cancel();
+    const annas = srv.store.teamOfMember(anna)!;
+    await (await teamForm(srv.base, anna, { action: "invite", who: erik })).body?.cancel();
+    await (await teamForm(srv.base, erik, { action: "accept", team: annas })).body?.cancel();
+    const token = (await shownToken(srv.base, anna))!;
+    await (await createClan(srv.base, token, "starter-kit")).body?.cancel();
+    await (await fetch(`${srv.base}/api/clan`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${token}` },
+    })).body?.cancel();
+    await (await createClan(srv.base, token, "Laundry Lords")).body?.cancel();
+    // Lina's team has no clan, and an invitation of its own that is not shown.
+    await (await teamForm(srv.base, lina, { action: "create" })).body?.cancel();
+    await (await teamForm(srv.base, lina, { action: "invite", who: "secret@example.com" })).body
+      ?.cancel();
+    await runRound(srv.base);
+
+    const html = await page(lina);
+    assertEquals(html.includes("{{"), false);
+    assertStringIncludes(html, "2 teams so far");
+    // Oldest first.
+    const names = [...html.matchAll(/<h3>([^<]+)/g)].map((m) => m[1].trim());
+    assertEquals(names, ["Anna &amp; Erik&#39;s team", "Lina&#39;s team"]);
+    assertStringIncludes(html, '<a href="/clans/laundry-lords"><strong>Laundry Lords</strong></a>');
+    assertMatch(html, /is <a href="\/live">#1<\/a> of 1 in the rankings/);
+    assertMatch(html, /Earlier: <a href="\/clans\/starter-kit">.*retired/);
+    assertStringIncludes(html, "No clan yet.");
+    assertStringIncludes(html, `/kit.png?hat=`);
+    // The person's own team is marked, and only theirs.
+    assertEquals(html.split('class="badge yours"').length, 2);
+    assert(html.indexOf('class="badge yours"') > html.indexOf("Lina&#39;s team"));
+    // Nothing private: no tokens, emails or invitations.
+    for (const secret of [token, anna, erik, "secret@example.com", "invited"]) {
+      assertEquals(html.includes(secret), false, secret);
+    }
+
+    // A team that ends leaves the page.
+    await (await teamForm(srv.base, lina, { action: "leave", confirm: "end" })).body?.cancel();
+    assertEquals((await page(anna)).includes("Lina"), false);
+
+    const post = await fetch(`${srv.base}/teams`, { method: "POST" });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("without the login proxy the Teams page marks no team as the person's own", async () => {
+  const srv = await startTestServer();
+  try {
+    const html = await (await fetch(`${srv.base}/teams`, {
+      headers: { "x-auth-request-email": "anna.svensson@example.com" },
+    })).text();
+    assertStringIncludes(html, "gnomads");
+    assertEquals(html.includes("badge yours"), false);
+  } finally {
+    await srv.close();
   }
 });
 

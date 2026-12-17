@@ -36,6 +36,7 @@ import { renderAbout } from "./about.ts";
 import { type AdminAccess, renderAdmin } from "./admin.ts";
 import { pageFooter, withFooter } from "./footer.ts";
 import { renderYourTeam, type YourTeamNote } from "./your_team.ts";
+import { renderTeams } from "./teams.ts";
 import {
   cleanName,
   dashedName,
@@ -634,6 +635,8 @@ export function createServerHandler(
         clanPage: "GET /clans/:clan  (a clan's page, by its dashed name or id)",
         yourTeamPage:
           "GET /team  (for a logged-in person: their team, its members, its token and its clans; or the forms to create or join one)",
+        teamsPage:
+          "GET /teams  (every team on the server, oldest first: its colours, its members, its clan and its place in the rankings)",
         aboutPage: "GET /about  (the game and its rules in short, for people)",
         finalRanking:
           "GET /api/final  (the final ranking, once the final has been played and its results shown; the final's games are in no API)",
@@ -1633,6 +1636,21 @@ export function createServerHandler(
       if (method !== "POST") return apiError(405, "method not allowed");
       if (!behindProxy) return await yourTeamPage(req, null, { status: 403 });
       return await handleYourTeamPost(req);
+    }
+
+    // The Teams page: every live team, its members and its clans. It shows
+    // nothing private, so it trusts the login only to mark the person's own team.
+    if (pathname === "/teams" || pathname === "/teams/") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      const email = trustedEmail(req);
+      const { standings } = buildRankings();
+      const body = await renderTeams({
+        store,
+        yourTeam: email ? store.teamOfMember(email) : null,
+        ranks: new Map(standings.map((row) => [row.clan, row.rank])),
+        ranked: standings.length,
+      });
+      return page(req, body, { "content-security-policy": STATIC_PAGE_CSP });
     }
 
     // The final's page, for the big screen, with its scripts, and what it is

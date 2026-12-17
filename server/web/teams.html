@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Underpants Game — Teams</title>
+    <style>
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+      background: #111318;
+      color: #e8eaf0;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    a {
+      color: #56b4e9;
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem 1rem;
+      padding: 1rem 1.4rem;
+      background: #161922;
+      border-bottom: 1px solid #262c38;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      color: inherit;
+    }
+    a.brand:hover {
+      text-decoration: none;
+    }
+    .gnome-badge {
+      width: 44px;
+      height: 44px;
+      background-image: url("/sprites/gnomes.png");
+      background-size: 1200% 400%;
+      background-position: 90.9% 0%;
+      background-repeat: no-repeat;
+      image-rendering: pixelated;
+      flex: none;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .brand .tagline {
+      margin: 0;
+      font-size: 0.85rem;
+      color: #9aa3b5;
+    }
+    .header-links {
+      margin-left: auto;
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: #1f2430;
+      border: 1px solid #333b4c;
+      color: #c9cfdb;
+    }
+    a.pill:hover {
+      text-decoration: none;
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+    a.pill[aria-current="page"] {
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 1.6rem 1.2rem 2.4rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.2rem;
+    }
+    .hello h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1.7rem;
+      line-height: 1.2;
+      color: #f3f5fa;
+    }
+    .hello p {
+      margin: 0.5rem 0 0;
+      color: #c9cfdb;
+    }
+    .card {
+      background: #171b24;
+      border: 1px solid #262c38;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .card-head {
+      padding: 0.85rem 1.15rem;
+      border-bottom: 1px solid #242a36;
+      background: #1a1f2a;
+    }
+    .card-head h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #b4bccb;
+    }
+    .muted {
+      color: #8a93a6;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.05rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      vertical-align: middle;
+      background: #242b3a;
+      color: #b4bccb;
+    }
+    a.badge.yours {
+      background: #0d3b2f;
+      color: #7fe0c0;
+    }
+    a.badge.yours:hover {
+      text-decoration: none;
+      background: #125242;
+    }
+
+    /* One card a team: its colours on the left, who and what on the right. */
+    .card.team {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      gap: 0.9rem 1.15rem;
+      padding: 1rem 1.15rem;
+    }
+    .card.team.mine {
+      border-color: #2f8a6c;
+    }
+    .card.team .kit {
+      flex: none;
+      width: 160px;
+      height: 48px;
+      image-rendering: pixelated;
+    }
+    .team-body {
+      flex: 1 1 18rem;
+      min-width: 0;
+    }
+    .team-body h3 {
+      margin: 0;
+      font-size: 1.1rem;
+      color: #f3f5fa;
+    }
+    .team-body p {
+      margin: 0.4rem 0 0;
+      color: #c9cfdb;
+    }
+    .team-body p.earlier {
+      font-size: 0.88rem;
+    }
+    ul.members {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.1rem 0;
+      margin: 0.3rem 0 0;
+      padding: 0;
+      list-style: none;
+      color: #9aa3b5;
+      font-size: 0.92rem;
+    }
+    ul.members li + li::before {
+      content: "·";
+      padding: 0 0.45rem;
+      color: #5c6578;
+    }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/">
+        <span class="gnome-badge" aria-hidden="true"></span>
+        <div>
+          <h1>Underpants Game</h1>
+          <p class="tagline">
+            Phase 1: Collect underpants &middot; Phase 2: Your agent &middot; Phase 3: Profit
+          </p>
+        </div>
+      </a>
+      <nav class="header-links">
+        <a class="pill" href="/about">About</a>
+        <a class="pill" href="/welcome">Welcome</a>
+        <a class="pill" href="/team">Your Team</a>
+        <a class="pill" href="/teams" aria-current="page">Teams</a>
+        <a class="pill" href="/live">Live</a>
+        <a class="pill" href="/api">API</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hello">
+        <h2>Teams</h2>
+        {{ lead }}
+      </section>
+
+      {{ teams }}
+    </main>
+  </body>
+</html>
