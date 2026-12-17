@@ -15,7 +15,7 @@
 // so an agent that cannot open the page cannot download the stream either.
 
 import type { Config, Replay, TimeBudget } from "../engine/types.ts";
-import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
+import { GameFeed, serveViewerAsset, sseResponse, TICKETED_PAGES } from "../viewer/stream.ts";
 import { archiveLines, clanArchiveLines } from "./archive.ts";
 import { publicFeedback } from "./feedback.ts";
 import { COLOURS, isKit, kitColours } from "../viewer/browser/kits.js";
@@ -2116,7 +2116,7 @@ export function createServerHandler(
         feed.end();
         return sseResponse(feed, signal);
       }
-      const ticket = subpath === "/" ? await viewerTickets.issue(gameId) : undefined;
+      const ticket = TICKETED_PAGES.has(subpath) ? await viewerTickets.issue(gameId) : undefined;
       const asset = await serveViewerAsset(subpath, ticket);
       if (asset) return asset;
       return apiError(404, "viewer asset not found");

@@ -16,7 +16,9 @@
 /** @typedef {import("../../engine/types.ts").FrameGnome} FrameGnome */
 /** @typedef {import("../../engine/types.ts").GameMap} GameMap */
 /** @typedef {import("../../engine/types.ts").Config} Config */
-/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; config: Config }} GameStart */
+/** The `start` message, as `GameStart` in viewer/stream.ts. @typedef {{ map: GameMap; teams: string[]; config: Config; kits?: import("./kits.js").KitColours[] }} GameStart */
+
+import { paintKit, seatKit } from "./kits.js";
 
 /**
  * Where a gnome is at some point between two frames, in tiles. `dx` and `dy`
@@ -30,12 +32,9 @@
  * in tiles, `z` how far its bottom edge is above the floor.
  *
  * @typedef {{ x: number; y: number; z: number; w: number; h: number;
- *   img: HTMLImageElement; sx: number; sy: number; sw: number; sh: number;
+ *   img: HTMLImageElement | HTMLCanvasElement; sx: number; sy: number; sw: number; sh: number;
  *   flip: boolean; alpha: number; hp: number; depth: number }} Billboard
  */
-
-/** By clan, as in the map viewer. */
-const CLAN_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
 
 /** Pose columns in `sprites/gnomes.png`, as in the map viewer. */
 const POSE = {
@@ -100,8 +99,28 @@ const turnEl = $("turn", HTMLElement);
 const messageEl = $("message", HTMLElement);
 const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
 
-/** @type {{ gnomes: HTMLImageElement | null; underpants: HTMLImageElement | null; burrows: HTMLImageElement | null }} */
-const sprites = { gnomes: null, underpants: null, burrows: null };
+/**
+ * `gnomesKit` and `burrowsKit` mark which pixels of the sheets' first rows are
+ * hat and tunic (see viewer/kit_masks.ts).
+ * @type {{ gnomes: HTMLImageElement | null; gnomesKit: HTMLImageElement | null; underpants: HTMLImageElement | null; burrows: HTMLImageElement | null; burrowsKit: HTMLImageElement | null }}
+ */
+const sprites = {
+  gnomes: null,
+  gnomesKit: null,
+  underpants: null,
+  burrows: null,
+  burrowsKit: null,
+};
+
+/** The colours each seat wears, as on the map. @type {import("./kits.js").KitColours[]} */
+let wornKits = [];
+
+/**
+ * Each seat's gnome sheet (one row of poses) and burrow sheet (shut and open),
+ * painted in its kit. Empty until the game starts and the sheets are in.
+ * @type {{ gnomes: HTMLCanvasElement; burrows: HTMLCanvasElement }[]}
+ */
+let kitSheets = [];
 
 /** The tile sheet's pixels, for the walls and the floor. Plain colours until it has loaded. */
 let tilePixels = new Uint32Array(TILE_CELL * 4 * TILE_CELL * 2);
@@ -116,9 +135,11 @@ function loadImage(src, onReady) {
   img.src = src;
 }
 
-loadImage("sprites/gnomes.png", (img) => sprites.gnomes = img);
+loadImage("sprites/gnomes.png", (img) => (sprites.gnomes = img, paintKits()));
+loadImage("sprites/gnomes-kit.png", (img) => (sprites.gnomesKit = img, paintKits()));
 loadImage("sprites/underpants.png", (img) => sprites.underpants = img);
-loadImage("sprites/burrows.png", (img) => sprites.burrows = img);
+loadImage("sprites/burrows.png", (img) => (sprites.burrows = img, paintKits()));
+loadImage("sprites/burrows-kit.png", (img) => (sprites.burrowsKit = img, paintKits()));
 loadImage("sprites/tiles.png", (img) => {
   const c = document.createElement("canvas");
   c.width = img.width;
@@ -128,6 +149,43 @@ loadImage("sprites/tiles.png", (img) => {
   tilePixels = new Uint32Array(g.getImageData(0, 0, img.width, img.height).data.buffer);
   tileSheetW = img.width;
 });
+
+/**
+ * The first row of `sheet`, `w` wide, painted in `kit` where `mask` says, as on the map.
+ * @param {HTMLImageElement} sheet @param {HTMLImageElement} mask @param {number} w @param {import("./kits.js").KitColours} kit
+ */
+function paintSheet(sheet, mask, w, kit) {
+  const h = GNOME_CELL;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g =
+    /** @type {CanvasRenderingContext2D} */ (c.getContext("2d", { willReadFrequently: true }));
+  g.drawImage(mask, 0, 0);
+  const where = g.getImageData(0, 0, w, h).data;
+  g.clearRect(0, 0, w, h);
+  g.drawImage(sheet, 0, 0, w, h, 0, 0, w, h);
+  const pixels = g.getImageData(0, 0, w, h);
+  paintKit(pixels.data, where, kit);
+  g.putImageData(pixels, 0, 0);
+  return c;
+}
+
+/** Paints every seat's sheets in its kit, once the game has started and the sheets are in. */
+function paintKits() {
+  const { gnomes, gnomesKit, burrows, burrowsKit } = sprites;
+  if (!game || !gnomes || !gnomesKit || !burrows || !burrowsKit) return;
+  kitSheets = wornKits.map((kit) => ({
+    gnomes: paintSheet(gnomes, gnomesKit, GNOME_CELL * 12, kit),
+    burrows: paintSheet(burrows, burrowsKit, BURROW_W * 2, kit),
+  }));
+}
+
+/** A seat's gnome sheet and the row its gnomes are on. @param {number} clan */
+function gnomeSheet(clan) {
+  const painted = kitSheets[clan];
+  return painted ? { img: painted.gnomes, row: 0 } : { img: sprites.gnomes, row: clan % 4 };
+}
 
 /** The map viewer's hash, so both views pick the same tile and underpants variants. @param {number} a @param {number} b @param {number} c */
 function hash3(a, b, c) {
@@ -573,7 +631,7 @@ function billboards(t, self) {
     Math.max(Math.abs(x + 0.5 - cam.x), Math.abs(y + 0.5 - cam.y)) <= vision;
 
   /**
-   * @param {HTMLImageElement | null} img
+   * @param {HTMLImageElement | HTMLCanvasElement | null} img
    * @param {number} x @param {number} y @param {number} z @param {number} w @param {number} h
    * @param {number} sx @param {number} sy @param {number} sw @param {number} sh
    * @param {boolean} [flip] @param {number} [alpha] @param {number} [hp]
@@ -600,7 +658,9 @@ function billboards(t, self) {
     );
 
   game.map.burrows.forEach((p, c) => {
-    add(sprites.burrows, p.x, p.y, 0, 1.5, 1.125, 0, (c % 4) * BURROW_H, BURROW_W, BURROW_H);
+    const painted = kitSheets[c]?.burrows;
+    const row = painted ? 0 : c % 4;
+    add(painted ?? sprites.burrows, p.x, p.y, 0, 1.5, 1.125, 0, row * BURROW_H, BURROW_W, BURROW_H);
   });
 
   for (const p of f.underpants) {
@@ -643,15 +703,16 @@ function billboards(t, self) {
       facing = p.dx * rightX + p.dy * rightY;
     }
     // The sheet's gnomes walk and strike to the right; mirror them when they go left on screen.
+    const sheet = gnomeSheet(g.clan);
     add(
-      sprites.gnomes,
+      sheet.img,
       p.x,
       p.y,
       -0.045,
       GNOME_SIZE,
       GNOME_SIZE,
       pose * GNOME_CELL,
-      (g.clan % 4) * GNOME_CELL,
+      sheet.row * GNOME_CELL,
       GNOME_CELL,
       GNOME_CELL,
       facing < -0.3,
@@ -666,15 +727,16 @@ function billboards(t, self) {
   // Gnomes knocked out last turn lie where they fell and fade.
   for (const e of f.events) {
     if (e.type !== "knockout" || key(e) === self || !inSight(e.x, e.y)) continue;
+    const sheet = gnomeSheet(e.clan);
     add(
-      sprites.gnomes,
+      sheet.img,
       e.x,
       e.y,
       -0.045,
       GNOME_SIZE,
       GNOME_SIZE,
       POSE.KO * GNOME_CELL,
-      (e.clan % 4) * GNOME_CELL,
+      sheet.row * GNOME_CELL,
       GNOME_CELL,
       GNOME_CELL,
       false,
@@ -808,7 +870,7 @@ function updateHud(f, place, self) {
   if (state === hudKey) return;
   hudKey = state;
 
-  whoEl.style.setProperty("--clan", CLAN_COLORS[clan]);
+  whoEl.style.setProperty("--clan", wornKits[clan]?.accent ?? seatKit(clan).accent);
   const dot = document.createElement("span");
   dot.className = "dot";
   const name = document.createElement("span");
@@ -929,13 +991,23 @@ resize();
 // The feed: start, then frame after frame, then end
 // ---------------------------------------------------------------------------
 
-const source = new EventSource("events");
+// The game server hands the page a ticket for its stream, as it does the map. A local viewer has none.
+const ticketMeta = /** @type {HTMLMetaElement | null} */ (
+  document.querySelector('meta[name="viewer-ticket"]')
+);
+const ticket = ticketMeta?.content ?? "";
+const source = new EventSource(ticket ? `events?ticket=${encodeURIComponent(ticket)}` : "events");
 
 source.addEventListener("start", (e) => {
   const start = /** @type {GameStart} */ (JSON.parse(e.data));
   // A reconnect to the same game resends it from the start; keep what we have.
   if (game && JSON.stringify(start) === JSON.stringify(game)) return;
   game = start;
+  wornKits = start.kits?.length === start.teams.length
+    ? start.kits
+    : start.teams.map((_, c) => seatKit(c));
+  kitSheets = [];
+  paintKits();
   frames = [];
   gnomesAt = [];
   knockoutsAt = [];

@@ -211,13 +211,16 @@ const PAGE_FILES: Record<string, { file: URL; type: string }> = {
   },
 };
 
-/** Where the viewer page takes its ticket for the stream from (see server/viewer_ticket.ts). */
+/** The pages that read the stream, and so carry a ticket for it: the map and the ride-along. */
+export const TICKETED_PAGES: ReadonlySet<string> = new Set(["/", "/fpv.html"]);
+
+/** Where a viewer page takes its ticket for the stream from (see server/viewer_ticket.ts). */
 const TICKET_META = '<meta name="viewer-ticket" content="">';
 
 /**
  * Serves one static asset of the browser viewer (`/` through `/sprites/*.png`),
- * or null if unknown. With `ticket`, the page at `/` carries it for the
- * stream, and no cache may keep the page.
+ * or null if unknown. With `ticket`, a page that reads the stream carries it,
+ * and no cache may keep the page.
  */
 export async function serveViewerAsset(
   pathname: string,
@@ -226,7 +229,7 @@ export async function serveViewerAsset(
   const page = PAGE_FILES[pathname];
   if (!page) return null;
   const bytes = await Deno.readFile(page.file);
-  if (pathname === "/" && ticket !== undefined) {
+  if (TICKETED_PAGES.has(pathname) && ticket !== undefined) {
     if (!/^[0-9a-f.]+$/.test(ticket)) throw new Error(`not a viewer ticket: ${ticket}`);
     const html = new TextDecoder().decode(bytes)
       .replace(TICKET_META, `<meta name="viewer-ticket" content="${ticket}">`);

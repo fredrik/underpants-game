@@ -2532,10 +2532,17 @@ Deno.test("the viewer stream answers the viewer page's ticket and the organizer,
     assertEquals(page.headers.get("cache-control"), "private, no-store");
     const ticket = pageTicket(await page.text());
 
-    // With the ticket, or the admin token, the stream plays.
+    // So does the ride-along page, which reads the same stream.
+    const ride = await fetch(`${srv.base}/games/${one}/fpv.html`);
+    assertEquals(ride.status, 200);
+    assertEquals(ride.headers.get("cache-control"), "private, no-store");
+    const rideTicket = pageTicket(await ride.text());
+
+    // With either ticket, or the admin token, the stream plays.
     for (
       const [url, headers] of [
         [events(one, `?ticket=${ticket}`), {}],
+        [events(one, `?ticket=${rideTicket}`), {}],
         [events(one), ADMIN],
       ] as [string, HeadersInit][]
     ) {
