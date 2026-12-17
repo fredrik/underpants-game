@@ -209,7 +209,7 @@ Deno.test("teams, members, invitations and tokens come back after a reopen", asy
     assertEquals(await store.invite(id, "anna.svensson@example.com", null), "member");
     assertEquals(await store.join(id, "erik.oberg@example.com"), "joined");
     assertEquals(await store.invite(id, "bo.ek@example.com", null), "invited");
-    assertEquals(store.teamName(id), "Anna, Erik's team");
+    assertEquals(store.teamName(id), "Anna & Erik's team");
     const token = (await store.tokenFor(id))!;
     assert(/^[0-9a-f]{32}$/.test(token));
     assertEquals(await store.authenticateTeam(token), id);
@@ -219,7 +219,7 @@ Deno.test("teams, members, invitations and tokens come back after a reopen", asy
     assert(!kept.includes(token));
 
     store = await ServerStore.open(dataDir, [], { players });
-    assertEquals(store.teamName(id), "Anna, Erik's team");
+    assertEquals(store.teamName(id), "Anna & Erik's team");
     assertEquals(store.teamOfMember("erik.oberg@example.com"), id);
     assertEquals(store.invitationsFor("bo.ek@example.com").map((i) => i.team), [id]);
     // The secret is the same, so the token is too.

@@ -515,7 +515,7 @@ export class ServerStore {
   }
 
   /**
-   * A team's name: after its members, in the order they joined ("Anna,
+   * A team's name: after its members, in the order they joined ("Anna &
    * Fredrik's team"), or the name it was given while it has none. A team that
    * has ended keeps the name it had then.
    */

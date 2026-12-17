@@ -2019,7 +2019,7 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
       assertEquals(accepted.status, 303);
       assertEquals(accepted.headers.get("location"), "/team?done=joined");
       await accepted.body?.cancel();
-      assertEquals((await teamOf(srv.base, token)).team.name, "Anna, Erik's team");
+      assertEquals((await teamOf(srv.base, token)).team.name, "Anna & Erik's team");
       assertEquals(await shownToken(srv.base, erik), token);
 
       // Joining by the team's token; a second Anna gets the first letter of her last name.
@@ -2035,7 +2035,7 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
       });
       assertEquals(byToken.status, 303);
       await byToken.body?.cancel();
-      assertEquals((await teamOf(srv.base, token)).team.name, "Anna S, Erik, Anna B's team");
+      assertEquals((await teamOf(srv.base, token)).team.name, "Anna S & Erik & Anna B's team");
 
       // One team at a time: someone on a team can be invited elsewhere, but joins only after leaving.
       const other = await teamForm(srv.base, "asa.lind@example.com", { action: "create" });
@@ -2070,7 +2070,7 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
       const left = await teamForm(srv.base, erik, { action: "leave", confirm: "leave" });
       assertEquals(left.headers.get("location"), "/team?done=left");
       await left.body?.cancel();
-      assertEquals((await teamOf(srv.base, token)).team.name, "Anna S, Anna B's team");
+      assertEquals((await teamOf(srv.base, token)).team.name, "Anna S & Anna B's team");
       // Now Erik can take the other invitation.
       const joinedOther = await teamForm(srv.base, erik, { action: "accept", team: otherId });
       assertEquals(joinedOther.status, 303);
@@ -2102,7 +2102,7 @@ Deno.test("behind the login proxy a person creates a team on Your Team and invit
     try {
       assertEquals(restarted.store.teamOfMember(erik) !== null, true);
       const token = (await shownToken(restarted.base, anna))!;
-      assertEquals((await teamOf(restarted.base, token)).team.name, "Anna S, Anna B's team");
+      assertEquals((await teamOf(restarted.base, token)).team.name, "Anna S & Anna B's team");
       assertEquals(restarted.store.invitationsFor("bo.ek@example.com").length, 1);
     } finally {
       await restarted.close();

@@ -192,7 +192,7 @@ export function memberNames(emails: readonly string[], players: Players): string
   );
 }
 
-/** A team's name from its members' names: "Anna's team", "Anna, Fredrik, Erik's team". */
+/** A team's name from its members' names: "Anna's team", "Anna & Fredrik & Erik's team". */
 export function teamNameFrom(names: readonly string[]): string {
-  return `${names.join(", ")}'s team`;
+  return `${names.join(" & ")}'s team`;
 }

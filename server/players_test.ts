@@ -69,7 +69,7 @@ Deno.test("a team is named after its members' first names, in the order they joi
   assertEquals(teamNameFrom(memberNames(["erik.oberg@example.com"], LIST)), "Erik's team");
   assertEquals(
     teamNameFrom(memberNames(["anna.svensson@example.com", "erik.oberg@example.com"], LIST)),
-    "Anna, Erik's team",
+    "Anna & Erik's team",
   );
   // Two members with one first name get the first letter of their last name.
   assertEquals(
