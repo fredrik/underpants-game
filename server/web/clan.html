@@ -905,6 +905,9 @@
         countdown.textContent = view.clock;
       } else if (rankings.roundInProgress) {
         countdown.textContent = "Playing round…";
+      } else if (rankings.standings.length === 0) {
+        // A round with no active clans is not played: nothing to count down to.
+        countdown.textContent = "Waiting for clans";
       } else if (!rankings.nextRoundAt) {
         countdown.textContent = "Manual mode";
       } else {

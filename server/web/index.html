@@ -437,7 +437,6 @@
         </div>
       </a>
       <div class="clock">
-        <span id="carry-pill" class="pill">Carry cap 1</span>
         <span id="round-pill" class="pill">Round 0</span>
         <span id="status-pill" class="pill live"><span class="dot"></span>Live</span>
         <span id="countdown">Waiting&hellip;</span>
@@ -518,7 +517,6 @@
     }
     const rankingsBody = document.getElementById("rankings-body");
     const windowMeta = document.getElementById("window-meta");
-    const carryPill = document.getElementById("carry-pill");
     const roundPill = document.getElementById("round-pill");
     const statusPill = document.getElementById("status-pill");
     const countdownEl = document.getElementById("countdown");
@@ -632,6 +630,11 @@
         countdownEl.textContent = "Playing round…";
         return;
       }
+      // A round with no active clans is not played: nothing to count down to.
+      if (latest && latest.standings.length === 0) {
+        countdownEl.textContent = "Waiting for clans";
+        return;
+      }
       if (!nextRoundAt) {
         countdownEl.textContent = "Manual mode";
         return;
@@ -652,7 +655,6 @@
       latest = data;
       nextRoundAt = data.nextRoundAt;
       roundInProgress = data.roundInProgress;
-      carryPill.textContent = `Carry cap ${data.carryCap}`;
       roundPill.textContent = `Round ${data.currentRound}`;
 
       const [pillClass, pillLabel] = phaseView(data).pill;
