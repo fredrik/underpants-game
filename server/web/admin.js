@@ -35,9 +35,12 @@ async function refresh() {
       if (now || next) location.reload();
       continue;
     }
-    const typing = now.contains(document.activeElement) &&
-      document.activeElement.tagName === "INPUT";
-    if (typing && now.dataset.key === next.dataset.key) continue;
+    // Left alone while someone is at it: a field being typed in, a box that
+    // is ticked, or the folded-away part held open.
+    const busy = (now.contains(document.activeElement) &&
+      document.activeElement.tagName === "INPUT") ||
+      now.querySelector("input:checked, details[open]") !== null;
+    if (busy && now.dataset.key === next.dataset.key) continue;
     if (now.innerHTML !== next.innerHTML || now.dataset.key !== next.dataset.key) {
       now.replaceWith(document.importNode(next, true));
     }

@@ -258,7 +258,10 @@ export class RoundCoordinator {
   #final: FinalState | null;
   /** The qualifier's waves being played, one after another. */
   #qualifierRun: Promise<void> | null = null;
-  #grandGamePlaying = false;
+  /** Why the qualifier stopped before its last wave, if it did. */
+  #qualifierProblem: string | null = null;
+  /** The grand final game being played, if one is. */
+  #grandGameRun: Promise<unknown> | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #nextRoundAt: number | null = null;
   #stopped = false;
@@ -544,6 +547,7 @@ export class RoundCoordinator {
     }
     await Promise.allSettled([...this.#practiceRunning]);
     if (this.#qualifierRun) await this.#qualifierRun;
+    if (this.#grandGameRun) await this.#grandGameRun.catch(() => {});
     await this.#eventSaved;
   }
 
@@ -864,38 +868,71 @@ export class RoundCoordinator {
         : "The final starts once the clans are frozen.";
     }
     if (entrants.length === 0) return "No clan is in the final: no team has an active clan.";
+    // Each clan plays the whole final from the version it has now.
+    const active = new Map(this.#options.store.snapshotActiveClans().map((s) => [s.clan.id, s]));
+    const files: Record<string, string> = {};
+    for (const entrant of entrants) {
+      const clan = active.get(entrant.clan);
+      if (!clan || clan.version !== entrant.version) {
+        return `${entrant.name} changed as the final was started: try again.`;
+      }
+      files[entrant.clan] = clan.filePath;
+    }
     const final: FinalState = {
       startedAt: new Date().toISOString(),
       waveMs: this.#options.waveMs ?? WAVE_MS,
+      salt: crypto.getRandomValues(new Uint32Array(1))[0],
       entrants: structuredClone(entrants),
+      files,
       waves: [],
       finalists: null,
       grand: [],
       resultsAt: null,
     };
     this.#final = final;
+    this.#qualifierProblem = null;
     // The final is written down before the phase says there is one.
-    this.#saveFinal(final);
+    this.#options.store.saveFinalState(final).catch((err) => this.#options.onError?.(err));
     this.#setEvent({ ...this.#event, phase: "final" });
     this.#playQualifier();
     return null;
   }
 
-  #saveFinal(final: FinalState): Promise<void> {
-    return this.#options.store.saveFinalState(final).catch((err) => {
-      this.#options.onError?.(err);
-    });
+  /**
+   * Changes the final: written down first, and only then seen by the pages, so
+   * that nothing is shown that a restart would not have. False if the final
+   * was discarded meanwhile. Throws if it cannot be written down.
+   */
+  async #changeFinal(final: FinalState, change: (final: FinalState) => void): Promise<boolean> {
+    const next = structuredClone(final);
+    change(next);
+    await this.#options.store.saveFinalState(next);
+    if (this.#final !== final) return false;
+    change(final);
+    return true;
+  }
+
+  /** The base seed of this final's maps and seatings: the server's, mixed with the final's own. */
+  #finalSeed(final: FinalState): number {
+    return (this.#options.seedBase ^ final.salt) >>> 0;
   }
 
   /** After a restart: plays on a qualifier that was cut short, and drops a final that never began. */
   #resumeFinal(): void {
     const phase = this.#event.phase;
     const inFinal = phase === "final" || phase === "results";
+    const discard = () =>
+      this.#options.store.discardFinal().catch((err) => this.#options.onError?.(err));
     if (this.#final !== null && !inFinal) {
       this.#final = null;
-      this.#options.store.discardFinal().catch((err) => this.#options.onError?.(err));
+      discard();
     } else if (this.#final === null && inFinal) {
+      // Whatever a discard that was cut short left in `final/` goes too.
+      discard();
       this.#setEvent({ ...this.#event, phase: "frozen" });
+    } else if (phase === "final" && this.#final?.resultsAt) {
+      // Stopped between showing the results and writing the phase down.
+      this.#setEvent({ ...this.#event, phase: "results" });
     } else if (phase === "final") {
       this.#playQualifier();
     }
@@ -903,8 +940,13 @@ export class RoundCoordinator {
 
   #playQualifier(): void {
     if (this.#qualifierRun || this.#stopped) return;
+    this.#qualifierProblem = null;
     const run: Promise<void> = this.#qualifierWaves()
-      .catch((err) => this.#options.onError?.(err))
+      .catch((err) => {
+        // The organizer is told, and can have the qualifier played on.
+        this.#qualifierProblem = err instanceof Error ? err.message : String(err);
+        this.#options.onError?.(err);
+      })
       .finally(() => {
         if (this.#qualifierRun === run) this.#qualifierRun = null;
       });
@@ -928,26 +970,27 @@ export class RoundCoordinator {
         Date.now(),
         before ? Date.parse(before.showFrom) + final.waveMs : 0,
       );
-      final.waves.push({ wave, showFrom: new Date(showFrom).toISOString(), games });
-      if (final.waves.length === QUALIFIER_WAVES) final.finalists = finalists(final);
-      await this.#saveFinal(final);
+      const kept = await this.#changeFinal(final, (f) => {
+        f.waves.push({ wave, showFrom: new Date(showFrom).toISOString(), games });
+        if (f.waves.length === QUALIFIER_WAVES) f.finalists = finalists(f);
+      });
+      if (!kept) return;
     }
   }
 
   /** The final's clans as the matchmaking takes them, with the files they play from. */
   #finalEntrants(final: FinalState, clans: string[]): MatchEntrant[] {
-    const active = new Map(this.#options.store.snapshotActiveClans().map((s) => [s.clan.id, s]));
     const entrants = new Map(final.entrants.map((e) => [e.clan, e]));
     return clans.map((id) => {
       const entrant = entrants.get(id);
-      const clan = active.get(id);
-      if (!entrant || !clan) throw new Error(`a clan of the final is gone: ${entrant?.name ?? id}`);
+      const file = final.files[id];
+      if (!entrant || !file) throw new Error(`a clan of the final is gone: ${entrant?.name ?? id}`);
       return {
         name: entrant.clan,
         display: entrant.name,
         team: entrant.team,
         kit: entrant.kitIds ?? undefined,
-        file: clan.filePath,
+        file,
         version: entrant.version,
         isReference: false,
       };
@@ -967,31 +1010,40 @@ export class RoundCoordinator {
 
   /** Plays one wave: every clan four games, once in each seat. Null if cut short. */
   async #playWave(final: FinalState, wave: number): Promise<StoredFinalGame[] | null> {
-    const { store, config, parallel, seedBase } = this.#options;
+    const { store, config, parallel } = this.#options;
     const schedule = scheduleRound(
       this.#finalEntrants(final, final.entrants.map((e) => e.clan)),
       this.#houseEntrants(),
       FINAL_ROUND + wave,
-      seedBase,
+      this.#finalSeed(final),
       config.clans,
     );
     const firstNumber = await store.reserveGameNumbers(schedule.length);
     const games: StoredFinalGame[] = new Array(schedule.length);
     const cutShort = () => this.#stopped || this.#final !== final;
+    // A game that cannot be played stops the wave: the others finish the game
+    // they are on and start no more, so nothing of the wave is still being
+    // played when this answers.
+    const failures: unknown[] = [];
     let cursor = 0;
     const worker = async () => {
-      while (cursor < schedule.length && !cutShort()) {
+      while (cursor < schedule.length && !cutShort() && failures.length === 0) {
         const index = cursor++;
-        games[index] = await this.#playFinalGame(
-          `final-w${wave}-g${index + 1}`,
-          firstNumber + index,
-          schedule[index],
-        );
+        try {
+          games[index] = await this.#playFinalGame(
+            `final-w${wave}-g${index + 1}`,
+            firstNumber + index,
+            schedule[index],
+          );
+        } catch (error) {
+          failures.push(error);
+        }
       }
     };
     await Promise.all(
       Array.from({ length: Math.max(1, Math.min(parallel, schedule.length)) }, worker),
     );
+    if (failures.length > 0) throw failures[0];
     return cutShort() ? null : games;
   }
 
@@ -1033,6 +1085,7 @@ export class RoundCoordinator {
   get finalStep():
     | "none"
     | "qualifier"
+    | "qualifier-stopped"
     | "play-game"
     | "playing-game"
     | "show-result"
@@ -1042,63 +1095,89 @@ export class RoundCoordinator {
     if (final === null) return "none";
     if (final.resultsAt !== null) return "over";
     const overAt = qualifierOverAt(final);
+    // Waves still to play and nothing playing them: a game could not be played.
+    if (overAt === null && this.#qualifierRun === null && !this.#stopped) {
+      return "qualifier-stopped";
+    }
     if (overAt === null || Date.now() < overAt) return "qualifier";
-    if (this.#grandGamePlaying) return "playing-game";
+    if (this.#grandGameRun !== null) return "playing-game";
     const last = final.grand.at(-1);
     if (last && last.revealedAt === null) return "show-result";
     return final.grand.length >= GRAND_GAMES ? "show-results" : "play-game";
+  }
+
+  /** Why the qualifier stopped before its last wave, or null if it has not. */
+  get qualifierProblem(): string | null {
+    return this.finalStep === "qualifier-stopped"
+      ? this.#qualifierProblem ?? "The server was stopped while it was played."
+      : null;
+  }
+
+  /** Plays on a qualifier that stopped because a game could not be played. */
+  resumeQualifier(): string | null {
+    if (this.finalStep !== "qualifier-stopped") return "The qualifier has not stopped.";
+    this.#playQualifier();
+    return null;
   }
 
   /**
    * Plays the next game of the grand final, for the big screen to show from
    * start to end. Its result is held back until the organizer shows it.
    */
-  async playGrandGame(): Promise<string | null> {
+  playGrandGame(): Promise<string | null> {
     const final = this.#final;
     const step = this.finalStep;
-    if (final === null || this.phase !== "final") return "The final is not being played.";
-    if (step === "qualifier") return "The qualifier is still on the big screen.";
-    if (step === "playing-game") return "A grand final game is being started already.";
-    if (step === "show-result") return `Show the result of game ${final.grand.length} first.`;
-    if (step !== "play-game") return "All four games of the grand final have been played.";
-    this.#grandGamePlaying = true;
-    try {
-      const { store, config, seedBase } = this.#options;
-      const n = final.grand.length + 1;
-      const four = this.#finalEntrants(final, final.finalists ?? finalists(final));
-      // With fewer than four clans, house clans fill the seats and take no place.
-      const house = this.#houseEntrants();
-      for (let i = 0; four.length < config.clans; i++) {
-        if (house.length === 0) throw new Error("no house clan to fill the grand final's seats");
-        const spare = house[i % house.length];
-        const name = i < house.length
-          ? spare.name
-          : `${spare.name}-${Math.floor(i / house.length) + 1}`;
-        four.push({ ...spare, name, display: name });
-      }
-      const number = await store.reserveGameNumbers(1);
-      const game = await this.#playFinalGame(`final-g${n}`, number, {
-        seed: gameSeed(seedBase, FINAL_ROUND + QUALIFIER_WAVES + 1, n),
-        entrants: grandSeating(four, n),
-      });
-      if (this.#final !== final) return "The final was discarded while the game was played.";
-      final.grand.push({ ...game, n, startedAt: new Date().toISOString(), revealedAt: null });
-      await this.#saveFinal(final);
-      return null;
-    } finally {
-      this.#grandGamePlaying = false;
+    const no = (why: string) => Promise.resolve(why);
+    if (final === null || this.phase !== "final") return no("The final is not being played.");
+    if (this.#stopped) return no("The server is shutting down.");
+    if (step === "qualifier") return no("The qualifier is still on the big screen.");
+    if (step === "qualifier-stopped") return no("The qualifier has stopped: play it on first.");
+    if (step === "playing-game") return no("A grand final game is being started already.");
+    if (step === "show-result") return no(`Show the result of game ${final.grand.length} first.`);
+    if (step !== "play-game") return no("All four games of the grand final have been played.");
+    const run: Promise<string | null> = this.#playNextGrandGame(final).finally(() => {
+      if (this.#grandGameRun === run) this.#grandGameRun = null;
+    });
+    this.#grandGameRun = run;
+    return run;
+  }
+
+  async #playNextGrandGame(final: FinalState): Promise<string | null> {
+    const { store, config } = this.#options;
+    const n = final.grand.length + 1;
+    const four = this.#finalEntrants(final, final.finalists ?? finalists(final));
+    // With fewer than four clans, house clans fill the seats and take no place.
+    const house = this.#houseEntrants();
+    for (let i = 0; four.length < config.clans; i++) {
+      if (house.length === 0) throw new Error("no house clan to fill the grand final's seats");
+      const spare = house[i % house.length];
+      const name = i < house.length
+        ? spare.name
+        : `${spare.name}-${Math.floor(i / house.length) + 1}`;
+      four.push({ ...spare, name, display: name });
     }
+    const number = await store.reserveGameNumbers(1);
+    const game = await this.#playFinalGame(`final-g${n}`, number, {
+      seed: gameSeed(this.#finalSeed(final), FINAL_ROUND + QUALIFIER_WAVES + 1, n),
+      entrants: grandSeating(four, n),
+    });
+    const startedAt = new Date().toISOString();
+    const kept = await this.#changeFinal(final, (f) => {
+      f.grand.push({ ...game, n, startedAt, revealedAt: null });
+    });
+    return kept ? null : "The final was discarded while the game was played.";
   }
 
   /** Shows the result of the grand final game the big screen has been playing. */
   async revealGrandGame(): Promise<string | null> {
     const final = this.#final;
-    const last = final?.grand.at(-1);
-    if (!final || !last || this.finalStep !== "show-result") {
+    if (!final || this.finalStep !== "show-result") {
       return "There is no grand final game whose result is waiting to be shown.";
     }
-    last.revealedAt = new Date().toISOString();
-    await this.#saveFinal(final);
+    const revealedAt = new Date().toISOString();
+    await this.#changeFinal(final, (f) => {
+      f.grand[f.grand.length - 1].revealedAt = revealedAt;
+    });
     return null;
   }
 
@@ -1108,8 +1187,11 @@ export class RoundCoordinator {
     if (!final || this.finalStep !== "show-results") {
       return "The results are shown when all four games of the grand final have been played and shown.";
     }
-    final.resultsAt = new Date().toISOString();
-    await this.#saveFinal(final);
+    const resultsAt = new Date().toISOString();
+    const kept = await this.#changeFinal(final, (f) => {
+      f.resultsAt = resultsAt;
+    });
+    if (!kept) return "The final was discarded.";
     this.#setEvent({ ...this.#event, phase: "results" });
     await this.#eventSaved;
     return null;
@@ -1124,7 +1206,7 @@ export class RoundCoordinator {
     if (this.#final === null || (phase !== "final" && phase !== "results")) {
       return "There is no final to discard.";
     }
-    if (this.#grandGamePlaying) {
+    if (this.#grandGameRun !== null) {
       return "A grand final game is being started: try again in a moment.";
     }
     const run = this.#qualifierRun;

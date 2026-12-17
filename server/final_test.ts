@@ -74,7 +74,9 @@ function playedFinal(): FinalState {
   return {
     startedAt: "2026-12-17T10:00:00.000Z",
     waveMs: 1000,
+    salt: 7,
     entrants: clans.map((c, i) => entrant(c, i + 1)),
+    files: {},
     // Every wave: a beats b beats c beats d, and e beats f beats the two house clans.
     waves: Array.from({ length: QUALIFIER_WAVES }, (_, i) => ({
       wave: i + 1,

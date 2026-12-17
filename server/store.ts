@@ -1030,7 +1030,9 @@ export class ServerStore {
         throw new Error("not a final");
       }
       const { version: _version, ...state } = raw;
-      if (!(state.waveMs > 0)) throw new Error("not a final");
+      if (!(state.waveMs > 0) || typeof state.files !== "object" || state.files === null) {
+        throw new Error("not a final");
+      }
       this.#final = state as FinalState;
     } catch (err) {
       throw new Error(`${path} cannot be read: ${(err as Error).message}`);

@@ -76,7 +76,18 @@ export type FinalState = {
   startedAt: string;
   /** How long a wave is on the big screen at least, in milliseconds. */
   waveMs: number;
+  /**
+   * Drawn at random when the final starts and mixed into every seed of its
+   * maps, so that a final played after a discarded one, a dry run say, is not
+   * played on the same maps.
+   */
+  salt: number;
   entrants: FinalEntrant[];
+  /**
+   * The file each clan plays the whole final from, by clan id: the version it
+   * had when the final started. Never shown to a page.
+   */
+  files: Record<string, string>;
   waves: StoredWave[];
   /** The best four of the qualifier, best first, once all waves are played. */
   finalists: string[] | null;
@@ -170,6 +181,8 @@ export type FinalView = {
     };
     /** The final ranking, once the organizer has shown the results. Null until then. */
     results: FinalResult[] | null;
+    /** When the results were shown, so a reloaded page knows how long they have been up. */
+    resultsAt: string | null;
   };
 };
 
@@ -325,6 +338,7 @@ export function finalView(
     },
     grand,
     results: state.resultsAt !== null ? finalResults(state) : null,
+    resultsAt: state.resultsAt,
   };
   return view;
 }

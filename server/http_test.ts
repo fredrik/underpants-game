@@ -3685,6 +3685,15 @@ Deno.test("the final: a qualifier shown wave by wave, a grand final game by game
     assertEquals((await organize(srv.base, { do: "back-to-rounds" })).status, 409);
     assertEquals((await finalStep(srv.base, "play-game")).status, 409);
 
+    // While the qualifier is played the viewer has none of its games, and the API does not
+    // say how many games have been played ahead of the big screen.
+    for (const path of ["/games/final-w1-g1/", "/games/final-w1-g1/events", "/games/final-g1/"]) {
+      const res = await fetch(`${srv.base}${path}`);
+      assertEquals(res.status, 404, path);
+      await res.body?.cancel();
+    }
+    assertEquals((await getJson(`${srv.base}/api`)).body.status.nextGame, null);
+
     // The waves come one at a time, and while they do nobody is through.
     let seen = 0;
     await until(
@@ -3722,8 +3731,16 @@ Deno.test("the final: a qualifier shown wave by wave, a grand final game by game
     // Nothing of it is in the API: no game, no round, no archive entry, the rankings as they were.
     const firstGame = qualified.qualifier.shown[0].games[0];
     assert(firstGame.game > 0);
-    for (const path of [`/api/games/${firstGame.id}`, `/api/games/${firstGame.id}/feedback`]) {
-      const res = await fetch(`${srv.base}${path}`);
+    for (
+      const path of [
+        `/api/games/${firstGame.id}`,
+        `/api/games/${firstGame.id}/feedback`,
+        `/api/games/${firstGame.id}/replay`,
+        `/api/archive/games/${firstGame.id}.ndjson`,
+        `/api/archive/games/${firstGame.id}/roster`,
+      ]
+    ) {
+      const res = await fetch(`${srv.base}${path}`, { headers: ADMIN });
       assertEquals(res.status, 404, path);
       await res.body?.cancel();
     }
@@ -3794,6 +3811,7 @@ Deno.test("the final: a qualifier shown wave by wave, a grand final game by game
     assertEquals([results.status, results.body.phase, results.body.step], [200, "results", "over"]);
     const over = await finalState(srv.base);
     assertEquals(over.phase, "results");
+    assert(Date.parse(over.final.resultsAt) <= Date.now());
     assertEquals(over.final.results.map((r: { place: number }) => r.place), [1, 2, 3, 4]);
     assertEquals(
       over.final.results.map((r: { clan: string }) => r.clan),
@@ -3940,6 +3958,11 @@ Deno.test("the organizer runs the final from the admin page, ticking a box befor
     const tooEarly = await adminForm(srv.base, { action: "final-play-game" }, cookie);
     assertEquals(tooEarly.status, 409);
     await tooEarly.body?.cancel();
+    for (const action of ["final-constructor", "final-hasOwnProperty", "final-win"]) {
+      const unknown = await adminForm(srv.base, { action }, cookie);
+      assertEquals(unknown.status, 400, action);
+      await unknown.body?.cancel();
+    }
 
     const started = await adminForm(srv.base, { action: "final-start", confirm: "yes" }, cookie);
     assertEquals(started.status, 303);
@@ -3990,5 +4013,79 @@ Deno.test("the organizer runs the final from the admin page, ticking a box befor
     assertEquals(srv.coordinator.phase, "frozen");
   } finally {
     await srv.close();
+  }
+});
+
+Deno.test("a qualifier game that cannot be played stops the qualifier, and the organizer plays it on or discards", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-final-" });
+  try {
+    let srv = await startTestServer({ dir: dataDir });
+    await qualify(srv);
+    const firstSalt = srv.coordinator.final!.salt;
+    assertEquals(Object.keys(srv.coordinator.final!.files).length, 4);
+    await srv.close();
+
+    // Two waves played, and nowhere to keep a replay: the third wave's games cannot be played.
+    const path = `${dataDir}/final.json`;
+    const saved = JSON.parse(await Deno.readTextFile(path));
+    saved.waves.length = 2;
+    saved.finalists = null;
+    await Deno.writeTextFile(path, JSON.stringify(saved));
+    await Deno.remove(`${dataDir}/final`, { recursive: true });
+    await Deno.writeTextFile(`${dataDir}/final`, "a file where the replays' directory goes");
+
+    srv = await startTestServer({ dir: dataDir, clans: false });
+    await until(() => srv.coordinator.finalStep === "qualifier-stopped", "the qualifier to stop");
+    assert(srv.coordinator.qualifierProblem);
+    assertEquals(srv.coordinator.final!.waves.length, 2);
+    assertEquals((await finalStep(srv.base, "play-game")).status, 409);
+    // Played on with nothing put right, it stops again.
+    assertEquals((await finalStep(srv.base, "play-on")).status, 200);
+    await until(
+      () => srv.coordinator.finalStep === "qualifier-stopped",
+      "the qualifier to stop again",
+    );
+    await srv.close();
+
+    // Put right, the qualifier is played on from the third wave to its end.
+    await Deno.remove(`${dataDir}/final`);
+    srv = await startTestServer({ dir: dataDir, clans: false });
+    await until(
+      () => srv.coordinator.finalStep === "play-game",
+      "the qualifier to be over",
+      60_000,
+    );
+    assertEquals(srv.coordinator.final!.waves.length, 5);
+    assertEquals((await finalStep(srv.base, "play-on")).status, 409);
+
+    // Discarded while nothing is being played, nothing is left; a new final has maps of its own.
+    assertEquals((await finalStep(srv.base, "discard")).status, 200);
+    let there = true;
+    await Deno.stat(`${dataDir}/final`).catch(() => there = false);
+    assertEquals(there, false);
+    assertEquals((await finalStep(srv.base, "start")).status, 200);
+    assertNotEquals(srv.coordinator.final!.salt, firstSalt);
+    // Discarded in the middle of a wave: the games being played finish first, and leave nothing.
+    assertEquals((await finalStep(srv.base, "discard")).status, 200);
+    there = true;
+    await Deno.stat(`${dataDir}/final`).catch(() => there = false);
+    assertEquals(there, false);
+    assertEquals(srv.coordinator.qualifierPlaying, false);
+    await srv.close();
+
+    // Stopped between showing the results and writing the phase down: the phase follows.
+    await Deno.writeTextFile(
+      path,
+      JSON.stringify({ ...saved, resultsAt: new Date().toISOString() }),
+    );
+    await Deno.writeTextFile(
+      `${dataDir}/event.json`,
+      JSON.stringify({ version: 1, phase: "final", frozenAt: new Date().toISOString() }),
+    );
+    srv = await startTestServer({ dir: dataDir, clans: false });
+    assertEquals(srv.coordinator.phase, "results");
+    await srv.close();
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
   }
 });

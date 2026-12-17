@@ -619,7 +619,8 @@ export function createServerHandler(
           : selfRegistration
           ? 'POST /api/teams with {"name": "..."} (this server has no login in front of it)'
           : "given by the organizer",
-        nextGame: store.nextGameNumber,
+        // Not in the final: its games are played ahead of the big screen showing them.
+        nextGame: coordinator.final === null ? store.nextGameNumber : null,
         archivedGames: store.archiveSize,
         retainRounds: store.retainRounds,
         oldestRetainedRound: store.oldestRetainedRound,
@@ -1003,7 +1004,14 @@ export function createServerHandler(
 
   /** What the organizer asks of the final. Each answers why it cannot be done, or null. */
   const FINAL_STEPS: Record<string, () => Promise<string | null>> = {
-    "start": () => Promise.resolve(coordinator.startFinal(finalEntrants())),
+    "start": () =>
+      Promise.resolve(
+        // An upload that arrived before the freeze counts: wait for its check.
+        inFlightPreflight.size > 0
+          ? "An upload is still being checked: try again in a moment."
+          : coordinator.startFinal(finalEntrants()),
+      ),
+    "play-on": () => Promise.resolve(coordinator.resumeQualifier()),
     "play-game": () => coordinator.playGrandGame(),
     "show-result": () => coordinator.revealGrandGame(),
     "show-results": () => coordinator.showResults(),
@@ -1140,7 +1148,8 @@ export function createServerHandler(
     if (access !== "organizer") return await adminPage(req, access);
 
     if (action.startsWith("final-")) {
-      const step = FINAL_STEPS[action.slice("final-".length)];
+      const name = action.slice("final-".length);
+      const step = Object.hasOwn(FINAL_STEPS, name) ? FINAL_STEPS[name] : null;
       if (!step) {
         return await adminPage(req, access, {
           problem: "The server does not know that form.",
@@ -2306,7 +2315,7 @@ export function createServerHandler(
         return apiError(
           400,
           `unknown "do": ${JSON.stringify(body.do)}`,
-          `Send \`${example}\`, or "do" as one of "play-game", "show-result", "show-results" or "discard".`,
+          `Send \`${example}\`, or "do" as one of "play-game", "show-result", "show-results", "play-on" (a qualifier that stopped) or "discard".`,
         );
       }
       const problem = await step();

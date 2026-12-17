@@ -104,6 +104,13 @@ function finalNow(ctx: AdminContext, now: number): [string, string] {
   const names = new Map(final.entrants.map((x) => [x.clan, x.name]));
   const n = final.grand.length;
   switch (ctx.coordinator.finalStep) {
+    case "qualifier-stopped":
+      return [
+        "The qualifier has stopped",
+        `${final.waves.length} of ${QUALIFIER_WAVES} waves played. ${
+          e(ctx.coordinator.qualifierProblem ?? "")
+        }`,
+      ];
     case "qualifier": {
       const shown = final.waves.filter((w) => Date.parse(w.showFrom) <= now).length;
       const overAt = qualifierOverAt(final);
@@ -175,10 +182,21 @@ function finalStepBodies(ctx: AdminContext): [string, string[]] {
   const n = final?.grand.length ?? 0;
   const screen = `<p class="muted">The big screen shows <a href="/final">the final's page</a>.</p>`;
   switch (ctx.coordinator.finalStep) {
+    case "qualifier-stopped":
+      return ["Next: play the qualifier on", [
+        body(
+          `<div class="buttons">${button("final-play-on", "Play the qualifier on", "go")}</div>`,
+        ),
+        body(
+          `<p>A game of the qualifier could not be played, so it stopped. The waves played so far are kept: playing on starts with the first wave that is not.</p>`,
+        ),
+      ]];
     case "qualifier":
       return ["Next: the grand final, when the qualifier is over", [
         body(
-          `<p>The qualifier plays and shows itself: ${QUALIFIER_WAVES} waves of four games per clan, each on the screen for at least 15 seconds. There is nothing to press until it is over.</p>`,
+          `<p>The qualifier plays and shows itself: ${QUALIFIER_WAVES} waves of four games per clan, each on the screen for at least ${
+            sayMinutes(final?.waveMs ?? 0)
+          }. There is nothing to press until it is over.</p>`,
           screen,
         ),
       ]];
