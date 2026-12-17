@@ -474,7 +474,7 @@
       <div class="right-col">
         <section class="card">
           <div class="card-head">
-            <h2>Featured Game</h2>
+            <h2 id="featured-title">Featured Game</h2>
             <span id="featured-links" class="meta">Waiting for round 1</span>
           </div>
           <div id="viewer-wrap" class="viewer-wrap">
@@ -704,6 +704,12 @@
         featuredLinks.innerHTML = `<a href="/games/${
           esc(shownFeaturedId)
         }/" target="_blank">Full screen &#8599;</a>`;
+        // Every game shown here has been played: say so, and from which round,
+        // so that nobody takes it for a game going on in the last call.
+        const round = /^r(\d+)-/.exec(shownFeaturedId)?.[1];
+        document.getElementById("featured-title").textContent = round
+          ? `Replay: a game from round ${round}`
+          : "Replay: a featured game";
       }
       updateCountdown();
     }

@@ -3263,6 +3263,12 @@ Deno.test("the rankings page and the clan pages show the phase with one script",
       assertStringIncludes(html, 'id="phase-banner"', path);
       assertStringIncludes(html, "phaseView(", path);
     }
+    // The game on the rankings page is a replay, and says so, so that it is not taken for a
+    // game being played in the last call.
+    assertStringIncludes(
+      await (await fetch(`${srv.base}/live`)).text(),
+      "Replay: a game from round",
+    );
     const script = await fetch(`${srv.base}/phase.js`);
     assertEquals(script.status, 200);
     assertStringIncludes(script.headers.get("content-type")!, "text/javascript");
