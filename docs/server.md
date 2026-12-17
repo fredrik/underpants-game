@@ -297,6 +297,55 @@ const MAP = plainMap;
 
 ---
 
+### 16. The phases of the event
+
+**Decision:** the event is in one of six phases, always in this order: `rounds`, `last-rounds`, `last-call`, `frozen`, `final`, `results`. Nothing moves it on but the organizer and, for the two steps in between, the last round finishing and the last call running out. `DESIGN.md` ("The final") says what each is for.
+
+- **One state, kept on disk:** the phase, the rounds left, the length of the last call, when uploads close and when the clans were frozen are one small file, `event.json` in the data directory, written atomically at every change. It replaces a `frozen` flag that lived in memory and was lost in a restart. A file that cannot be read stops the server at startup, since a guess could unfreeze the clans.
+- **The round coordinator owns it:** rounds are what the phase starts and stops, so `RoundCoordinator.organize()` is the one place it changes, for the API and the admin page alike. It answers a sentence when something cannot be done in the phase, which the API gives as `409`.
+- **Counting the last rounds:** a round counts if it started in the last rounds, so the one in play when the organizer ends the rounds does not. The last call starts when the last of them has finished and its results are out, not at a time worked out in advance, so a slow round does not eat into it.
+- **The deadline holds to the millisecond:** every look at the phase first freezes the clans if the last call has run out, so an upload a millisecond late is refused even if the timer that announces the freeze has not fired yet. An upload is let in or refused when all of it has arrived, before its preflight, so one that arrived in time is saved even if its check finishes after the freeze, and one whose first bytes came in time but whose source came after is refused.
+- **What is closed when frozen (`423`):** uploading, creating and retiring a clan, practice games, creating a team, and the last member leaving one. Renaming a clan and picking colours stay open: they change nothing that plays.
+- **No rounds from the last call on:** the clock stops and `POST /api/admin/round` answers `409`. Going back to rounds starts the clock again. A round being played when the organizer freezes the clans is played to its end; one that had not yet taken its clans is dropped.
+- **Every status answer says it:** `GET /api/health`, `GET /api/rankings`, `GET /api/team` and the `status` of `GET /api` all carry `phase`, `roundsLeft` (in the last rounds), `lastCallMinutes` (in the last rounds and the last call), `uploadsCloseAt` (in the last call), `frozen`, and `phaseNote`: the same in a sentence, for an agent to pass on to its team. An agent that waits for a round that never comes finds out why wherever it looks.
+- **The pages say it too:** the rankings page (`/live`) and every clan page show a banner under the header from the last rounds on: how many rounds are left, then the last call counting down in large figures, then that the burrows are sealed. The status pill and the clock beside it follow. Both pages take the wording from one script, `/phase.js`, so the big screen and the laptops never disagree. `roundsLeft` is how many more rounds start, so while the last one is being played it is 0 and the pages say so. The game on the rankings page is headed as a replay of a game from its round, and once the last round is over, from the last call on, no replay is shown there: a game going on beside "no more rounds are played" looks like one more round. The round's games keep their Watch links.
+- **An upload says where it plays:** `activeFromRound` is the next round while another round starts, and `null` once the last round has begun and from the last call on, when the message says that the version plays the final. Retiring a clan then says that a team without an active clan is not in the final.
+- **Undoing:** until the final starts, every step can be taken back (see `POST /api/admin/phase`). From the last call, one more round goes back to the last rounds for that round and then starts the last call again in full.
+
+---
+
+### 17. The admin page (`/admin`)
+
+**Decision:** the organizer runs the day from a web page, not from `curl`: the phase of the event with the six phases in a row, what is happening right now in one large line, the one step that comes next with what can be taken back, and every team with its clan, its version and its last upload. A team without a clan is listed first and marked, since it is not in the final as things stand. `server/admin.ts` draws it and `server/http.ts` decides who sees it.
+
+- **Behind the login proxy, the organizer's login:** the server is given the organizer's login email at startup (`--admin-email`, or `UNDERPANTS_ADMIN_EMAILS` with commas between several, so that the address is in the deployment and not in the repo). The page and its forms answer to that login and no other: anyone else gets `403` and a page that shows nothing. The admin token is no second way in there, as a cookie or as a form, so on the public server there is one way to be the organizer. With no email given the page is off (`403`).
+- **Without the proxy, the admin token:** nobody is logged in on a development laptop, and the email header is anyone's to send, so it lets nobody in. The page asks for the admin token instead (`401` until it has it), checks it as the admin API does, and keeps it in a cookie for the browser session: `HttpOnly`, `SameSite=Strict`, and for `/admin` only. Without `--admin-token` the page is off.
+- **Forms, like Your Team:** every step is a form that posts to `/admin`, answered with `303` back to the page, or with the page and a sentence at the top when something cannot be read (`400`) or cannot be done in this phase (`409`). A form sent from another site is refused (`403`, by `Sec-Fetch-Site`). The page is outside `/api`, where the proxy requires the login and sets the email header itself.
+- **The same steps as the API:** a form's fields go through the same reader as the body of `POST /api/admin/phase`, and through `RoundCoordinator.organize()`, so the page can do nothing the API cannot and the other way round.
+- **It keeps itself current:** a small script of the server's own (`/admin.js`) ticks the countdowns every second and fetches the page again every two seconds, swapping in the cards that changed. A card with a number being typed in is left alone until the phase changes under it. The page's Content-Security-Policy lets it fetch from the server itself and nowhere else.
+- **A link for the organizer:** behind the proxy the footer of every page says who is logged in; the organizer's also links to `/admin`. Nothing else on the site points there.
+- **The final too:** from the frozen phase the page starts the final, and in it offers the one step that comes next: nothing while the qualifier shows itself, then each grand final game and its result in turn, then the results (decision 18). Starting the final and discarding it are forms with a box to tick first. The card with the step is swapped as the final moves on, so the button on the screen is always the next one.
+
+---
+
+### 18. The final
+
+**Decision:** the final is a qualifier that plays and shows itself and a grand final that the organizer runs game by game. `DESIGN.md` ("The final") says why it has two stages. `server/final.ts` holds what a final is and what the pages are shown of it; the round coordinator plays the games.
+
+- **Kept apart from the rounds:** the final is one file, `final.json` in the data directory, and its replays are in `final/`. Its games get game numbers like any game, since the laundry goes by them, but they are in no round, so nothing that lists or serves a round's games comes across them: not `/api/games`, the feedback, the archive, the rankings or the clan pages' rounds. A team's agent cannot ask for them.
+- **The clans it starts with:** every active clan at its latest version when the organizer starts it, seeded by its place in the rankings then. The seed breaks ties. A team without an active clan is not in it, and with no clan at all the final does not start (`409`).
+- **The qualifier, in five waves:** a wave is every clan playing four games, once in each seat: the matchmaking of a round, on maps that no round has. With fewer than four clans, house clans fill the seats and take no place. The waves are played one after another, as fast as they go.
+- **Shown from a time the server sets:** a wave is shown from when it has been played, or from 15 seconds after the wave before it was, whichever is later. So the qualifier is on the screen for at least 75 seconds, and with many clans for as long as its games take. The final's page is given a wave only from its time (`GET /final/state` holds back the rest), and that answer carries the server's clock, so every screen shows the same moment and a reloaded page picks the show up where it is.
+- **Who is through:** by points, then by underpants hauled home over the 20 games, then by seed. The best four are named when the last wave has had its time on the screen, not before.
+- **The grand final:** four games between the four, moved round one seat each game, so each sits in each seat once. The organizer starts a game: it is played at once, and from then on the game viewer plays it back, which is how the big screen shows it. Its stashes and points are held back from the page until the organizer shows the result. A tie on points goes to the bigger stash over the four games, then to the better place in the qualifier.
+- **The results:** shown by the organizer after the fourth game's result. The phase becomes `results`, and only then does `GET /api/final` give the ranking, and a clan's page its place.
+- **Restarts:** every wave and every grand final game is written down when it has been played. A server stopped in the qualifier plays on from the first wave it had not finished; one stopped with a grand final game on the screen still has it, waiting for its result to be shown.
+- **Discarding:** the one way back. The final and every game in it are deleted and the phase is `frozen` again, as before it started. It is for dry runs, and for a final that went wrong.
+- **The final's page (`/final`):** one page for the big screen that shows whatever the final is at: the line-up, the qualifier with its games flying in and its table moving, the four who are through, each grand final game in the viewer, its result, and the results. It asks `GET /final/state` every second. `/final?rehearsal` runs the same show from made-up clans, with no final, for trying it on the room's projector. A grand final game is shown in the game viewer inside the page, opened with `?screen`: the viewer's own controls and key hints go, and the map takes about half the screen's width, with the finalists' table beside it. The rankings page sends itself to `/final` if it is open when the final starts, and the banner on it and on the clan pages links there.
+
+---
+
+
 ## HTTP API Reference
 
 ### Public Endpoints
@@ -305,13 +354,18 @@ const MAP = plainMap;
 |---|---|
 | `GET /` | The root page: the command that clones the starter kit, then a list of what is on the site, with links to the about page, the welcome page, Your Team, the rankings and the API (returns API index JSON if `Accept: application/json`). |
 | `GET /live` | Big-screen Web Lobby & Rankings. |
+| `GET /admin` | The admin page (decision 17), for the organizer: `200` for the organizer's login behind the proxy, or with the admin token's cookie without it; `401` with a form for the token on a server without the login; `403` for anyone else, and where nobody can be the organizer. |
+| `POST /admin` | The admin page's forms: `action` is `end-rounds` (with `rounds` and `lastCallMinutes`), `add-round`, `add-minute`, `freeze`, `reopen` (with `lastCallMinutes`) or `back-to-rounds`, as `POST /api/admin/phase` takes them; `final-start`, `final-play-game`, `final-show-result`, `final-show-results` or `final-discard`, as `POST /api/admin/final` takes them (`final-start` and `final-discard` with `confirm=yes`); or `login` (with `token`) without the proxy. `303` back to the page; `400`, `409` with the page and a sentence; `403` from another site or another person. |
 | `GET /clans/:clan` | A clan's page, by its dashed name: its standing, each round it played with its four games, and its versions side by side, each with when it was uploaded, how long it was live and its first places as a share of its games. An id or an old dashed name answers `301` to the current one; `404` for no clan. |
 | `GET /kit.png?hat=…&tunic=…` | A kit as a picture: two gnomes and a burrow in those colours, 320 × 96. The colours are the ids in `viewer/browser/kits.js`. |
 | `GET /team` | The Your Team page (decision 14). Behind the login proxy: a person's team, members, invitations, token and clans, or the forms to create or join one. Without it: how teams get going on this server. |
 | `POST /team` | The Your Team page's forms, from a logged-in browser behind the proxy, as form data with `action`: `create`, `invite` (`who`: an address or a name on the list), `withdraw` (`email`), `accept` (`team`: the inviting team's id), `join-token` (`token`), `leave` (`confirm=end` for the last member). `303` back to `/team?done=<what>`; the page again with the problem otherwise (`400`, `403`, `404`, `409`, `423`). |
 | `GET /clan` | `301` to `/team`. |
 | `GET /api` | Self-documenting API map, public game rules (including `carryCap`), time budget, archive line format and retention, and live server status (including `nextGame`). |
-| `GET /api/health` | Health check (`ok`, `phase`, `round`, `carryCap`, `roundInProgress`, `frozen`, `uptimeMs`). |
+| `GET /final` | The final's page, for the big screen (decision 18): the line-up, the qualifier, the grand final and the results. `/final?rehearsal` runs the show from made-up clans. |
+| `GET /final/state` | What the final's page is shown: the server's clock, the phase, the clans of the final, the waves shown so far with the table after each, who is through, the grand final's games (their figures held back until each result is shown) and the results. Outside `/api`, so behind the login where there is one. |
+| `GET /api/final` | For a team's agent: `phase`, and `results`, the final ranking (`place`, `clan`, `name`, `slug`, `team`, `decidedIn`, `points`, `stash`), which is `null` until the results have been shown. The final's games are in no API. |
+| `GET /api/health` | Health check (`ok`, `round`, `carryCap`, `roundInProgress`, `nextRoundAt`, the phase fields, `uptimeMs`). The phase fields are `phase` (`rounds`, `last-rounds`, `last-call`, `frozen`, `final` or `results`), `roundsLeft`, `lastCallMinutes`, `uploadsCloseAt`, `frozen` and `phaseNote` (decision 16). |
 | `GET /api/rankings` | Rolling rankings of the active clans, ranked by points per game (`clan`, `name`, `slug`, `team`, `avgPointsPerGame`, `points`, round-by-round points, rank trends, the team's `kit` colours), active `carryCap`, featured game, next round timestamp. |
 | `GET /api/rounds` | List of completed rounds (newest first), including each round's `carryCap` and its leading clan. |
 | `GET /api/rounds/latest` | Summary of the latest completed round (`carryCap`, games with game numbers, clans, teams, stashes and points, per-clan points for the rankings in `clans`, `retained`). |
@@ -344,7 +398,7 @@ const MAP = plainMap;
 | `GET /api/clan` | The active clan's `clan`, `active` version and `history` (`?source=1` downloads its active source). `404` without an active clan. |
 | `PUT /api/clan` | Upload a new version of the active clan (raw TypeScript body), with the models in `X-Models: model-a, model-b` (optional). Runs the sandboxed preflight first; `200` on pass, `422` on failure (keeping the previous version active), `404` without an active clan, `423` if frozen, `429` if a check is already in flight. |
 | `PATCH /api/clan` | Rename the active clan: `{"name": "New Name"}`. `200` with the new `clan` and `oldSlugs`; `400`, `404`, or `409` if the dashed name belongs to another clan. |
-| `DELETE /api/clan` | Retire the active clan: it stops playing from the next round and leaves the rankings; its games, archive, page and name stay. `200`; `404` without an active clan. |
+| `DELETE /api/clan` | Retire the active clan: it stops playing from the next round and leaves the rankings; its games, archive, page and name stay. `200`; `404` without an active clan, `423` if frozen. |
 | `POST /api/clan/check` | Dry-run sandboxed preflight (raw TypeScript body), with or without an active clan. Returns `200` on pass or `422` with diagnostics; never saves. |
 | `POST /api/practice?game=<n>&seat=<c>` | Play one practice game now with the clan in the body (raw TypeScript), against the team's active clan and two starter clans, on the map and laundry of archived game `n` (random if left out), in seat `c` (random if left out). Returns `200` with `basedOn`, `seat`, `clans` (each with its `clan` id and name, `team` and what it `is`), `feedback` and `events` (the game as archive NDJSON, in full); saves nothing. `400` for a bad `game` or `seat` or an empty body, `404` for a game not played yet or without an active clan, `409` if there is no finished game to play on, `410` for a game that has left the archive, `422` if the clan fails preflight, `423` if frozen, `429` if the team has a practice game in flight, `503` if practice games are off. |
 
@@ -352,8 +406,11 @@ const MAP = plainMap;
 
 | Method & Path | Description |
 |---|---|
-| `POST /api/admin/round` | Trigger a round immediately (joins the in-flight round if one is already running). `409` with no active clans. |
-| `POST /api/admin/freeze` | Freeze or unfreeze uploads (`{"frozen": true}` / `{"frozen": false}`). |
+| `POST /api/admin/round` | Trigger a round immediately (joins the in-flight round if one is already running). `409` with no active clans, and from the last call on, when no rounds are played. |
+| `GET /api/admin/phase` | The phase fields, as every status answer has them. |
+| `POST /api/admin/phase` | Move the event on or back: `{"do": "end-rounds", "rounds": 3, "lastCallMinutes": 2}` (three and two if left out), `{"do": "add-round"}`, `{"do": "add-minute"}`, `{"do": "freeze"}`, `{"do": "reopen", "lastCallMinutes": 1}` (frozen clans get a new last call) or `{"do": "back-to-rounds"}`. `200` with the phase fields, `400` for a body that cannot be read, `409` for what cannot be done in this phase. |
+| `POST /api/admin/final` | Run the final: `{"do": "start"}` (from frozen clans), `{"do": "play-game"}` (the next grand final game, once the qualifier has been shown to its end), `{"do": "show-result"}`, `{"do": "show-results"}`, or `{"do": "discard"}` (throws the final away and goes back to frozen). `200` with the phase fields and `step`, what comes next; `400` for an unknown step, `409` for one that cannot be taken now. |
+| `POST /api/admin/freeze` | The old way to freeze the clans at once (`{"frozen": true}`) or go back to rounds from any phase before the final (`{"frozen": false}`), kept for scripts. `200` with the phase fields. Unlike before, the freeze outlasts a restart. |
 | `GET /api/admin/teams` | Every live team: id, name, members, invitations, active clan and clans. |
 | `POST /api/admin/teams` | Add a team with a name and no members: `{"name": "gnomads"}`. `201` with its `id` and `token`. Its agent creates its clan like any team's. |
 | `POST /api/admin/teams/:id/token` | Replace a team's lost token. `200` with the new one; the old one stops working. |
@@ -444,8 +501,11 @@ deno task serve \
   --no-demo-teams \
   --players ./players.csv \
   --data ./event-data \
-  --admin-token "$ADMIN_TOKEN"
+  --admin-token "$ADMIN_TOKEN" \
+  --admin-email "$ORGANIZER_EMAIL"
 ```
+
+The organizer then runs the day from the admin page, `/admin`: it answers to that login alone (decision 17).
 
 The list of people may instead be `players.csv` in the data directory. The organizer can still add a team with a name and no members (`POST /api/admin/teams`), or give teams at startup in a `teams.json` file (never commit real tokens!):
 
@@ -476,13 +536,13 @@ deno task serve \
 
 Each such team's agent creates its clan with `POST /api/clan`, like every team's.
 
-When minute 65 arrives and it is time to freeze clans for the final:
+When it is time to end the rounds, the organizer presses End the rounds on the admin page: three more are played, then comes a last call of two minutes with uploads still open, and then the clans are frozen for the final. The same through the API:
 
 ```sh
-curl -s -X POST "http://127.0.0.1:8080/api/admin/freeze" \
+curl -s -X POST "http://127.0.0.1:8080/api/admin/phase" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"frozen": true}' | jq
+  -d '{"do": "end-rounds", "rounds": 3, "lastCallMinutes": 2}' | jq
 ```
 
 ### As a container
@@ -498,6 +558,7 @@ podman run --rm -p 127.0.0.1:8080:8080 \
   -v ./players.csv:/data/players.csv:ro \
   -e UNDERPANTS_ADMIN_TOKEN="$ADMIN_TOKEN" \
   -e UNDERPANTS_BEHIND_PROXY=1 \
+  -e UNDERPANTS_ADMIN_EMAILS="$ORGANIZER_EMAIL" \
   underpants-game
 ```
 
@@ -507,6 +568,7 @@ podman run --rm -p 127.0.0.1:8080:8080 \
 - **Only the proxy reaches it:** inside the container the server listens on every address, so publish its port where only the proxy can reach it (`-p 127.0.0.1:8080:8080` with the proxy on the same host), never on a public address. Anyone who reaches the port around the proxy can send any login email.
 - **The list of people:** mount it read-only as `/data/players.csv`, as above, or anywhere with `--players`. It is not copied into the data volume, and it is not in the image.
 - **Admin token:** set `UNDERPANTS_ADMIN_TOKEN` rather than passing `--admin-token`, which would show in the process list. If the variable is unset or empty, the admin routes stay disabled.
+- **The organizer's login:** set `UNDERPANTS_ADMIN_EMAILS` to the organizer's login email (several with commas between them), or pass `--admin-email`. Behind the proxy that login gets the admin page, `/admin`; without it nobody does.
 - **Behind the proxy:** `UNDERPANTS_BEHIND_PROXY` set to `1` or `true` turns it on; `0`, `false`, empty or unset leave it off, and any other value stops the server.
 - **Data:** everything the server keeps is under `/data`, including `token-secret`, which the tokens are worked out from. Mount a volume there, or it is gone with the container.
 - **Lockdown:** the image runs as the unprivileged `deno` user (uid 1993) and writes only to `/data`, so it works with a read-only root filesystem and all capabilities dropped (`--read-only --cap-drop ALL`).

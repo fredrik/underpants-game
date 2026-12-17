@@ -13,7 +13,8 @@ import { DEFAULT_BUDGET, DEFAULT_CONFIG } from "./engine/config.ts";
 import { createServerHandler } from "./server/http.ts";
 import { patternLaundry } from "./engine/pattern/laundry.ts";
 import { plainMap, RoundCoordinator } from "./server/rounds.ts";
-import { Players } from "./server/players.ts";
+import { phaseStatus } from "./server/phase.ts";
+import { normalizeEmail, Players } from "./server/players.ts";
 import { DEFAULT_RETAIN_ROUNDS, ServerStore } from "./server/store.ts";
 import type { TeamConfig } from "./server/types.ts";
 
@@ -47,6 +48,7 @@ const DEMO_TEAMS: TeamConfig[] = [
 
 const ADMIN_TOKEN_ENV = "UNDERPANTS_ADMIN_TOKEN";
 const BEHIND_PROXY_ENV = "UNDERPANTS_BEHIND_PROXY";
+const ADMIN_EMAILS_ENV = "UNDERPANTS_ADMIN_EMAILS";
 
 const USAGE = `usage: deno task serve [options]
 
@@ -63,7 +65,10 @@ const USAGE = `usage: deno task serve [options]
   --backlog N          games played by house clans on first start (default: 8, 0 for none)
   --carry-cap N        how many underpants one gnome can carry (default: ${DEFAULT_CONFIG.carryCap})
   --seed N             base seed for maps and matchmaking (default: random)
-  --admin-token TOK    enable the admin API: POST /api/admin/{round,freeze,teams}, and more
+  --admin-token TOK    enable the admin API: POST /api/admin/{round,phase,teams}, and more;
+                       without the login proxy it also opens the admin page, /admin
+  --admin-email ADDR   behind the login proxy: the organizer's login email, which the admin
+                       page, /admin, answers to (may be repeated)
   --players FILE       the list of people, a name,email CSV (default: players.csv in the data
                        directory, if it is there)
   --behind-proxy       the server runs behind the login proxy: people create teams on the Your
@@ -79,6 +84,10 @@ Their tokens are public, so never serve them on a public address.
 
 The admin token can also come from the environment, as ${ADMIN_TOKEN_ENV}, which
 keeps it out of the process list. --admin-token wins when both are set.
+
+The organizer's login email can come from the environment too, as
+${ADMIN_EMAILS_ENV}, several with commas between them, which keeps it out of
+scripts that are checked in. Those given with --admin-email are added to it.
 
 --behind-proxy trusts the X-Auth-Request-Email header: it decides who is on
 which team, and shows them the team's token. The server cannot tell a real
@@ -134,6 +143,7 @@ let backlogGames = 8;
 let carryCap = DEFAULT_CONFIG.carryCap;
 let seedBase = Math.floor(Math.random() * 1_000_000) + 1;
 let adminToken: string | undefined;
+const adminEmails: string[] = [];
 let selfRegistration = true;
 let behindProxy: boolean | undefined;
 let playersFile: string | undefined;
@@ -188,6 +198,8 @@ while (args.length) {
     seedBase = Math.floor(num("--seed"));
   } else if (arg === "--admin-token") {
     adminToken = next();
+  } else if (arg === "--admin-email") {
+    adminEmails.push(next());
   } else if (arg === "--players") {
     playersFile = next();
   } else if (arg === "--behind-proxy") {
@@ -217,6 +229,15 @@ if (usingDemoTeams) {
 // the clan processes do not inherit them.
 adminToken ??= Deno.env.get(ADMIN_TOKEN_ENV) || undefined;
 Deno.env.delete(ADMIN_TOKEN_ENV);
+adminEmails.push(
+  ...(Deno.env.get(ADMIN_EMAILS_ENV) ?? "").split(",").map((email) => email.trim()).filter(
+    (email) => email !== "",
+  ),
+);
+Deno.env.delete(ADMIN_EMAILS_ENV);
+for (const email of adminEmails) {
+  if (normalizeEmail(email) === null) fail(`"${email}" is not an email address`);
+}
 if (behindProxy === undefined) {
   const raw = Deno.env.get(BEHIND_PROXY_ENV) ?? "";
   if (raw === "1" || raw === "true") behindProxy = true;
@@ -271,6 +292,9 @@ const coordinator = new RoundCoordinator({
       }s — leader: ${leadText}, featured: ${round.featuredGameId}`,
     );
   },
+  onPhaseChange(event, before) {
+    console.log(`[phase] ${before} -> ${event.phase}: ${phaseStatus(event).phaseNote}`);
+  },
   onError(err) {
     console.error("[scheduler error]", err);
   },
@@ -284,6 +308,8 @@ const handler = createServerHandler({
   budget,
   windowRounds,
   adminToken,
+  adminEmails,
+  intervalMs: Math.round(intervalSec * 1000),
   behindProxy,
   selfRegistration,
   signal: stop.signal,
@@ -304,8 +330,8 @@ async function createDemoClans(base: string): Promise<void> {
         body: JSON.stringify({ name: team.name, source, models: [] }),
       }),
     );
-    // 409: it has its clan from an earlier start.
-    if (res.status !== 201 && res.status !== 409) {
+    // 409: it has its clan from an earlier start. 423: the clans were frozen then.
+    if (res.status !== 201 && res.status !== 409 && res.status !== 423) {
       console.error(`  demo team ${team.name} could not create its clan: ${await res.text()}`);
     } else {
       await res.body?.cancel();
@@ -339,6 +365,7 @@ const server = Deno.serve(
             : "off"
         }`,
       );
+      console.log(`  phase:    ${coordinator.phase}`);
       if (usingDemoTeams) {
         console.log("  demo teams:");
         for (const t of teams) console.log(`    - ${t.name}  (token: ${t.token})`);
@@ -366,7 +393,18 @@ const server = Deno.serve(
           "  warning:  listening on every address while trusting the login header: make sure only the proxy reaches this port",
         );
       }
-      if (adminToken) console.log("  admin:    enabled (POST /api/admin/round|freeze|teams)");
+      if (adminToken) console.log("  admin:    enabled (POST /api/admin/round|phase|teams)");
+      console.log(
+        behindProxy
+          ? adminEmails.length > 0
+            ? `  admin page: ${base}/admin, for ${adminEmails.length} login${
+              adminEmails.length === 1 ? "" : "s"
+            }`
+            : "  admin page: off (no --admin-email)"
+          : adminToken
+          ? `  admin page: ${base}/admin, with the admin token`
+          : "  admin page: off (no --admin-token)",
+      );
       console.log("Press Ctrl-C to stop.");
     },
   },

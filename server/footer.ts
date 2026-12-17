@@ -9,6 +9,8 @@ export type FooterContext = {
   email: string | null;
   /** The name of the person's team, or null when they are on none. */
   team: string | null;
+  /** True for the organizer, who gets a link to the admin page. */
+  organizer?: boolean;
 };
 
 // Inline, like the pages' own styles, so the pages' CSP lets it through.
@@ -30,6 +32,13 @@ const FOOTER_STYLE = `<style>
       font-weight: 600;
       word-break: break-all;
     }
+    .page-footer a {
+      color: #56b4e9;
+      text-decoration: none;
+    }
+    .page-footer a:hover {
+      text-decoration: underline;
+    }
     </style>`;
 
 /** The footer's HTML, or "" when nobody is logged in. */
@@ -41,6 +50,7 @@ export function pageFooter(ctx: FooterContext): string {
   if (ctx.team !== null) {
     parts.push(`<span>You are in team '<strong>${escapeHtml(ctx.team)}</strong>'</span>`);
   }
+  if (ctx.organizer) parts.push(`<span><a href="/admin">Run the day</a></span>`);
   return `${FOOTER_STYLE}
     <footer class="page-footer">
       ${parts.join("\n      ")}

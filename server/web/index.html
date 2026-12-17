@@ -443,6 +443,7 @@
         <span id="countdown">Waiting&hellip;</span>
       </div>
     </header>
+    <div id="phase-banner" class="phase-banner" role="status" hidden></div>
 
     <main>
       <section class="card">
@@ -473,7 +474,7 @@
       <div class="right-col">
         <section class="card">
           <div class="card-head">
-            <h2>Featured Game</h2>
+            <h2 id="featured-title">Featured Game</h2>
             <span id="featured-links" class="meta">Waiting for round 1</span>
           </div>
           <div id="viewer-wrap" class="viewer-wrap">
@@ -507,6 +508,7 @@
       <a href="/welcome">the welcome page</a>, or find <a href="/team">your team</a>.
     </p>
 
+    <script src="/phase.js"></script>
     <script>
     /** Seat colours, for a clan that is not on the ladder. */
     const CLAN_COLORS = ["#56B4E9", "#E69F00", "#009E73", "#F0E442"];
@@ -520,6 +522,9 @@
     const roundPill = document.getElementById("round-pill");
     const statusPill = document.getElementById("status-pill");
     const countdownEl = document.getElementById("countdown");
+    const phaseBanner = document.getElementById("phase-banner");
+    /** What GET /api/rankings last answered. */
+    let latest = null;
     const viewerWrap = document.getElementById("viewer-wrap");
     const featuredLinks = document.getElementById("featured-links");
     const gamesGrid = document.getElementById("games-grid");
@@ -564,6 +569,8 @@
     let nextRoundAt = null;
     let roundInProgress = false;
     let shownFeaturedId = null;
+    /** In place of a game's id once the last round is over and no replay is shown. */
+    const ROUNDS_OVER = "rounds-over";
     let selectedRound = null;
     let knownLatestRound = 0;
 
@@ -614,6 +621,13 @@
     }
 
     function updateCountdown() {
+      // From the last rounds on, the clock and the banner follow the phase.
+      const view = latest ? phaseView(latest) : null;
+      if (view) showPhaseBanner(phaseBanner, view.banner);
+      if (view?.clock) {
+        countdownEl.textContent = view.clock;
+        return;
+      }
       if (roundInProgress) {
         countdownEl.textContent = "Playing round…";
         return;
@@ -629,21 +643,21 @@
     }
 
     function renderRankings(data) {
+      // The big screen follows the organizer into the final: a page that was
+      // open on the rankings when the final started goes to the final's page.
+      if (latest && latest.phase !== "final" && data.phase === "final") {
+        location.href = "/final";
+        return;
+      }
+      latest = data;
       nextRoundAt = data.nextRoundAt;
       roundInProgress = data.roundInProgress;
       carryPill.textContent = `Carry cap ${data.carryCap}`;
       roundPill.textContent = `Round ${data.currentRound}`;
 
-      if (data.frozen) {
-        statusPill.className = "pill frozen";
-        statusPill.innerHTML = '<span class="dot"></span>Burrows Sealed';
-      } else if (data.roundInProgress) {
-        statusPill.className = "pill running";
-        statusPill.innerHTML = '<span class="dot"></span>Running';
-      } else {
-        statusPill.className = "pill live";
-        statusPill.innerHTML = '<span class="dot"></span>Live';
-      }
+      const [pillClass, pillLabel] = phaseView(data).pill;
+      statusPill.className = `pill ${pillClass}`;
+      statusPill.innerHTML = `<span class="dot"></span>${esc(pillLabel)}`;
 
       if (data.roundsIncluded.length > 0) {
         const first = data.roundsIncluded[0];
@@ -690,7 +704,22 @@
         }).join("");
       }
 
-      if (data.featuredGameId && data.featuredGameId !== shownFeaturedId) {
+      // Once the last round is over no game plays here: a game going on beside
+      // "no more rounds are played" looks like one more round. The round's
+      // games below keep their Watch links.
+      const roundsOver = data.phase !== undefined && data.phase !== "rounds" &&
+        data.phase !== "last-rounds";
+      if (roundsOver) {
+        if (shownFeaturedId !== ROUNDS_OVER) {
+          shownFeaturedId = ROUNDS_OVER;
+          document.getElementById("featured-title").textContent = "The rounds are over";
+          featuredLinks.textContent = "";
+          viewerWrap.innerHTML = `<div class="empty-stage">
+              <strong>The rounds are over</strong>
+              <span>No more games are played until the final. The games of the last round can still be watched from the list below.</span>
+            </div>`;
+        }
+      } else if (data.featuredGameId && data.featuredGameId !== shownFeaturedId) {
         shownFeaturedId = data.featuredGameId;
         viewerWrap.innerHTML = `<iframe src="/games/${esc(shownFeaturedId)}/" title="Featured game ${
           esc(shownFeaturedId)
@@ -698,6 +727,12 @@
         featuredLinks.innerHTML = `<a href="/games/${
           esc(shownFeaturedId)
         }/" target="_blank">Full screen &#8599;</a>`;
+        // Every game shown here has been played: say so, and from which round,
+        // so that nobody takes it for a game going on in the last call.
+        const round = /^r(\d+)-/.exec(shownFeaturedId)?.[1];
+        document.getElementById("featured-title").textContent = round
+          ? `Replay: a game from round ${round}`
+          : "Replay: a featured game";
       }
       updateCountdown();
     }

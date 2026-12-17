@@ -1948,6 +1948,10 @@ const ticketMeta = /** @type {HTMLMetaElement | null} */ (
 const ticket = ticketMeta?.content ?? "";
 const source = new EventSource(ticket ? `events?ticket=${encodeURIComponent(ticket)}` : "events");
 
+// `?screen` in the address is for a big screen that shows the game inside another page:
+// the map as large as it goes, and nothing to press.
+if (new URLSearchParams(location.search).has("screen")) document.body.classList.add("screen");
+
 // `?view=N` in the address, 1 to 4, opens the game as the clan in that seat sees it.
 const viewAt = Number(new URLSearchParams(location.search).get("view") ?? 0) - 1;
 

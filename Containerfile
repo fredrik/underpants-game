@@ -38,7 +38,7 @@ EXPOSE 8080
 # These are the permissions of `deno task serve` in deno.json.
 ENTRYPOINT ["/tini", "--", "deno", "run", \
   "--allow-read", "--allow-write", "--allow-run", "--allow-net", \
-  "--allow-env=UNDERPANTS_ADMIN_TOKEN,UNDERPANTS_BEHIND_PROXY", \
+  "--allow-env=UNDERPANTS_ADMIN_TOKEN,UNDERPANTS_BEHIND_PROXY,UNDERPANTS_ADMIN_EMAILS", \
   "serve.ts"]
 
 # No demo teams: their tokens are in the source, and this may face the internet.

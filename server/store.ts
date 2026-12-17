@@ -16,11 +16,14 @@
 // token they are given, until it is replaced.
 
 import type { ClanName, Replay } from "../engine/types.ts";
+import type { FinalState } from "./final.ts";
+import { firstEventState, parseEventState } from "./phase.ts";
 import { memberNames, normalizeEmail, Players, teamNameFrom } from "./players.ts";
 import type {
   ArchiveEntry,
   ClanRef,
   ClanRoundSummary,
+  EventState,
   GameFeedbackDocument,
   GameSummary,
   Kit,
@@ -218,6 +221,10 @@ export class ServerStore {
   #withdrawn: number[] = [];
   /** Writes of the small shared index files, one after another so none is lost. */
   #writes: Promise<void> = Promise.resolve();
+  /** The phase of the event and what goes with it. */
+  #event: EventState = firstEventState();
+  /** The final, once it has started. */
+  #final: FinalState | null = null;
   readonly retainRounds: number;
 
   private constructor(dataDir: string, retainRounds: number, players: Players) {
@@ -250,6 +257,8 @@ export class ServerStore {
     await store.#loadBacklog();
     await store.#loadCounters();
     await store.#loadArchive();
+    await store.#loadEvent();
+    await store.#loadFinal();
     await store.#discardUnfinishedRounds();
     await store.#prune(0);
     for (const team of teams) {
@@ -964,6 +973,111 @@ export class ServerStore {
     return this.#serialized(() =>
       atomicWrite(`${this.dataDir}/counters.json`, JSON.stringify(counters))
     );
+  }
+
+  /**
+   * The phase the event was in when the server last wrote it down. A data
+   * directory without the file is a new event, which plays rounds. A file that
+   * cannot be read stops the server: guessing could unfreeze the clans.
+   */
+  async #loadEvent(): Promise<void> {
+    const path = `${this.dataDir}/event.json`;
+    let text: string;
+    try {
+      text = await Deno.readTextFile(path);
+    } catch (err) {
+      if (err instanceof Deno.errors.NotFound) return;
+      throw err;
+    }
+    try {
+      this.#event = parseEventState(JSON.parse(text));
+    } catch (err) {
+      throw new Error(`${path} cannot be read: ${(err as Error).message}`);
+    }
+  }
+
+  /** The phase of the event and what goes with it. */
+  get eventState(): EventState {
+    return { ...this.#event };
+  }
+
+  /** Keeps the phase, so that a restart picks the event up where it was. */
+  saveEventState(state: EventState): Promise<void> {
+    this.#event = { ...state };
+    const text = JSON.stringify({ version: 1, ...state }, null, 2) + "\n";
+    return this.#serialized(() => atomicWrite(`${this.dataDir}/event.json`, text));
+  }
+
+  // ---------------------------------------------------------------------------
+  // The final. Its games are kept apart from the rounds' games, in `final/`,
+  // so that nothing that lists or serves a round's games comes across them.
+  // ---------------------------------------------------------------------------
+
+  async #loadFinal(): Promise<void> {
+    const path = `${this.dataDir}/final.json`;
+    let text: string;
+    try {
+      text = await Deno.readTextFile(path);
+    } catch (err) {
+      if (err instanceof Deno.errors.NotFound) return;
+      throw err;
+    }
+    try {
+      const raw = JSON.parse(text);
+      if (
+        !Array.isArray(raw?.entrants) || !Array.isArray(raw?.waves) || !Array.isArray(raw?.grand)
+      ) {
+        throw new Error("not a final");
+      }
+      const { version: _version, ...state } = raw;
+      if (!(state.waveMs > 0) || typeof state.files !== "object" || state.files === null) {
+        throw new Error("not a final");
+      }
+      this.#final = state as FinalState;
+    } catch (err) {
+      throw new Error(`${path} cannot be read: ${(err as Error).message}`);
+    }
+  }
+
+  /** The final as it stands, or null if none has started. */
+  get finalState(): FinalState | null {
+    return this.#final === null ? null : structuredClone(this.#final);
+  }
+
+  /** Keeps the final, so that a restart picks it up where it was. */
+  saveFinalState(state: FinalState): Promise<void> {
+    this.#final = structuredClone(state);
+    const text = JSON.stringify({ version: 1, ...state }, null, 2) + "\n";
+    return this.#serialized(() => atomicWrite(`${this.dataDir}/final.json`, text));
+  }
+
+  /** Keeps a final game's replay, for the big screen and the organizer. */
+  async saveFinalReplay(gameId: string, replay: Replay): Promise<void> {
+    await Deno.mkdir(`${this.dataDir}/final`, { recursive: true });
+    await atomicWrite(`${this.dataDir}/final/${gameId}.replay.json`, JSON.stringify(replay));
+  }
+
+  async readFinalReplay(gameId: string): Promise<Replay | null> {
+    if (!isValidGameId(gameId)) return null;
+    try {
+      return JSON.parse(
+        await Deno.readTextFile(`${this.dataDir}/final/${gameId}.replay.json`),
+      ) as Replay;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Throws the final away, games and all, as if it had never started. */
+  discardFinal(): Promise<void> {
+    this.#final = null;
+    return this.#serialized(async () => {
+      for (const path of [`${this.dataDir}/final.json`, `${this.dataDir}/final`]) {
+        await Deno.remove(path, { recursive: true }).catch((err) => {
+          if (!(err instanceof Deno.errors.NotFound)) throw err;
+        });
+      }
+    });
   }
 
   async #loadArchive(): Promise<void> {

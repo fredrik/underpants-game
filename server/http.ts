@@ -18,14 +18,22 @@ import type { Config, Replay, TimeBudget } from "../engine/types.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
 import { archiveLines, clanArchiveLines } from "./archive.ts";
 import { publicFeedback } from "./feedback.ts";
-import { COLOURS, isKit } from "../viewer/browser/kits.js";
+import { COLOURS, isKit, kitColours } from "../viewer/browser/kits.js";
+import type { FinalEntrant } from "./final.ts";
 import { kitPng } from "./kit_image.ts";
 import { computeRankings } from "./rankings.ts";
+import {
+  DEFAULT_LAST_CALL_MINUTES,
+  DEFAULT_LAST_ROUNDS,
+  MAX_LAST_CALL_MINUTES,
+  MAX_LAST_ROUNDS,
+} from "./phase.ts";
 import { runPreflight } from "./preflight.ts";
-import type { PracticeEntrant, RoundCoordinator } from "./rounds.ts";
+import type { PhaseAction, PracticeEntrant, RoundCoordinator } from "./rounds.ts";
 import { ViewerTickets } from "./viewer_ticket.ts";
 import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
+import { type AdminAccess, renderAdmin } from "./admin.ts";
 import { pageFooter, withFooter } from "./footer.ts";
 import { renderYourTeam, type YourTeamNote } from "./your_team.ts";
 import {
@@ -46,6 +54,17 @@ const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
 const COPY_JS = new URL("./web/copy.js", import.meta.url);
 const KIT_PICKER_JS = new URL("./web/kit-picker.js", import.meta.url);
+const PHASE_JS = new URL("./web/phase.js", import.meta.url);
+const ADMIN_JS = new URL("./web/admin.js", import.meta.url);
+const FINAL_HTML = new URL("./web/final.html", import.meta.url);
+/** The scripts of the final's page, by the path they are served at. */
+const FINAL_SCRIPTS: Record<string, URL> = {
+  "/final.js": new URL("./web/final.js", import.meta.url),
+  "/final-rehearsal.js": new URL("./web/final-rehearsal.js", import.meta.url),
+};
+
+/** The cookie that holds the admin token on a server without the login. */
+const ADMIN_COOKIE = "underpants_admin";
 // The rounds a clan's profile lists. The day has about 60 rounds.
 const PROFILE_ROUNDS = 60;
 const DEFAULT_MAX_UPLOAD_BYTES = 256 * 1024;
@@ -76,6 +95,14 @@ export type HttpServerOptions = {
   budget: TimeBudget;
   windowRounds: number;
   adminToken?: string;
+  /**
+   * The organizer's login email, or several: behind the login proxy, the admin
+   * page answers to these logins and no other. Without the proxy they mean
+   * nothing, since anyone could send the header.
+   */
+  adminEmails?: string[];
+  /** Milliseconds between rounds, for the admin page to say. 0 if rounds are only asked for. */
+  intervalMs?: number;
   /**
    * The server runs behind the login proxy, which requires a login, sets the
    * `X-Auth-Request-Email` header itself and removes any value a client sent.
@@ -154,6 +181,13 @@ async function readBoundedText(
   return { ok: true, text: new TextDecoder().decode(merged) };
 }
 
+/**
+ * For the admin page: forms that post back to the page, and a script of the
+ * server's own that fetches the page again to keep it current.
+ */
+const ADMIN_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 /** For the Your Team page, whose forms post back to the page itself. */
 const YOUR_TEAM_CSP =
   "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -204,6 +238,53 @@ const MODELS_HINT =
   `Name the models that built the clan, at most ${MAX_MODELS} of up to ${MAX_MODEL_LENGTH} characters each: ` +
   `"models": ["model-a", "model-b"] when creating, or the header \`X-Models: model-a, model-b\` on an upload.`;
 
+const PHASE_EXAMPLE = '{"do": "end-rounds", "rounds": 3, "lastCallMinutes": 2}';
+const PHASE_HINT =
+  `Send \`${PHASE_EXAMPLE}\`, or "do" as one of "add-round", "add-minute", "freeze", ` +
+  `"reopen" (with "lastCallMinutes") or "back-to-rounds".`;
+
+/**
+ * What the organizer asks of the phase, from a JSON body or a form's fields:
+ * numbers may come as text. A sentence instead if it cannot be read.
+ */
+export function phaseAction(body: Record<string, unknown>): PhaseAction | string {
+  const number = (key: string, fallback: number, max: number): number | string => {
+    const raw = body[key];
+    if (raw === undefined || raw === null) return fallback;
+    const text = typeof raw === "string" ? raw.trim().replace(",", ".") : null;
+    if (text === "") return fallback;
+    // Plain decimal figures only: "0x10" and "1e1" are slips, not numbers.
+    const n = text === null ? raw : /^\d+(\.\d+)?$/.test(text) ? Number(text) : NaN;
+    if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > max) {
+      return `"${key}" is a number from 0 to ${max}`;
+    }
+    return n;
+  };
+  switch (body.do) {
+    case "end-rounds": {
+      const rounds = number("rounds", DEFAULT_LAST_ROUNDS, MAX_LAST_ROUNDS);
+      if (typeof rounds === "string") return rounds;
+      if (!Number.isInteger(rounds)) return `"rounds" is a whole number`;
+      const minutes = number("lastCallMinutes", DEFAULT_LAST_CALL_MINUTES, MAX_LAST_CALL_MINUTES);
+      if (typeof minutes === "string") return minutes;
+      return { do: "end-rounds", rounds, lastCallMs: Math.round(minutes * 60_000) };
+    }
+    case "reopen": {
+      const minutes = number("lastCallMinutes", 1, MAX_LAST_CALL_MINUTES);
+      if (typeof minutes === "string") return minutes;
+      if (minutes === 0) return `"lastCallMinutes" is more than 0`;
+      return { do: "reopen", lastCallMs: Math.round(minutes * 60_000) };
+    }
+    case "add-round":
+    case "add-minute":
+    case "freeze":
+    case "back-to-rounds":
+      return { do: body.do };
+    default:
+      return `unknown "do": ${JSON.stringify(body.do)}`;
+  }
+}
+
 const NAME_HINT =
   `A clan's name is 1 to ${MAX_NAME_LENGTH} characters with at least one letter or digit, such as "Laundry Lords!". ` +
   "Its dashed name for URLs is made from it (laundry-lords).";
@@ -230,6 +311,11 @@ export function createServerHandler(
   const inFlightPreflight = new Set<string>();
   const inFlightPractice = new Set<string>();
   const adminHashPromise = adminToken ? sha256Hex(adminToken) : null;
+  const adminEmails = new Set(
+    (options.adminEmails ?? []).map((email) => normalizeEmail(email)).filter((email) =>
+      email !== null
+    ),
+  );
   const viewerTickets = new ViewerTickets();
   let wisdomCounter = 0;
 
@@ -299,6 +385,7 @@ export function createServerHandler(
     const footer = pageFooter({
       email: loggedInEmail(req),
       team: team ? store.teamName(team) : null,
+      organizer: email !== null && adminEmails.has(email),
     });
     if (footer === "") return html(body, extra, status);
     const text = typeof body === "string" ? body : new TextDecoder().decode(body);
@@ -425,10 +512,17 @@ export function createServerHandler(
       carryCap: config.carryCap,
       roundInProgress: coordinator.roundInProgress,
       nextRoundAt: coordinator.nextRoundAt,
-      frozen: coordinator.frozen,
+      ...coordinator.status,
       featuredGameId: latest?.featuredGameId ?? null,
       standings,
     };
+  }
+
+  /** A clan's place in the final, once the results have been shown. */
+  function finalPlaceOf(clanId: string): ClanProfile["final"] {
+    const results = coordinator.finalView([]).final?.results ?? null;
+    const mine = results?.find((r) => r.clan === clanId);
+    return mine ? { place: mine.place, of: results!.length, decidedIn: mine.from } : null;
   }
 
   /**
@@ -469,6 +563,7 @@ export function createServerHandler(
       status: clan.status,
       createdAt: clan.createdAt,
       endedAt: clan.endedAt ?? null,
+      final: finalPlaceOf(clan.id),
       oldSlugs: clan.oldSlugs,
       team: store.teamName(clan.team),
       ...(store.kitColoursOf(clan.team) ? { kit: store.kitColoursOf(clan.team) } : {}),
@@ -501,7 +596,7 @@ export function createServerHandler(
       clanPage: active ? `/clans/${active.slug}` : null,
       currentRound: store.currentRound,
       nextRoundAt: coordinator.nextRoundAt,
-      frozen: coordinator.frozen,
+      ...coordinator.status,
       ...(active ? {} : {
         hint:
           'The team has no active clan. Create one: POST /api/clan with {"name": "...", "source": "<the TypeScript>", "models": [...]}.',
@@ -513,19 +608,19 @@ export function createServerHandler(
     return {
       name: "Underpants Game Server",
       tagline: "Phase 1: Collect underpants. Phase 2: Your agent. Phase 3: Profit.",
-      phase: 2,
       status: {
         currentRound: store.currentRound,
         roundInProgress: coordinator.roundInProgress,
         nextRoundAt: coordinator.nextRoundAt,
-        frozen: coordinator.frozen,
+        ...coordinator.status,
         clans: store.rankedClans().length,
         teams: behindProxy
           ? "made on the Your Team page (/team) by a logged-in person"
           : selfRegistration
           ? 'POST /api/teams with {"name": "..."} (this server has no login in front of it)'
           : "given by the organizer",
-        nextGame: store.nextGameNumber,
+        // Not in the final: its games are played ahead of the big screen showing them.
+        nextGame: coordinator.final === null ? store.nextGameNumber : null,
         archivedGames: store.archiveSize,
         retainRounds: store.retainRounds,
         oldestRetainedRound: store.oldestRetainedRound,
@@ -540,7 +635,10 @@ export function createServerHandler(
         yourTeamPage:
           "GET /team  (for a logged-in person: their team, its members, its token and its clans; or the forms to create or join one)",
         aboutPage: "GET /about  (the game and its rules in short, for people)",
-        health: "GET /api/health",
+        finalRanking:
+          "GET /api/final  (the final ranking, once the final has been played and its results shown; the final's games are in no API)",
+        health:
+          "GET /api/health  (the phase of the event: rounds, last-rounds, last-call, frozen, final or results; how many rounds are left, and when uploads close)",
         rankings: "GET /api/rankings  (the active clans, ranked by points per game)",
         rounds: "GET /api/rounds",
         latestRound: "GET /api/rounds/latest",
@@ -621,7 +719,7 @@ export function createServerHandler(
       return apiError(
         423,
         "registration is closed for the final",
-        "The burrows are sealed! No new teams until the organizer unfreezes submissions.",
+        "The burrows are sealed! The clans are frozen, and no new teams are made.",
       );
     }
     const example = '{"name": "your-team"}';
@@ -706,11 +804,31 @@ export function createServerHandler(
     );
   }
 
+  /**
+   * Where a version saved now plays first: the next round, or the final if no
+   * more rounds are played. An upload let in before the clans were frozen is
+   * saved even if its check finished after, so it can land here frozen.
+   */
+  function playsFrom(): { round: number | null; created: string; uploaded: string } {
+    // The round being played has its clans already, so another must start.
+    if (coordinator.anotherRoundStarts) {
+      const round = store.nextRoundNumber;
+      return {
+        round,
+        created: `it plays from round ${round}!`,
+        uploaded: `is queued for round ${round}!`,
+      };
+    }
+    const text =
+      "No more rounds are played, so this version plays the final unless the team uploads again before uploads close.";
+    return { round: null, created: `it is in. ${text}`, uploaded: `is in. ${text}` };
+  }
+
   function frozenUploads(): Response {
     return apiError(
       423,
       "clans are frozen for the final",
-      "The burrows are sealed! No more uploads until the organizer unfreezes submissions.",
+      "The burrows are sealed! Uploads are closed, and the version each clan has now plays the final.",
     );
   }
 
@@ -749,6 +867,8 @@ export function createServerHandler(
     const example = '{"name": "Laundry Lords", "source": "<TypeScript>", "models": ["model-a"]}';
     const body = await readJson(req, example, maxUploadBytes * 2 + MAX_SMALL_BODY_BYTES);
     if (body instanceof Response) return body;
+    // A clan is in time if all of it has arrived, not if its first bytes have.
+    if (coordinator.frozen) return frozenUploads();
     const name = cleanName(body.name);
     const bad = badName(name);
     if (bad) return bad;
@@ -775,15 +895,15 @@ export function createServerHandler(
       }
       if (made === "taken") return nameTaken(name!);
       if (made === "no-team") return apiError(401, "unknown team token");
-      const activeFromRound = store.nextRoundNumber;
+      const plays = playsFrom();
       return json(
         {
           clan: made.clan,
           clanPage: `/clans/${made.clan.slug}`,
-          activeFromRound,
+          activeFromRound: plays.round,
           submission: made.submission,
           message:
-            `${made.clan.name} is created, v${made.submission.version} passed preflight in ${preflight.ms} ms, and it plays from round ${activeFromRound}!`,
+            `${made.clan.name} is created, v${made.submission.version} passed preflight in ${preflight.ms} ms, and ${plays.created}`,
         },
         201,
       );
@@ -802,6 +922,9 @@ export function createServerHandler(
     if (!read.ok) {
       return apiError(read.status, read.error, "Keep your single-file clan under 256 KB.");
     }
+    // An upload is in time if all of it has arrived, not if its first bytes
+    // have. Once it is in, its check may finish after the freeze.
+    if (save && coordinator.frozen) return frozenUploads();
     const clan = active ? { id: active.id, name: active.name } : undefined;
     return await preflightSource(team, read.text, clan, async (preflight) => {
       if (!preflight.ok) {
@@ -825,13 +948,13 @@ export function createServerHandler(
       const still = store.activeClanOf(team);
       if (!still || still.id !== active!.id) return noClan(team);
       const submission = await store.saveSubmission(active!.id, read.text, preflight, models!);
-      const activeFromRound = store.nextRoundNumber;
+      const plays = playsFrom();
       return json({
         clan: still,
-        activeFromRound,
+        activeFromRound: plays.round,
         submission,
         message:
-          `${still.name} v${submission.version} passed preflight in ${preflight.ms} ms and is queued for round ${activeFromRound}!`,
+          `${still.name} v${submission.version} passed preflight in ${preflight.ms} ms and ${plays.uploaded}`,
       });
     });
   }
@@ -852,6 +975,215 @@ export function createServerHandler(
       message:
         `The clan is renamed "${renamed.name}". Games already played keep the name they started with.`,
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // The final
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The clans as they would enter the final now: every active clan at its
+   * latest version, seeded by its place in the rankings, best first.
+   */
+  function finalEntrants(): FinalEntrant[] {
+    const place = new Map(buildRankings().standings.map((s, i) => [s.clan, i]));
+    return store.snapshotActiveClans()
+      .map((s) => ({
+        clan: s.clan.id,
+        name: s.clan.name,
+        slug: s.clan.slug,
+        team: s.team,
+        kit: s.kit ? kitColours(s.kit) : null,
+        kitIds: s.kit ?? null,
+        version: s.version,
+        place: place.get(s.clan.id) ?? Infinity,
+      }))
+      .sort((a, b) => a.place - b.place || a.name.localeCompare(b.name))
+      .map(({ place: _place, ...entrant }, i) => ({ ...entrant, seed: i + 1 }));
+  }
+
+  /** What the organizer asks of the final. Each answers why it cannot be done, or null. */
+  const FINAL_STEPS: Record<string, () => Promise<string | null>> = {
+    "start": () =>
+      Promise.resolve(
+        // An upload that arrived before the freeze counts: wait for its check.
+        inFlightPreflight.size > 0
+          ? "An upload is still being checked: try again in a moment."
+          : coordinator.startFinal(finalEntrants()),
+      ),
+    "play-on": () => Promise.resolve(coordinator.resumeQualifier()),
+    "play-game": () => coordinator.playGrandGame(),
+    "show-result": () => coordinator.revealGrandGame(),
+    "show-results": () => coordinator.showResults(),
+    "discard": () => coordinator.discardFinal(),
+  };
+
+  /**
+   * The final ranking for a team's agent, once the results have been shown.
+   * The final's games are in no API: this is all there is.
+   */
+  function finalForAgents() {
+    const view = coordinator.finalView([]);
+    const entrants = new Map(view.entrants.map((e) => [e.clan, e]));
+    const results = view.final?.results ?? null;
+    return {
+      phase: view.phase,
+      results: results === null ? null : results.map((r) => {
+        const entrant = entrants.get(r.clan);
+        return {
+          place: r.place,
+          clan: r.clan,
+          name: entrant?.name ?? r.clan,
+          slug: entrant?.slug ?? null,
+          team: entrant?.team ?? null,
+          decidedIn: r.from,
+          points: r.points,
+          stash: r.stash,
+        };
+      }),
+      note: results !== null
+        ? "The final ranking. The first four places were decided in the grand final, the others in the qualifier."
+        : "The final ranking comes here once the final has been played and the results have been shown on the big screen. The final's games are not in the API.",
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // The admin page
+  // ---------------------------------------------------------------------------
+
+  function cookie(req: Request, name: string): string | null {
+    for (const part of (req.headers.get("cookie") ?? "").split(";")) {
+      const at = part.indexOf("=");
+      if (at > 0 && part.slice(0, at).trim() === name) {
+        try {
+          return decodeURIComponent(part.slice(at + 1).trim());
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
+  async function isAdminToken(token: string | null): Promise<boolean> {
+    if (!adminHashPromise || !token) return false;
+    return constantTimeEqual(await sha256Hex(token), await adminHashPromise);
+  }
+
+  /**
+   * Who is asking for the admin page. Behind the login proxy, the organizer's
+   * login and nothing else: a token there would be a second way in. Without the
+   * proxy nobody is logged in, so the page takes the admin token, kept in a
+   * cookie for the session once it has been typed in.
+   */
+  async function adminAccess(req: Request): Promise<AdminAccess> {
+    if (behindProxy) {
+      if (adminEmails.size === 0) return "off";
+      const email = trustedEmail(req);
+      return email !== null && adminEmails.has(email) ? "organizer" : "not-organizer";
+    }
+    if (!adminHashPromise) return "off";
+    return (await isAdminToken(cookie(req, ADMIN_COOKIE))) ? "organizer" : "ask-token";
+  }
+
+  async function adminPage(
+    req: Request,
+    access: AdminAccess,
+    extra: { problem?: string | null; status?: number } = {},
+  ): Promise<Response> {
+    const body = await renderAdmin({
+      access,
+      store,
+      coordinator,
+      intervalMs: options.intervalMs ?? 0,
+      problem: extra.problem ?? null,
+    });
+    const status = extra.status ??
+      (access === "organizer" ? 200 : access === "ask-token" ? 401 : 403);
+    return page(req, body, {
+      // The page is the organizer's, so no cache may keep it for another.
+      "cache-control": "no-store",
+      "content-security-policy": ADMIN_CSP,
+    }, status);
+  }
+
+  function seeAdminPage(extra: Record<string, string> = {}): Response {
+    return new Response(null, {
+      status: 303,
+      headers: gnomeHeaders({ location: "/admin", "cache-control": "no-store", ...extra }),
+    });
+  }
+
+  async function handleAdminPost(req: Request): Promise<Response> {
+    // A form on another site cannot send these for the organizer.
+    const site = req.headers.get("sec-fetch-site");
+    if (site !== null && site !== "same-origin" && site !== "none") {
+      return apiError(403, "this form can only be sent from the admin page");
+    }
+    const access = await adminAccess(req);
+    let form: FormData;
+    try {
+      form = await req.formData();
+    } catch {
+      return await adminPage(req, access, { problem: "That was not a form.", status: 400 });
+    }
+    const field = (name: string) => String(form.get(name) ?? "").trim();
+    const action = field("action");
+
+    if (action === "login" && access === "ask-token") {
+      const token = field("token");
+      if (!(await isAdminToken(token))) {
+        return await adminPage(req, access, {
+          problem: "That is not the admin token this server was started with.",
+          status: 403,
+        });
+      }
+      // For this browser session and this page only, and never sent from another site.
+      return seeAdminPage({
+        "set-cookie": `${ADMIN_COOKIE}=${
+          encodeURIComponent(token)
+        }; Path=/admin; HttpOnly; SameSite=Strict`,
+      });
+    }
+    if (access !== "organizer") return await adminPage(req, access);
+
+    if (action.startsWith("final-")) {
+      const name = action.slice("final-".length);
+      const step = Object.hasOwn(FINAL_STEPS, name) ? FINAL_STEPS[name] : null;
+      if (!step) {
+        return await adminPage(req, access, {
+          problem: "The server does not know that form.",
+          status: 400,
+        });
+      }
+      // The two steps that cannot be taken back ask for a tick first.
+      if ((action === "final-start" || action === "final-discard") && field("confirm") !== "yes") {
+        return await adminPage(req, access, {
+          problem: "Tick the box to confirm it first.",
+          status: 400,
+        });
+      }
+      const problem = await step();
+      if (problem) return await adminPage(req, access, { problem, status: 409 });
+      await coordinator.eventSaved;
+      return seeAdminPage();
+    }
+
+    const asked = phaseAction({
+      do: action,
+      rounds: field("rounds"),
+      lastCallMinutes: field("lastCallMinutes"),
+    });
+    if (typeof asked === "string") {
+      return await adminPage(req, access, {
+        problem: `That could not be read: ${asked}.`,
+        status: 400,
+      });
+    }
+    const problem = coordinator.organize(asked);
+    if (problem) return await adminPage(req, access, { problem, status: 409 });
+    await coordinator.eventSaved;
+    return seeAdminPage();
   }
 
   // ---------------------------------------------------------------------------
@@ -1001,6 +1333,12 @@ export function createServerHandler(
     }
     if (action === "leave") {
       const last = store.teamView(team)!.members.length === 1;
+      if (last && coordinator.frozen) {
+        return await problem(
+          "The clans are frozen for the final, and you are the last member: the team stays until the final is over.",
+          423,
+        );
+      }
       if (last && field("confirm") !== "end") {
         return await problem(
           "You are the last member. Tick the box to confirm that the team ends when you leave.",
@@ -1297,6 +1635,50 @@ export function createServerHandler(
       return await handleYourTeamPost(req);
     }
 
+    // The final's page, for the big screen, with its scripts, and what it is
+    // shown of the final: only what the big screen has shown so far.
+    if (pathname === "/final" || pathname === "/final/") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return page(req, await Deno.readFile(FINAL_HTML));
+    }
+    if (pathname in FINAL_SCRIPTS && (method === "GET" || method === "HEAD")) {
+      return new Response(await Deno.readFile(FINAL_SCRIPTS[pathname]), {
+        headers: gnomeHeaders({
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+    if (pathname === "/final/state") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      // Written out here, not by `json`, which drops every key called "seed":
+      // a clan's seed in the final is its place in the rankings, not a game's seed.
+      const view = coordinator.finalView(finalEntrants());
+      return new Response(JSON.stringify(view) + "\n", {
+        headers: gnomeHeaders({
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        }),
+      });
+    }
+
+    // The admin page, where the organizer runs the day. See server/admin.ts.
+    if (pathname === "/admin" || pathname === "/admin/") {
+      if (method === "GET" || method === "HEAD") {
+        return await adminPage(req, await adminAccess(req));
+      }
+      if (method !== "POST") return apiError(405, "method not allowed");
+      return await handleAdminPost(req);
+    }
+    if (pathname === "/admin.js" && (method === "GET" || method === "HEAD")) {
+      return new Response(await Deno.readFile(ADMIN_JS), {
+        headers: gnomeHeaders({
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+
     // The script behind the copy buttons on the root, welcome and Your Team pages.
     if (pathname === "/copy.js" && (method === "GET" || method === "HEAD")) {
       return new Response(await Deno.readFile(COPY_JS), {
@@ -1310,6 +1692,16 @@ export function createServerHandler(
     // The script behind the colour picker on the Your Team page.
     if (pathname === "/kit-picker.js" && (method === "GET" || method === "HEAD")) {
       return new Response(await Deno.readFile(KIT_PICKER_JS), {
+        headers: gnomeHeaders({
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+
+    // What the rankings page and the clan pages show of the event's phase.
+    if (pathname === "/phase.js" && (method === "GET" || method === "HEAD")) {
+      return new Response(await Deno.readFile(PHASE_JS), {
         headers: gnomeHeaders({
           "content-type": "text/javascript; charset=utf-8",
           "cache-control": "no-cache",
@@ -1384,11 +1776,11 @@ export function createServerHandler(
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       return publicJson({
         ok: true,
-        phase: 2,
         round: store.currentRound,
         carryCap: config.carryCap,
         roundInProgress: coordinator.roundInProgress,
-        frozen: coordinator.frozen,
+        nextRoundAt: coordinator.nextRoundAt,
+        ...coordinator.status,
         uptimeMs: Date.now() - startedAt,
       });
     }
@@ -1654,8 +2046,11 @@ export function createServerHandler(
     const viewerRedirect = /^\/games\/([a-zA-Z0-9_-]+)$/.exec(pathname);
     if (viewerRedirect) {
       const gameId = viewerRedirect[1];
-      if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
-      if (store.isExpired(gameId)) return gone(gameId);
+      const ofFinal = coordinator.finalGameKits(gameId) !== null;
+      if (!ofFinal && !store.getGameSummary(gameId)) {
+        return apiError(404, `game "${gameId}" not found`);
+      }
+      if (!ofFinal && store.isExpired(gameId)) return gone(gameId);
       return new Response(null, {
         status: 302,
         headers: gnomeHeaders({ location: `/games/${gameId}/${url.search}` }),
@@ -1666,9 +2061,12 @@ export function createServerHandler(
     if (viewerMatch) {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       const [, gameId, subpath] = viewerMatch;
-      const summary = store.getGameSummary(gameId);
+      // A game of the final is no round's game: the viewer plays it once the
+      // big screen does, and nothing else knows of it.
+      const finalKits = coordinator.finalGameKits(gameId);
+      const summary = finalKits ? { kits: finalKits } : store.getGameSummary(gameId);
       if (!summary) return apiError(404, `game "${gameId}" not found`);
-      if (store.isExpired(gameId)) return gone(gameId);
+      if (!finalKits && store.isExpired(gameId)) return gone(gameId);
       if (subpath === "/events") {
         // Only the viewer page's ticket, or the organizer, gets every clan's moves.
         const ticket = url.searchParams.get("ticket");
@@ -1679,7 +2077,9 @@ export function createServerHandler(
             "People watch at /games/:id/ in a browser. Your own clan's orders, positions and events are in GET /api/archive/games/:id.ndjson, with your team's Bearer token.",
           );
         }
-        const replay = await store.readReplay(gameId);
+        const replay = finalKits
+          ? await store.readFinalReplay(gameId)
+          : await store.readReplay(gameId);
         if (!replay) return apiError(404, `replay for "${gameId}" not found`);
         let frames;
         try {
@@ -1844,12 +2244,20 @@ export function createServerHandler(
       }
       if (method === "DELETE") {
         if (!active) return noClan(team);
+        if (coordinator.frozen) {
+          return apiError(
+            423,
+            "clans are frozen for the final",
+            "The burrows are sealed! No clan is retired now: the one the team has plays the final.",
+          );
+        }
         await store.retireClan(active.id);
         return json({
           clan: active,
           retired: true,
-          message:
-            `${active.name} is retired: it stops playing from round ${store.nextRoundNumber}. ` +
+          message: `${active.name} is retired: ` + (coordinator.anotherRoundStarts
+            ? `it stops playing from round ${store.nextRoundNumber}. `
+            : "it plays no more, and no more rounds are played. A team without an active clan is not in the final: create a new one before uploads close. ") +
             "Its games, archive and page stay, and its name stays taken. Your team can create a new clan with POST /api/clan.",
         });
       }
@@ -1886,11 +2294,48 @@ export function createServerHandler(
       return await handlePractice(req, team, url);
     }
 
+    // The final ranking, once the results have been shown. Nothing else of the final is in the API.
+    if (pathname === "/api/final") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return publicJson(finalForAgents());
+    }
+
+    // The organizer running the final: starting it, each grand final game and its result, the results.
+    if (pathname === "/api/admin/final") {
+      if (method !== "POST") return apiError(405, "method not allowed");
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      const example = '{"do": "start"}';
+      const body = await readJson(req, example);
+      if (body instanceof Response) return body;
+      const step = typeof body.do === "string" && Object.hasOwn(FINAL_STEPS, body.do)
+        ? FINAL_STEPS[body.do]
+        : null;
+      if (!step) {
+        return apiError(
+          400,
+          `unknown "do": ${JSON.stringify(body.do)}`,
+          `Send \`${example}\`, or "do" as one of "play-game", "show-result", "show-results", "play-on" (a qualifier that stopped) or "discard".`,
+        );
+      }
+      const problem = await step();
+      if (problem) return apiError(409, problem);
+      await coordinator.eventSaved;
+      return json({ ...coordinator.status, step: coordinator.finalStep });
+    }
+
     // Admin endpoints (enabled only when `--admin-token` is set)
     if (pathname === "/api/admin/round") {
       if (method !== "POST") return apiError(405, "method not allowed");
       const denied = await requireAdmin(req);
       if (denied) return denied;
+      if (!coordinator.roundsArePlayed) {
+        return apiError(
+          409,
+          "no rounds are played now",
+          `The event is in the phase "${coordinator.phase}". POST /api/admin/phase with {"do": "back-to-rounds"} plays rounds again.`,
+        );
+      }
       const summary = await coordinator.runRoundNow();
       if (!summary) {
         return apiError(
@@ -1911,13 +2356,35 @@ export function createServerHandler(
       if (typeof body.frozen !== "boolean") {
         return apiError(400, "expected boolean `frozen` field");
       }
-      coordinator.setFrozen(body.frozen);
+      // As it always did: frozen at once, or rounds and uploads as on any other minute.
+      const wanted = body.frozen ? coordinator.frozen : coordinator.phase === "rounds";
+      const problem = wanted
+        ? null
+        : coordinator.organize({ do: body.frozen ? "freeze" : "back-to-rounds" });
+      if (problem) return apiError(409, problem);
+      await coordinator.eventSaved;
       return json({
-        frozen: body.frozen,
+        ...coordinator.status,
         message: body.frozen
           ? "Burrows sealed! Clan uploads are frozen for the final."
-          : "Burrows reopened! Teams may upload clans again.",
+          : "Burrows reopened! Rounds are played and teams may upload again.",
       });
+    }
+
+    // The phase of the event, and the organizer moving it on or back.
+    if (pathname === "/api/admin/phase") {
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      if (method === "GET" || method === "HEAD") return json(coordinator.status);
+      if (method !== "POST") return apiError(405, "method not allowed");
+      const body = await readJson(req, PHASE_EXAMPLE);
+      if (body instanceof Response) return body;
+      const action = phaseAction(body);
+      if (typeof action === "string") return apiError(400, action, PHASE_HINT);
+      const problem = coordinator.organize(action);
+      if (problem) return apiError(409, problem);
+      await coordinator.eventSaved;
+      return json(coordinator.status);
     }
 
     // The organizer's view of the teams, adding one, and replacing a lost token.
