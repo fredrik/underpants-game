@@ -306,11 +306,20 @@
    */
   function makeBoard(
     el,
-    { cut = 0, cutLabel = "Through", maxRow = 80, games = true, narrow = false, labels = {} } = {},
+    {
+      cut = 0,
+      cutLabel = "Through",
+      maxRow = 80,
+      games = true,
+      narrow = false,
+      gain = false,
+      labels = {},
+    } = {},
   ) {
     el.classList.add("board");
     el.classList.toggle("narrow", narrow);
     el.classList.toggle("no-games", !games);
+    el.classList.toggle("with-gain", gain);
     el.innerHTML = `<div class="bhead">
         <span class="place">#</span><span class="kit-col"></span><span class="who">Clan</span>
         <span class="delta"></span>
@@ -318,6 +327,7 @@
         <span class="num" title="Underpants">${
       narrow ? underpants(0) : labels.stash ?? "Underpants"
     }</span>
+        ${gain ? `<span class="num gain">${labels.gain ?? "This wave"}</span>` : ""}
         <span class="num pts">${labels.points ?? "Points"}</span>
       </div><div class="bbody"><div class="cut" hidden><span>${cutLabel} &#9650;</span></div></div>`;
     const body = el.querySelector(".bbody");
@@ -339,7 +349,8 @@
       }</span></span>
         <span class="delta"></span>
         ${games ? '<span class="num games"></span>' : ""}
-        <span class="num stash"></span><span class="num pts"></span>`;
+        <span class="num stash"></span>${gain ? '<span class="num gain"></span>' : ""}
+        <span class="num pts"></span>`;
       body.appendChild(div);
       r = {
         el: div,
@@ -348,6 +359,8 @@
         games: games ? ticker(div.querySelector(".games"), false) : null,
         stash: ticker(div.querySelector(".stash"), false),
         points: ticker(div.querySelector(".pts"), true),
+        gain: gain ? div.querySelector(".gain") : null,
+        gainText: "",
         pos: -1,
         placeText: "",
         deltaText: "",
@@ -402,6 +415,21 @@
           r.delta.className = `delta ${d > 0 ? "gain" : d < 0 ? "loss" : ""}`;
         }
         r.el.classList.toggle("top", line.place <= cut);
+        if (r.gain) {
+          // What the clan has taken in this wave so far. It stays on the row,
+          // and jumps each time a game adds to it.
+          const g = line.gain;
+          const gainText = g === null || g === undefined ? "" : `+${fmt(g)}`;
+          if (gainText !== r.gainText) {
+            r.gainText = gainText;
+            r.gain.textContent = gainText;
+            if (!instant && gainText !== "") {
+              r.gain.classList.remove("bump");
+              void r.gain.offsetWidth;
+              r.gain.classList.add("bump");
+            }
+          }
+        }
         r.games?.set(line.games, instant);
         r.stash.set(line.stash, instant);
         r.points.set(line.points, instant);
@@ -533,7 +561,7 @@
 
   function renderQualifier(v, now) {
     const f = v.final, q = f.qualifier, W = q.waveMs;
-    if (!qual.board) qual.board = makeBoard($("q-board"), { cut: 4, maxRow: 72 });
+    if (!qual.board) qual.board = makeBoard($("q-board"), { cut: 4, maxRow: 72, gain: true });
     const shown = q.shown;
     let cur = shown.length - 1;
     while (cur >= 0 && Date.parse(shown[cur].showFrom) > now) cur--;
@@ -555,7 +583,7 @@
 
     let list, played = 0, status, label, busy = false, holding = false, fill = 0;
     if (cur < 0) {
-      list = prev.map((s) => ({ ...s, delta: 0 }));
+      list = prev.map((s) => ({ ...s, delta: 0, gain: null }));
       label = `Wave 1 of ${q.waves}`;
       status = "Wave 1 is being played";
       busy = true;
@@ -608,11 +636,10 @@
           if (!qual.applied.has(g.id)) {
             qual.applied.add(g.id);
             if (now - applyAt < 700 && !qual.instant) {
+              // The row lights up, and its "this wave" figure jumps: that
+              // figure stays, where a "+3" flying past was gone too soon.
               for (const s of g.seats) {
-                if (s.house) continue;
-                qual.board.hit(s.clan);
-                const to = qual.board.target(s.clan);
-                if (to) floatPoints(to, `+${fmt(s.points)}`);
+                if (!s.house) qual.board.hit(s.clan);
               }
             }
           }
@@ -628,11 +655,23 @@
       });
       for (let k = 0; k < cur; k++) played += shown[k].games.length;
       const settled = el >= W * SETTLE_AT;
+      const had = new Map(prev.map((s) => [s.clan, s]));
+      // A clan's gain shows once its first game of the wave has landed.
+      const gained = (s) => {
+        const before = had.get(s.clan);
+        return before && s.games > before.games ? s.points - before.points : null;
+      };
       if (settled) {
-        const before = new Map(prev.map((s) => [s.clan, s.place]));
-        list = w.standings.map((s) => ({ ...s, delta: (before.get(s.clan) ?? s.place) - s.place }));
+        list = w.standings.map((s) => ({
+          ...s,
+          delta: (had.get(s.clan)?.place ?? s.place) - s.place,
+          gain: gained(s),
+        }));
       } else {
-        list = prev.map((s) => ({ ...values.get(s.clan), place: s.place, delta: 0 }));
+        list = prev.map((s) => {
+          const live = values.get(s.clan);
+          return { ...live, place: s.place, delta: 0, gain: gained(live) };
+        });
       }
       const next = cur + 1;
       if (el >= W && next < q.waves && shown.length <= next) {
@@ -702,6 +741,13 @@
     const key = `${through.join()}|${entrantsKey}|${table.map((s) => s.clan).join()}`;
     if (key === throughKey) return;
     throughKey = key;
+    const all = table.length <= through.length;
+    setText(
+      "through-sub",
+      all
+        ? `All ${through.length} clans go through: the qualifier cuts the field down to four, and there were no more than that.`
+        : `The best ${through.length} of ${table.length} clans in the qualifier, with their points over its ${q.waves} waves`,
+    );
     const byId = new Map(table.map((s) => [s.clan, s]));
     $("through-cards").innerHTML = through.map((clan, i) => {
       const e = ent(clan), s = byId.get(clan);
@@ -1032,6 +1078,15 @@
       $(id).classList.toggle("on", name === screen);
     }
     document.body.dataset.screen = screen;
+    // The three parts of the final, with the one on the screen lit.
+    // Between the qualifier and the grand final, the one is done and the other comes next.
+    const between = screen === "through";
+    const part = { qual: 0, through: 1, play: 1, result: 1, results: 2 }[screen] ?? -1;
+    [...$("stages").children].forEach((li, i) => {
+      li.classList.toggle("now", i === part && !between);
+      li.classList.toggle("done", i < part);
+      li.classList.toggle("next", i === part && between);
+    });
   }
 
   let lastFrame = 0;

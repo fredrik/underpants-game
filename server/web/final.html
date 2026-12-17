@@ -76,8 +76,46 @@
       border: 1px solid #e05263;
       color: #ff9ba7;
     }
-    #state-pill {
-      margin-left: auto;
+    /* The three parts of the final, with the one on the screen lit. */
+    #stages {
+      display: flex;
+      gap: 0.5rem;
+      margin: 0 0 0 auto;
+      padding: 0;
+      list-style: none;
+      counter-reset: stage;
+    }
+    #stages li {
+      counter-increment: stage;
+      padding: 0.3rem 0.9rem;
+      border: 1px solid #333b4c;
+      border-radius: 999px;
+      font-size: 0.95rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #6f7889;
+      white-space: nowrap;
+    }
+    #stages li::before {
+      content: counter(stage) " ";
+      opacity: 0.75;
+    }
+    #stages li.done {
+      color: #8fa39b;
+      border-color: #1f3a31;
+    }
+    #stages li.done::before {
+      content: "\2713  ";
+    }
+    #stages li.now {
+      color: #111318;
+      background: #ffd573;
+      border-color: #ffd573;
+    }
+    #stages li.next {
+      color: #ffd573;
+      border-color: #ffd573;
     }
     #offline {
       background: #3d2c0a;
@@ -90,9 +128,9 @@
     }
     #rehearsal-mark {
       position: fixed;
-      left: 50%;
-      top: 1.35rem;
-      transform: translateX(-10%);
+      left: 1.6rem;
+      bottom: 1.2rem;
+
       z-index: 20;
       display: flex;
       gap: 0.6rem;
@@ -268,6 +306,32 @@
     }
     .board.no-games {
       --cols: 3.4rem 2rem minmax(0, 1fr) 3.6rem 8rem 7.2rem;
+    }
+    .board.with-gain {
+      --cols: 3.4rem 2rem minmax(0, 1fr) 3.6rem 5.2rem 8rem 7.4rem 7.2rem;
+    }
+    /* What a clan has taken in the wave being shown: it stays, and jumps as a game adds to it. */
+    .row .num.gain {
+      font-weight: 850;
+      color: #ffe066;
+      transform-origin: right center;
+    }
+    .row .num.gain.bump {
+      animation: bump 0.9s ease-out;
+    }
+    @keyframes bump {
+      from {
+        transform: scale(1.9);
+        color: #ffffff;
+        text-shadow: 0 0 1.2rem #ffe066;
+      }
+    }
+    .q-how {
+      position: relative;
+      margin: 0.2rem 0 0.9rem;
+      font-size: 1.05rem;
+      line-height: 1.4;
+      color: #aab3c5;
     }
     .bhead,
     .row {
@@ -1331,6 +1395,11 @@
         <span class="gnome-badge" aria-hidden="true"></span>
       </a>
       <h1>Underpants Game <span>&middot; The final</span></h1>
+      <ol id="stages" aria-label="The parts of the final">
+        <li>Qualifier</li>
+        <li>Grand final</li>
+        <li>Results</li>
+      </ol>
       <span id="offline" class="pill" hidden>Reconnecting&hellip;</span>
       <span id="state-pill" class="pill">Connecting</span>
     </header>
@@ -1359,6 +1428,10 @@
           </div>
           <div class="q-count">Games<span id="q-games">0</span></div>
         </div>
+        <p class="q-how">
+          Every clan plays four games in a wave, once in each seat. A game gives 3, 2, 1 and 0
+          points. The best four after five waves play the grand final.
+        </p>
         <div id="q-progress"></div>
         <div id="q-status"></div>
         <div id="q-feed">
@@ -1370,7 +1443,9 @@
     <section id="s-through" class="screen">
       <div>
         <h2 class="title">Through to the grand final</h2>
-        <p class="sub">The best four of the qualifier, with their points over its waves</p>
+        <p class="sub" id="through-sub">
+          The best four of the qualifier, with their points over its waves
+        </p>
       </div>
       <div id="through-cards"></div>
       <div id="through-rest" class="card">
