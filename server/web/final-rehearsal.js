@@ -154,7 +154,7 @@
       const size = 1 + Math.floor(rnd() * (n > 13 ? 1.6 : 3));
       if (people.length < size) people.push(...shuffle(PEOPLE, rnd));
       const members = people.splice(0, size);
-      const team = `${members.join(", ")}'s team`;
+      const team = `${members.join(" & ")}'s team`;
       const hat = hats[i % 16];
       let tunic = tunics[(i * 7) % 16];
       if (i >= 16 && tunic.id === hat.id) tunic = tunics[(i * 7 + 1) % 16];
