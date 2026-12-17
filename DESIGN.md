@@ -172,7 +172,7 @@ The event goes through six phases, always in this order: rounds, last rounds, la
 ### The qualifier
 
 - Every frozen clan plays 20 games on maps nobody has played: five rounds' worth of matchmaking, so each clan sits in each seat five times. A game gives points as in a round.
-- The clans are ordered by points, then by total stash over the 20 games, then by their place in the rankings when they were frozen. The top four go on to the grand final. Places five and down are final.
+- The clans are ordered by points, then by total stash over the 20 games, then by their place in the rankings when they were frozen. The top four go on to the grand final. Places five and down are settled by the qualifier.
 - **Five waves:** the qualifier is played and shown in five waves of four games per clan, so that after every wave each clan has played as many games as the others and the table is fair to read.
 - **On the big screen:** every clan is a row in its team's colours. In a wave the games come in fast, one card each: four clans, their stashes counting up, underpants flying from the card to the rows and points landing on them. When the wave is in, the rows move to their new places. A line under fourth place shows who is through. After the fifth wave the top four are lifted out.
 - **At least a minute:** a wave is on the screen for at least 15 seconds, so the qualifier takes at least 75 seconds however few clans there are. With many clans it takes as long as the games take to play.
