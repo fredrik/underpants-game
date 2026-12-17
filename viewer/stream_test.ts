@@ -182,7 +182,7 @@ Deno.test("shutting the server down closes streams of a game still going", async
   assertEquals(feed.viewers, 0);
 });
 
-Deno.test("the page is served at /, with its scripts and sprites", async () => {
+Deno.test("the pages are served, with their scripts and sprites", async () => {
   await withServer(new GameFeed(START), async (base) => {
     const page = await fetch(`${base}/`);
     assertEquals(page.status, 200);
@@ -200,6 +200,14 @@ Deno.test("the page is served at /, with its scripts and sprites", async () => {
     assertEquals(sight.status, 200);
     assertStringIncludes(sight.headers.get("content-type")!, "javascript");
     assertStringIncludes(await sight.text(), "export class Sight");
+    const ride = await fetch(`${base}/fpv.html`);
+    assertEquals(ride.status, 200);
+    assertStringIncludes(ride.headers.get("content-type")!, "text/html");
+    assertStringIncludes(await ride.text(), `src="fpv.js"`);
+    const rideScript = await fetch(`${base}/fpv.js`);
+    assertEquals(rideScript.status, 200);
+    assertStringIncludes(rideScript.headers.get("content-type")!, "javascript");
+    assertStringIncludes(await rideScript.text(), "EventSource");
     assertStringIncludes(text, `from "./kits.js"`);
     const kits = await fetch(`${base}/kits.js`);
     assertEquals(kits.status, 200);

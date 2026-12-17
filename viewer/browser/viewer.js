@@ -1904,6 +1904,11 @@ window.addEventListener("keydown", (e) => {
     case "Escape":
       setView(-1);
       break;
+    case "v":
+    case "V":
+      // The ride-along: this turn through one gnome's eyes, of the clan whose view is chosen.
+      location.href = `fpv.html?turn=${pos}${view >= 0 ? `&clan=${view + 1}` : ""}`;
+      break;
     case "f":
     case "F":
       if (document.fullscreenElement) document.exitFullscreen();
