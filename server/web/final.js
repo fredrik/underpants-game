@@ -785,7 +785,6 @@
   // Views 4 and 5: a grand final game, and its result
 
   const grand = {
-    playBoard: null,
     resultBoard: null,
     playKey: null,
     resultKey: null,
@@ -814,13 +813,8 @@
   function renderPlay(v) {
     const g = v.final.grand;
     const game = g.games[g.games.length - 1];
-    if (!grand.playBoard) {
-      // No games column: beside the game there is room for the names or for it, not both.
-      grand.playBoard = makeBoard($("play-board"), { maxRow: 84, narrow: true, games: false });
-    }
     if (grand.playKey !== game.id) {
       grand.playKey = game.id;
-      setText("play-title", `Game ${game.n} of ${g.total}`);
       const stage = $("play-stage");
       if (REHEARSAL) {
         stage.innerHTML = `<div class="standin">
@@ -840,16 +834,7 @@
         iframe.allow = "autoplay; fullscreen";
         stage.appendChild(iframe);
       }
-      grand.playBoard.update(g.standings.map((s) => ({ ...s, delta: 0 })), true);
     }
-    grand.playBoard.update(g.standings.map((s) => ({ ...s, delta: 0 })), false);
-    grand.playBoard.tick();
-    setText(
-      "play-sub",
-      game.n === 1
-        ? "The four finalists. Points over the four games decide places one to four."
-        : `Points after ${game.n - 1} of ${g.total} games`,
-    );
   }
 
   /** Leaves the game viewer once its game is no longer the one being played. */
@@ -1126,7 +1111,7 @@
   fillStream($("rain"), 40, "fall");
   addEventListener("resize", () => {
     cardH = 0;
-    for (const b of [qual.board, grand.playBoard, grand.resultBoard, res.board]) b?.relayout();
+    for (const b of [qual.board, grand.resultBoard, res.board]) b?.relayout();
   });
 
   if (REHEARSAL) startRehearsal();
