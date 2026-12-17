@@ -55,6 +55,9 @@ const BASKET_INDEX = 11;
 const BURROW_W = 128;
 const BURROW_H = 96;
 const TILE_CELL = 64;
+/** `sprites/giant.png` is one sprite, drawn by viewer/giant_sprite.ts. */
+const GIANT_W = 160;
+const GIANT_H = 120;
 
 /** The picture is this many pixels high and scaled up to the window, which suits the pixel art. */
 const SCREEN_H = 400;
@@ -102,12 +105,13 @@ const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
 /**
  * `gnomesKit` and `burrowsKit` mark which pixels of the sheets' first rows are
  * hat and tunic (see viewer/kit_masks.ts).
- * @type {{ gnomes: HTMLImageElement | null; gnomesKit: HTMLImageElement | null; underpants: HTMLImageElement | null; burrows: HTMLImageElement | null; burrowsKit: HTMLImageElement | null }}
+ * @type {{ gnomes: HTMLImageElement | null; gnomesKit: HTMLImageElement | null; underpants: HTMLImageElement | null; giant: HTMLImageElement | null; burrows: HTMLImageElement | null; burrowsKit: HTMLImageElement | null }}
  */
 const sprites = {
   gnomes: null,
   gnomesKit: null,
   underpants: null,
+  giant: null,
   burrows: null,
   burrowsKit: null,
 };
@@ -138,6 +142,7 @@ function loadImage(src, onReady) {
 loadImage("sprites/gnomes.png", (img) => (sprites.gnomes = img, paintKits()));
 loadImage("sprites/gnomes-kit.png", (img) => (sprites.gnomesKit = img, paintKits()));
 loadImage("sprites/underpants.png", (img) => sprites.underpants = img);
+loadImage("sprites/giant.png", (img) => sprites.giant = img);
 loadImage("sprites/burrows.png", (img) => (sprites.burrows = img, paintKits()));
 loadImage("sprites/burrows-kit.png", (img) => (sprites.burrowsKit = img, paintKits()));
 loadImage("sprites/tiles.png", (img) => {
@@ -657,6 +662,10 @@ function billboards(t, self) {
       UNDERPANTS_CELL,
     );
 
+  /** Giant underpants `w` tiles wide, their bottom edge `z` above the floor. @param {number} x @param {number} y @param {number} z @param {number} w @param {number} [alpha] */
+  const addGiant = (x, y, z, w, alpha = 1) =>
+    add(sprites.giant, x, y, z, w, w * (GIANT_H / GIANT_W), 0, 0, GIANT_W, GIANT_H, false, alpha);
+
   game.map.burrows.forEach((p, c) => {
     const painted = kitSheets[c]?.burrows;
     const row = painted ? 0 : c % 4;
@@ -668,6 +677,11 @@ function billboards(t, self) {
     if (p.underpants >= 3) addUnderpants(p.x, p.y, 0, 0.85, BASKET_INDEX);
     else addUnderpants(p.x, p.y, 0, 0.55, hash3(p.x, p.y, 17) % UNDERPANTS_VARIANTS);
   }
+
+  // Giant underpants lying about are always drawn, out of sight too, as on the
+  // map: every clan knows where they are.
+  const giants = f.giants ?? [];
+  for (const g of giants) if (g.carrier === null) addGiant(g.x, g.y, 0, 1.5);
 
   // What happened last turn shows in the gnomes' poses for the first part of this one.
   /** @type {Map<string, { pose: number; towards?: Pos }>} */
@@ -719,9 +733,18 @@ function billboards(t, self) {
       1,
       g.hp,
     );
-    if (g.carrying) {
+    if (g.giant) addGiant(p.x, p.y, 0.62, 1.2);
+    else if (g.carrying) {
       addUnderpants(p.x, p.y, 0.66, 0.56, hash3(g.clan, g.id, 91) % UNDERPANTS_VARIANTS);
     }
+  }
+
+  // A carried giant underpants whose carrier is out of sight shows on its own,
+  // fainter, where the carrier walks.
+  for (const g of giants) {
+    if (!g.carrier || key(g.carrier) === self) continue;
+    const p = placeAt(key(g.carrier), t) ?? { x: g.x, y: g.y };
+    if (!inSight(p.x, p.y)) addGiant(p.x, p.y, 0.62, 1.2, 0.8);
   }
 
   // Gnomes knocked out last turn lie where they fell and fade.
@@ -813,8 +836,24 @@ function draw(dt) {
     ctx.imageSmoothingEnabled = false;
     for (const b of billboards(t, self)) drawBillboard(b, far, game.config.maxHp);
 
-    // The underpants the gnome carries, held up in front of it.
-    if (place?.g.carrying && sprites.underpants) {
+    // The underpants the gnome carries, held up in front of it. Giant ones
+    // fill the lower part of the view, and weigh the bob down.
+    if (place?.g.giant && sprites.giant) {
+      const w = W * 0.62;
+      const h = w * (GIANT_H / GIANT_W);
+      const bob = Math.abs(Math.sin(frac * Math.PI)) * H * 0.025;
+      ctx.drawImage(
+        sprites.giant,
+        0,
+        0,
+        GIANT_W,
+        GIANT_H,
+        Math.round(W / 2 - w / 2),
+        Math.round(H - h * 0.62 + bob),
+        Math.round(w),
+        Math.round(h),
+      );
+    } else if (place?.g.carrying && sprites.underpants) {
       const index = hash3(clan, gnomeId, 91) % UNDERPANTS_VARIANTS;
       const size = H * 0.5;
       const bob = Math.abs(Math.sin(frac * Math.PI * 2)) * H * 0.02;
