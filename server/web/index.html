@@ -569,6 +569,8 @@
     let nextRoundAt = null;
     let roundInProgress = false;
     let shownFeaturedId = null;
+    /** In place of a game's id once the last round is over and no replay is shown. */
+    const ROUNDS_OVER = "rounds-over";
     let selectedRound = null;
     let knownLatestRound = 0;
 
@@ -696,7 +698,22 @@
         }).join("");
       }
 
-      if (data.featuredGameId && data.featuredGameId !== shownFeaturedId) {
+      // Once the last round is over no game plays here: a game going on beside
+      // "no more rounds are played" looks like one more round. The round's
+      // games below keep their Watch links.
+      const roundsOver = data.phase !== undefined && data.phase !== "rounds" &&
+        data.phase !== "last-rounds";
+      if (roundsOver) {
+        if (shownFeaturedId !== ROUNDS_OVER) {
+          shownFeaturedId = ROUNDS_OVER;
+          document.getElementById("featured-title").textContent = "The rounds are over";
+          featuredLinks.textContent = "";
+          viewerWrap.innerHTML = `<div class="empty-stage">
+              <strong>The rounds are over</strong>
+              <span>No more games are played until the final. The games of the last round can still be watched from the list below.</span>
+            </div>`;
+        }
+      } else if (data.featuredGameId && data.featuredGameId !== shownFeaturedId) {
         shownFeaturedId = data.featuredGameId;
         viewerWrap.innerHTML = `<iframe src="/games/${esc(shownFeaturedId)}/" title="Featured game ${
           esc(shownFeaturedId)
