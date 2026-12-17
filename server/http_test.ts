@@ -78,6 +78,8 @@ type ServerOptions = {
   adminEmails?: string[];
   /** The admin token. "admin-secret" if left out, none if null. */
   adminToken?: string | null;
+  /** How long a wave of the qualifier is shown. A fifth of a second if left out. */
+  waveMs?: number;
 };
 
 async function startTestServer(options: ServerOptions = {}): Promise<TestHarness> {
@@ -101,6 +103,7 @@ async function startTestServer(options: ServerOptions = {}): Promise<TestHarness
       clans: [{ name: "house-starter", file: STARTER }, { name: "house-idle", file: IDLE }],
     },
     practice: { parallel: options.practice ?? 1, rival: { name: "house-starter", file: STARTER } },
+    waveMs: options.waveMs ?? 200,
   });
   await coordinator.ensureBacklog();
   const stop = new AbortController();
@@ -130,7 +133,8 @@ async function startTestServer(options: ServerOptions = {}): Promise<TestHarness
       await res.body?.cancel();
     }));
   }
-  if (options.intervalMs) coordinator.startScheduler();
+  // As serve.ts does: the clock if there is one, and whatever a restart has to pick up.
+  coordinator.startScheduler();
   return {
     base,
     dataDir,
@@ -3604,5 +3608,380 @@ Deno.test("a server stopped after the last round and before the last call starts
     }
   } finally {
     await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The final
+// ---------------------------------------------------------------------------
+
+/** Asks the organizer's endpoint for a step of the final. */
+function finalStep(base: string, step: string) {
+  return getJson(`${base}/api/admin/final`, {
+    method: "POST",
+    headers: JSON_ADMIN,
+    body: JSON.stringify({ do: step }),
+  });
+}
+
+/** What the final's page is shown right now. */
+async function finalState(base: string) {
+  const res = await getJson(`${base}/final/state`);
+  assertEquals(res.status, 200);
+  return res.body;
+}
+
+/** Starts the final from frozen clans and waits until the qualifier has been shown to its end. */
+async function qualify(srv: TestHarness) {
+  srv.coordinator.setFrozen(true);
+  const started = await finalStep(srv.base, "start");
+  assertEquals(started.status, 200, JSON.stringify(started.body));
+  await until(
+    async () => (await finalState(srv.base)).final.qualifier.through !== null,
+    "the qualifier to be over",
+    60_000,
+  );
+}
+
+Deno.test("the final: a qualifier shown wave by wave, a grand final game by game, then the results", async () => {
+  const srv = await startTestServer({ backlogGames: 1 });
+  try {
+    await runRound(srv.base);
+    const before = {
+      rankings: (await getJson(`${srv.base}/api/rankings`)).body.standings,
+      rounds: (await getJson(`${srv.base}/api/rounds`)).body.rounds.length,
+      archive: srv.store.archiveSize,
+    };
+
+    // Before it starts the page has the line-up, in the rankings' order, and no final.
+    const lineUp = await finalState(srv.base);
+    assertEquals(lineUp.final, null);
+    assertEquals(lineUp.phase, "rounds");
+    assertEquals(
+      lineUp.entrants.map((x: { clan: string }) => x.clan),
+      before.rankings.map((s: { clan: string }) => s.clan),
+    );
+    assertEquals(lineUp.entrants.map((x: { seed: number }) => x.seed), [1, 2, 3, 4]);
+    assert(lineUp.entrants[0].kit.hat && lineUp.entrants[0].kitIds.hat);
+
+    // Only the organizer starts it, and only from frozen clans.
+    const noToken = await fetch(`${srv.base}/api/admin/final`, { method: "POST", body: "{}" });
+    assertEquals(noToken.status, 401);
+    await noToken.body?.cancel();
+    assertEquals((await finalStep(srv.base, "start")).status, 409);
+    assertEquals((await finalStep(srv.base, "win")).status, 400);
+    assertEquals((await finalStep(srv.base, "play-game")).status, 409);
+    assertEquals((await finalStep(srv.base, "discard")).status, 409);
+
+    srv.coordinator.setFrozen(true);
+    const started = await finalStep(srv.base, "start");
+    assertEquals([started.status, started.body.phase, started.body.step], [
+      200,
+      "final",
+      "qualifier",
+    ]);
+    assertEquals((await finalStep(srv.base, "start")).status, 409);
+    // No way back to the rounds from here.
+    assertEquals((await organize(srv.base, { do: "back-to-rounds" })).status, 409);
+    assertEquals((await finalStep(srv.base, "play-game")).status, 409);
+
+    // The waves come one at a time, and while they do nobody is through.
+    let seen = 0;
+    await until(
+      async () => {
+        const { final } = await finalState(srv.base);
+        const shown = final.qualifier.shown.length;
+        assert(shown >= seen && shown <= 5);
+        if (shown < 5) assertEquals([final.qualifier.through, final.grand], [null, null]);
+        seen = shown;
+        return final.qualifier.through !== null;
+      },
+      "the qualifier to be over",
+      60_000,
+    );
+
+    const qualified = (await finalState(srv.base)).final;
+    assertEquals(qualified.qualifier.waves, 5);
+    assertEquals(qualified.qualifier.shown.map((w: { wave: number }) => w.wave), [1, 2, 3, 4, 5]);
+    for (const wave of qualified.qualifier.shown) {
+      // Four clans: four games a wave, each clan in every one.
+      assertEquals(wave.games.length, 4);
+      for (const game of wave.games) {
+        assertEquals(
+          game.seats.reduce((sum: number, s: { points: number }) => sum + s.points, 0),
+          6,
+        );
+      }
+    }
+    const table = qualified.qualifier.shown[4].standings;
+    assertEquals(table.map((s: { games: number }) => s.games), [20, 20, 20, 20]);
+    assertEquals(table.reduce((sum: number, s: { points: number }) => sum + s.points, 0), 120);
+    assertEquals(qualified.qualifier.through, table.map((s: { clan: string }) => s.clan));
+    assertEquals(qualified.results, null);
+
+    // Nothing of it is in the API: no game, no round, no archive entry, the rankings as they were.
+    const firstGame = qualified.qualifier.shown[0].games[0];
+    assert(firstGame.game > 0);
+    for (const path of [`/api/games/${firstGame.id}`, `/api/games/${firstGame.id}/feedback`]) {
+      const res = await fetch(`${srv.base}${path}`);
+      assertEquals(res.status, 404, path);
+      await res.body?.cancel();
+    }
+    assertEquals((await getJson(`${srv.base}/api/rankings`)).body.standings, before.rankings);
+    assertEquals((await getJson(`${srv.base}/api/rounds`)).body.rounds.length, before.rounds);
+    assertEquals(srv.store.archiveSize, before.archive);
+    const forAgents = await getJson(`${srv.base}/api/final`);
+    assertEquals([forAgents.status, forAgents.body.phase, forAgents.body.results], [
+      200,
+      "final",
+      null,
+    ]);
+
+    // The grand final: a game is played, the big screen shows it, and its figures wait.
+    assertEquals((await finalStep(srv.base, "show-result")).status, 409);
+    assertEquals((await finalStep(srv.base, "show-results")).status, 409);
+    const seats: string[][] = [];
+    for (let n = 1; n <= 4; n++) {
+      const played = await finalStep(srv.base, "play-game");
+      assertEquals([played.status, played.body.step], [200, "show-result"], `game ${n}`);
+      assertEquals((await finalStep(srv.base, "play-game")).status, 409);
+      let grand = (await finalState(srv.base)).final.grand;
+      const game = grand.games[n - 1];
+      assertEquals([game.n, game.id, game.viewer, game.revealedAt], [
+        n,
+        `final-g${n}`,
+        `/games/final-g${n}/`,
+        null,
+      ]);
+      assertEquals(game.seats.map((s: { stash: unknown }) => s.stash), [null, null, null, null]);
+      assertEquals(game.seats.map((s: { points: unknown }) => s.points), [null, null, null, null]);
+      seats.push(game.seats.map((s: { clan: string }) => s.clan));
+      if (n === 1) {
+        // The viewer plays it, with the ticket its page carries.
+        const page = await fetch(`${srv.base}${game.viewer}`);
+        assertEquals(page.status, 200);
+        const ticket = pageTicket(await page.text());
+        const stream = await fetch(`${srv.base}/games/${game.id}/events?ticket=${ticket}`);
+        assertEquals(stream.status, 200);
+        await stream.body?.cancel();
+        const noTicket = await fetch(`${srv.base}/games/${game.id}/events`);
+        assertEquals(noTicket.status, 401);
+        await noTicket.body?.cancel();
+      }
+      const shown = await finalStep(srv.base, "show-result");
+      assertEquals(shown.status, 200);
+      grand = (await finalState(srv.base)).final.grand;
+      assertEquals(
+        grand.games[n - 1].seats.reduce((sum: number, s: { points: number }) => sum + s.points, 0),
+        6,
+      );
+      assertEquals(
+        grand.standings.reduce((sum: number, s: { points: number }) => sum + s.points, 0),
+        6 * n,
+      );
+      if (n < 4) assertEquals((await finalStep(srv.base, "show-results")).status, 409);
+    }
+    // Each finalist sat in each seat once.
+    for (const clan of qualified.qualifier.through) {
+      assertEquals(seats.map((game) => game.indexOf(clan)).sort(), [0, 1, 2, 3]);
+    }
+    assertEquals((await finalStep(srv.base, "play-game")).status, 409);
+
+    // The results end it, and only then does the API have the ranking.
+    assertEquals((await getJson(`${srv.base}/api/final`)).body.results, null);
+    const results = await finalStep(srv.base, "show-results");
+    assertEquals([results.status, results.body.phase, results.body.step], [200, "results", "over"]);
+    const over = await finalState(srv.base);
+    assertEquals(over.phase, "results");
+    assertEquals(over.final.results.map((r: { place: number }) => r.place), [1, 2, 3, 4]);
+    assertEquals(
+      over.final.results.map((r: { clan: string }) => r.clan),
+      over.final.grand.standings.map((s: { clan: string }) => s.clan),
+    );
+    const ranking = (await getJson(`${srv.base}/api/final`)).body;
+    assertEquals(ranking.results.map((r: { place: number }) => r.place), [1, 2, 3, 4]);
+    assertEquals(
+      ranking.results.map((r: { name: string }) => r.name).sort(),
+      ["bandits", "gnomads", "goblins", "lords"],
+    );
+    assertEquals(ranking.results[0].decidedIn, "grand-final");
+    assertEquals((await getJson(`${srv.base}/api/health`)).body.phase, "results");
+    const upload423 = await upload(srv.base, "tok-gnomads", VALID_CLAN);
+    assertEquals(upload423.status, 423);
+    await upload423.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("with fewer than four clans house clans fill the final's seats and take no place", async () => {
+  const srv = await startTestServer({ teams: DEFAULT_TEAMS.slice(0, 2) });
+  try {
+    await qualify(srv);
+    const { final } = await finalState(srv.base);
+    assertEquals(final.qualifier.through.length, 2);
+    const wave = final.qualifier.shown[0];
+    assertEquals(wave.standings.length, 2);
+    assertEquals(wave.games[0].seats.filter((s: { house: boolean }) => s.house).length, 2);
+
+    for (let n = 1; n <= 4; n++) {
+      assertEquals((await finalStep(srv.base, "play-game")).status, 200);
+      assertEquals((await finalStep(srv.base, "show-result")).status, 200);
+    }
+    const grand = (await finalState(srv.base)).final.grand;
+    assertEquals(grand.games[0].seats.filter((s: { house: boolean }) => s.house).length, 2);
+    assertEquals(grand.standings.length, 2);
+    assertEquals((await finalStep(srv.base, "show-results")).status, 200);
+    const results = (await getJson(`${srv.base}/api/final`)).body.results;
+    assertEquals(results.map((r: { place: number }) => r.place), [1, 2]);
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a final with no clan in it does not start", async () => {
+  const srv = await startTestServer({ clans: false });
+  try {
+    srv.coordinator.setFrozen(true);
+    const res = await finalStep(srv.base, "start");
+    assertEquals(res.status, 409);
+    assertStringIncludes(res.body.error, "No clan is in the final");
+    assertEquals(srv.coordinator.phase, "frozen");
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("a restart picks the final up, plays on a qualifier that was cut short, and a discarded final is gone", async () => {
+  const dataDir = await Deno.makeTempDir({ prefix: "underpants-final-" });
+  try {
+    let srv = await startTestServer({ dir: dataDir });
+    await qualify(srv);
+    assertEquals((await finalStep(srv.base, "play-game")).status, 200);
+    const first = (await finalState(srv.base)).final;
+    await srv.close();
+
+    // Cut the qualifier short on disk, as a server stopped after its second wave would have left it.
+    const path = `${dataDir}/final.json`;
+    const saved = JSON.parse(await Deno.readTextFile(path));
+    assertEquals(saved.waves.length, 5);
+    saved.waves.length = 2;
+    saved.finalists = null;
+    saved.grand = [];
+    await Deno.writeTextFile(path, JSON.stringify(saved));
+
+    srv = await startTestServer({ dir: dataDir, clans: false });
+    assertEquals(srv.coordinator.phase, "final");
+    await until(
+      async () => (await finalState(srv.base)).final.qualifier.through !== null,
+      "the rest of the qualifier",
+      60_000,
+    );
+    const resumed = (await finalState(srv.base)).final;
+    // The waves that were played stand as they were; the rest were played anew.
+    assertEquals(resumed.qualifier.shown.slice(0, 2), first.qualifier.shown.slice(0, 2));
+    assertEquals(resumed.qualifier.shown.length, 5);
+    assertEquals(resumed.startedAt, first.startedAt);
+    assertEquals((await finalStep(srv.base, "play-game")).status, 200);
+    await srv.close();
+
+    // Stopped with a grand final game on the big screen: it is still there, waiting to be shown.
+    srv = await startTestServer({ dir: dataDir, clans: false });
+    assertEquals(srv.coordinator.finalStep, "show-result");
+    assertEquals((await finalState(srv.base)).final.grand.games.length, 1);
+
+    // Discarded: back to the frozen clans, with nothing of the final left, and it can start anew.
+    const discarded = await finalStep(srv.base, "discard");
+    assertEquals([discarded.status, discarded.body.phase, discarded.body.step], [
+      200,
+      "frozen",
+      "none",
+    ]);
+    assertEquals((await finalState(srv.base)).final, null);
+    for (const gone of ["final.json", "final"]) {
+      let there = true;
+      await Deno.stat(`${dataDir}/${gone}`).catch(() => there = false);
+      assertEquals(there, false, gone);
+    }
+    const viewer = await fetch(`${srv.base}/games/final-g1/`);
+    assertEquals(viewer.status, 404);
+    await viewer.body?.cancel();
+    assertEquals((await finalStep(srv.base, "start")).status, 200);
+    await srv.close();
+  } finally {
+    await Deno.remove(dataDir, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("the organizer runs the final from the admin page, ticking a box before what cannot be taken back", async () => {
+  const srv = await startTestServer();
+  try {
+    const login = await adminForm(srv.base, { action: "login", token: "admin-secret" });
+    const cookie = { cookie: login.headers.get("set-cookie")!.split(";")[0] };
+    await login.body?.cancel();
+    srv.coordinator.setFrozen(true);
+
+    const frozen = await adminPage(srv.base, cookie);
+    assertStringIncludes(frozen.html, 'name="action" value="final-start"');
+    assertStringIncludes(frozen.html, "The final starts with 4 clans.");
+    assertEquals(frozen.html.includes("not built yet"), false);
+
+    const unticked = await adminForm(srv.base, { action: "final-start" }, cookie);
+    assertEquals(unticked.status, 400);
+    assertStringIncludes(await unticked.text(), "Tick the box");
+    assertEquals(srv.coordinator.phase, "frozen");
+    const tooEarly = await adminForm(srv.base, { action: "final-play-game" }, cookie);
+    assertEquals(tooEarly.status, 409);
+    await tooEarly.body?.cancel();
+
+    const started = await adminForm(srv.base, { action: "final-start", confirm: "yes" }, cookie);
+    assertEquals(started.status, 303);
+    await started.body?.cancel();
+    const qualifier = await adminPage(srv.base, cookie);
+    assertStringIncludes(qualifier.html, 'aria-current="step">The final</li>');
+    assertStringIncludes(qualifier.html, "The qualifier");
+    assertStringIncludes(qualifier.html, 'value="final-discard"');
+    assertEquals(qualifier.html.includes('value="final-play-game"'), false);
+
+    await until(
+      () => srv.coordinator.finalStep === "play-game",
+      "the qualifier to be over",
+      60_000,
+    );
+    assertStringIncludes((await adminPage(srv.base, cookie)).html, "Play grand final game 1");
+    for (let n = 1; n <= 4; n++) {
+      const played = await adminForm(srv.base, { action: "final-play-game" }, cookie);
+      assertEquals(played.status, 303, `game ${n}`);
+      await played.body?.cancel();
+      assertStringIncludes(
+        (await adminPage(srv.base, cookie)).html,
+        `Show the result of game ${n}`,
+      );
+      const shown = await adminForm(srv.base, { action: "final-show-result" }, cookie);
+      assertEquals(shown.status, 303);
+      await shown.body?.cancel();
+    }
+    assertStringIncludes((await adminPage(srv.base, cookie)).html, 'value="final-show-results"');
+    const results = await adminForm(srv.base, { action: "final-show-results" }, cookie);
+    assertEquals(results.status, 303);
+    await results.body?.cancel();
+    const over = await adminPage(srv.base, cookie);
+    assertStringIncludes(over.html, 'aria-current="step">Results</li>');
+    assertStringIncludes(over.html, "The final is over");
+
+    const kept = await adminForm(srv.base, { action: "final-discard" }, cookie);
+    assertEquals(kept.status, 400);
+    await kept.body?.cancel();
+    assertEquals(srv.coordinator.phase, "results");
+    const discarded = await adminForm(
+      srv.base,
+      { action: "final-discard", confirm: "yes" },
+      cookie,
+    );
+    assertEquals(discarded.status, 303);
+    await discarded.body?.cancel();
+    assertEquals(srv.coordinator.phase, "frozen");
+  } finally {
+    await srv.close();
   }
 });

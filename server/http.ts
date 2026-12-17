@@ -18,7 +18,8 @@ import type { Config, Replay, TimeBudget } from "../engine/types.ts";
 import { GameFeed, serveViewerAsset, sseResponse } from "../viewer/stream.ts";
 import { archiveLines, clanArchiveLines } from "./archive.ts";
 import { publicFeedback } from "./feedback.ts";
-import { COLOURS, isKit } from "../viewer/browser/kits.js";
+import { COLOURS, isKit, kitColours } from "../viewer/browser/kits.js";
+import type { FinalEntrant } from "./final.ts";
 import { kitPng } from "./kit_image.ts";
 import { computeRankings } from "./rankings.ts";
 import {
@@ -55,6 +56,12 @@ const COPY_JS = new URL("./web/copy.js", import.meta.url);
 const KIT_PICKER_JS = new URL("./web/kit-picker.js", import.meta.url);
 const PHASE_JS = new URL("./web/phase.js", import.meta.url);
 const ADMIN_JS = new URL("./web/admin.js", import.meta.url);
+const FINAL_HTML = new URL("./web/final.html", import.meta.url);
+/** The scripts of the final's page, by the path they are served at. */
+const FINAL_SCRIPTS: Record<string, URL> = {
+  "/final.js": new URL("./web/final.js", import.meta.url),
+  "/final-rehearsal.js": new URL("./web/final-rehearsal.js", import.meta.url),
+};
 
 /** The cookie that holds the admin token on a server without the login. */
 const ADMIN_COOKIE = "underpants_admin";
@@ -960,6 +967,69 @@ export function createServerHandler(
   }
 
   // ---------------------------------------------------------------------------
+  // The final
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The clans as they would enter the final now: every active clan at its
+   * latest version, seeded by its place in the rankings, best first.
+   */
+  function finalEntrants(): FinalEntrant[] {
+    const place = new Map(buildRankings().standings.map((s, i) => [s.clan, i]));
+    return store.snapshotActiveClans()
+      .map((s) => ({
+        clan: s.clan.id,
+        name: s.clan.name,
+        slug: s.clan.slug,
+        team: s.team,
+        kit: s.kit ? kitColours(s.kit) : null,
+        kitIds: s.kit ?? null,
+        version: s.version,
+        place: place.get(s.clan.id) ?? Infinity,
+      }))
+      .sort((a, b) => a.place - b.place || a.name.localeCompare(b.name))
+      .map(({ place: _place, ...entrant }, i) => ({ ...entrant, seed: i + 1 }));
+  }
+
+  /** What the organizer asks of the final. Each answers why it cannot be done, or null. */
+  const FINAL_STEPS: Record<string, () => Promise<string | null>> = {
+    "start": () => Promise.resolve(coordinator.startFinal(finalEntrants())),
+    "play-game": () => coordinator.playGrandGame(),
+    "show-result": () => coordinator.revealGrandGame(),
+    "show-results": () => coordinator.showResults(),
+    "discard": () => coordinator.discardFinal(),
+  };
+
+  /**
+   * The final ranking for a team's agent, once the results have been shown.
+   * The final's games are in no API: this is all there is.
+   */
+  function finalForAgents() {
+    const view = coordinator.finalView([]);
+    const entrants = new Map(view.entrants.map((e) => [e.clan, e]));
+    const results = view.final?.results ?? null;
+    return {
+      phase: view.phase,
+      results: results === null ? null : results.map((r) => {
+        const entrant = entrants.get(r.clan);
+        return {
+          place: r.place,
+          clan: r.clan,
+          name: entrant?.name ?? r.clan,
+          slug: entrant?.slug ?? null,
+          team: entrant?.team ?? null,
+          decidedIn: r.from,
+          points: r.points,
+          stash: r.stash,
+        };
+      }),
+      note: results !== null
+        ? "The final ranking. The first four places were decided in the grand final, the others in the qualifier."
+        : "The final ranking comes here once the final has been played and the results have been shown on the big screen. The final's games are not in the API.",
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // The admin page
   // ---------------------------------------------------------------------------
 
@@ -1058,6 +1128,27 @@ export function createServerHandler(
       });
     }
     if (access !== "organizer") return await adminPage(req, access);
+
+    if (action.startsWith("final-")) {
+      const step = FINAL_STEPS[action.slice("final-".length)];
+      if (!step) {
+        return await adminPage(req, access, {
+          problem: "The server does not know that form.",
+          status: 400,
+        });
+      }
+      // The two steps that cannot be taken back ask for a tick first.
+      if ((action === "final-start" || action === "final-discard") && field("confirm") !== "yes") {
+        return await adminPage(req, access, {
+          problem: "Tick the box to confirm it first.",
+          status: 400,
+        });
+      }
+      const problem = await step();
+      if (problem) return await adminPage(req, access, { problem, status: 409 });
+      await coordinator.eventSaved;
+      return seeAdminPage();
+    }
 
     const asked = phaseAction({
       do: action,
@@ -1525,6 +1616,33 @@ export function createServerHandler(
       return await handleYourTeamPost(req);
     }
 
+    // The final's page, for the big screen, with its scripts, and what it is
+    // shown of the final: only what the big screen has shown so far.
+    if (pathname === "/final" || pathname === "/final/") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return page(req, await Deno.readFile(FINAL_HTML));
+    }
+    if (pathname in FINAL_SCRIPTS && (method === "GET" || method === "HEAD")) {
+      return new Response(await Deno.readFile(FINAL_SCRIPTS[pathname]), {
+        headers: gnomeHeaders({
+          "content-type": "text/javascript; charset=utf-8",
+          "cache-control": "no-cache",
+        }),
+      });
+    }
+    if (pathname === "/final/state") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      // Written out here, not by `json`, which drops every key called "seed":
+      // a clan's seed in the final is its place in the rankings, not a game's seed.
+      const view = coordinator.finalView(finalEntrants());
+      return new Response(JSON.stringify(view) + "\n", {
+        headers: gnomeHeaders({
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        }),
+      });
+    }
+
     // The admin page, where the organizer runs the day. See server/admin.ts.
     if (pathname === "/admin" || pathname === "/admin/") {
       if (method === "GET" || method === "HEAD") {
@@ -1909,8 +2027,11 @@ export function createServerHandler(
     const viewerRedirect = /^\/games\/([a-zA-Z0-9_-]+)$/.exec(pathname);
     if (viewerRedirect) {
       const gameId = viewerRedirect[1];
-      if (!store.getGameSummary(gameId)) return apiError(404, `game "${gameId}" not found`);
-      if (store.isExpired(gameId)) return gone(gameId);
+      const ofFinal = coordinator.finalGameKits(gameId) !== null;
+      if (!ofFinal && !store.getGameSummary(gameId)) {
+        return apiError(404, `game "${gameId}" not found`);
+      }
+      if (!ofFinal && store.isExpired(gameId)) return gone(gameId);
       return new Response(null, {
         status: 302,
         headers: gnomeHeaders({ location: `/games/${gameId}/${url.search}` }),
@@ -1921,9 +2042,12 @@ export function createServerHandler(
     if (viewerMatch) {
       if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
       const [, gameId, subpath] = viewerMatch;
-      const summary = store.getGameSummary(gameId);
+      // A game of the final is no round's game: the viewer plays it once the
+      // big screen does, and nothing else knows of it.
+      const finalKits = coordinator.finalGameKits(gameId);
+      const summary = finalKits ? { kits: finalKits } : store.getGameSummary(gameId);
       if (!summary) return apiError(404, `game "${gameId}" not found`);
-      if (store.isExpired(gameId)) return gone(gameId);
+      if (!finalKits && store.isExpired(gameId)) return gone(gameId);
       if (subpath === "/events") {
         // Only the viewer page's ticket, or the organizer, gets every clan's moves.
         const ticket = url.searchParams.get("ticket");
@@ -1934,7 +2058,9 @@ export function createServerHandler(
             "People watch at /games/:id/ in a browser. Your own clan's orders, positions and events are in GET /api/archive/games/:id.ndjson, with your team's Bearer token.",
           );
         }
-        const replay = await store.readReplay(gameId);
+        const replay = finalKits
+          ? await store.readFinalReplay(gameId)
+          : await store.readReplay(gameId);
         if (!replay) return apiError(404, `replay for "${gameId}" not found`);
         let frames;
         try {
@@ -2147,6 +2273,36 @@ export function createServerHandler(
       const team = await requireTeam(req);
       if (team instanceof Response) return team;
       return await handlePractice(req, team, url);
+    }
+
+    // The final ranking, once the results have been shown. Nothing else of the final is in the API.
+    if (pathname === "/api/final") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return publicJson(finalForAgents());
+    }
+
+    // The organizer running the final: starting it, each grand final game and its result, the results.
+    if (pathname === "/api/admin/final") {
+      if (method !== "POST") return apiError(405, "method not allowed");
+      const denied = await requireAdmin(req);
+      if (denied) return denied;
+      const example = '{"do": "start"}';
+      const body = await readJson(req, example);
+      if (body instanceof Response) return body;
+      const step = typeof body.do === "string" && Object.hasOwn(FINAL_STEPS, body.do)
+        ? FINAL_STEPS[body.do]
+        : null;
+      if (!step) {
+        return apiError(
+          400,
+          `unknown "do": ${JSON.stringify(body.do)}`,
+          `Send \`${example}\`, or "do" as one of "play-game", "show-result", "show-results" or "discard".`,
+        );
+      }
+      const problem = await step();
+      if (problem) return apiError(409, problem);
+      await coordinator.eventSaved;
+      return json({ ...coordinator.status, step: coordinator.finalStep });
     }
 
     // Admin endpoints (enabled only when `--admin-token` is set)

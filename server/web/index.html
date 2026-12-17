@@ -643,6 +643,12 @@
     }
 
     function renderRankings(data) {
+      // The big screen follows the organizer into the final: a page that was
+      // open on the rankings when the final started goes to the final's page.
+      if (latest && latest.phase !== "final" && data.phase === "final") {
+        location.href = "/final";
+        return;
+      }
       latest = data;
       nextRoundAt = data.nextRoundAt;
       roundInProgress = data.roundInProgress;

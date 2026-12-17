@@ -8,6 +8,7 @@
 // typed once into the page. This file only draws the page.
 
 import { kitColours } from "../viewer/browser/kits.js";
+import { GRAND_GAMES, QUALIFIER_WAVES, qualifierOverAt } from "./final.ts";
 import {
   DEFAULT_LAST_CALL_MINUTES,
   DEFAULT_LAST_ROUNDS,
@@ -96,6 +97,134 @@ function phaseStrip(ctx: AdminContext): string {
   return `<ol class="phases">${items.join("")}</ol>`;
 }
 
+/** Where the final is, in one large line and one small. */
+function finalNow(ctx: AdminContext, now: number): [string, string] {
+  const final = ctx.coordinator.final;
+  if (final === null) return ["The final is being played", ""];
+  const names = new Map(final.entrants.map((x) => [x.clan, x.name]));
+  const n = final.grand.length;
+  switch (ctx.coordinator.finalStep) {
+    case "qualifier": {
+      const shown = final.waves.filter((w) => Date.parse(w.showFrom) <= now).length;
+      const overAt = qualifierOverAt(final);
+      const clans = final.entrants.length;
+      return [
+        shown === 0
+          ? "The qualifier: wave 1 is being played"
+          : `The qualifier: wave ${shown} of ${QUALIFIER_WAVES} is on the big screen`,
+        `${final.waves.length} of ${QUALIFIER_WAVES} waves played. ${clans} ${
+          clans === 1 ? "clan" : "clans"
+        }, 20 games each.` +
+        (overAt === null ? "" : ` Over in ${countdown(new Date(overAt).toISOString(), now)}.`),
+      ];
+    }
+    case "play-game":
+      return [
+        n === 0 ? "The qualifier is over" : `Grand final: ${n} of ${GRAND_GAMES} games played`,
+        `In the grand final: ${
+          (final.finalists ?? []).map((id) => e(names.get(id) ?? id)).join(", ")
+        }.`,
+      ];
+    case "playing-game":
+      return [
+        `Grand final: game ${n + 1} is being started`,
+        "It is on the big screen in a moment.",
+      ];
+    case "show-result":
+      return [
+        `Grand final: game ${n} of ${GRAND_GAMES} is on the big screen`,
+        "Its result is held back until you show it.",
+      ];
+    case "show-results":
+      return ["The grand final has been played", "The results are not shown yet."];
+    default:
+      return ["The final is being played", ""];
+  }
+}
+
+/** A form with a box to tick before its button does anything. */
+function confirmed(action: string, tick: string, label: string, cls: string): string {
+  return `<form class="step confirm" method="post" action="/admin">
+            <input type="hidden" name="action" value="${action}">
+            <label class="tick"><input type="checkbox" name="confirm" value="yes" required> ${tick}</label>
+            <button type="submit" class="${cls}">${label}</button>
+          </form>`;
+}
+
+/** Throwing the final away: tucked in, since it is for dry runs and finals gone wrong. */
+function discardFinal(): string {
+  return body(
+    `<details>
+          <summary>Discard the final</summary>
+          <p class="muted">For a dry run, or a final that went wrong. The final and every game played in it are thrown away, the clans are frozen as they were before it, and the final can be started anew.</p>
+          ${
+      confirmed(
+        "final-discard",
+        "Throw the final away, with everything played in it.",
+        "Discard the final",
+        "seal",
+      )
+    }
+        </details>`,
+  );
+}
+
+/** The final's next step: one button, or none while the qualifier plays itself. */
+function finalStepBodies(ctx: AdminContext): [string, string[]] {
+  const final = ctx.coordinator.final;
+  const n = final?.grand.length ?? 0;
+  const screen = `<p class="muted">The big screen shows <a href="/final">the final's page</a>.</p>`;
+  switch (ctx.coordinator.finalStep) {
+    case "qualifier":
+      return ["Next: the grand final, when the qualifier is over", [
+        body(
+          `<p>The qualifier plays and shows itself: ${QUALIFIER_WAVES} waves of four games per clan, each on the screen for at least 15 seconds. There is nothing to press until it is over.</p>`,
+          screen,
+        ),
+      ]];
+    case "play-game":
+      return [`Next: grand final game ${n + 1} of ${GRAND_GAMES}`, [
+        body(
+          `<div class="buttons">${
+            button("final-play-game", `Play grand final game ${n + 1}`, "go")
+          }</div>`,
+        ),
+        body(
+          `<p>The game is played at once, and the big screen then shows it from start to end. Its result is held back until you show it.</p>`,
+          screen,
+        ),
+      ]];
+    case "playing-game":
+      return [`Grand final game ${n + 1} is being started`, [
+        body(`<p>It takes a few seconds to play. Then the big screen shows it.</p>`),
+      ]];
+    case "show-result":
+      return [`Next: the result of game ${n}`, [
+        body(
+          `<div class="buttons">${
+            button("final-show-result", `Show the result of game ${n}`, "go")
+          }</div>`,
+        ),
+        body(
+          `<p>Wait until the big screen has played the game to its end. Then its result goes up, and the finalists' table moves.</p>`,
+        ),
+      ]];
+    case "show-results":
+      return ["Next: the results", [
+        body(
+          `<div class="buttons">${button("final-show-results", "Show the results", "go")}</div>`,
+        ),
+        body(
+          `<p>The podium and the whole table go up on the big screen. That is the end of the final.</p>`,
+        ),
+      ]];
+    default:
+      return ["The final is over", [
+        body(`<p>The results stay on <a href="/final">the final's page</a>.</p>`),
+      ]];
+  }
+}
+
 /** What is happening right now, in one large line and one small. */
 function nowCard(ctx: AdminContext, now: number): string {
   const { coordinator, store } = ctx;
@@ -142,12 +271,11 @@ function nowCard(ctx: AdminContext, now: number): string {
       }. Uploads are closed, and no rounds are played.`;
       break;
     case "final":
-      line = "The final is being played";
-      sub = "Uploads are closed.";
+      [line, sub] = finalNow(ctx, now);
       break;
     case "results":
       line = "The final has been played";
-      sub = "The results are out.";
+      sub = `The results are on <a href="/final">the final's page</a>.`;
       break;
   }
   return card(
@@ -161,6 +289,19 @@ function nowCard(ctx: AdminContext, now: number): string {
 
 function numberField(name: string, label: string, value: number, max: number, step = "1"): string {
   return `<label>${label}<input type="number" name="${name}" value="${value}" min="0" max="${max}" step="${step}" inputmode="decimal" required></label>`;
+}
+
+/** How many clans the final would start with now, and how many teams would be left out. */
+function finalLineUp(ctx: AdminContext): string {
+  const teams = ctx.store.liveTeamIds();
+  const clans = teams.filter((id) => ctx.store.activeClanOf(id) !== null).length;
+  const without = teams.length - clans;
+  return `The final starts with ${clans} ${clans === 1 ? "clan" : "clans"}.` +
+    (without === 0
+      ? ""
+      : ` ${without} ${without === 1 ? "team has" : "teams have"} no clan and ${
+        without === 1 ? "is" : "are"
+      } not in it.`);
 }
 
 /** The step that comes next, and what can be taken back. */
@@ -231,7 +372,15 @@ function stepCard(ctx: AdminContext): string {
       title = "Next: the final";
       bodies = [
         body(
-          `<p>The final starts from here. It is not built yet: until it is, this is as far as the page goes.</p>`,
+          confirmed(
+            "final-start",
+            "Start the final. There is no way back to the rounds from it.",
+            "Start the final",
+            "go",
+          ),
+          `<p>${
+            finalLineUp(ctx)
+          } Each plays 20 games in the qualifier, which the big screen shows on <a href="/final">the final's page</a>; the best four then play the grand final, one game at a time, when you say so.</p>`,
         ),
         body(
           `<form class="step" method="post" action="/admin">
@@ -245,10 +394,13 @@ function stepCard(ctx: AdminContext): string {
       ];
       break;
     default:
-      title = "The final";
-      bodies = [body(`<p>The final has started, and there is no way back from it.</p>`)];
+      [title, bodies] = finalStepBodies(ctx);
+      bodies.push(discardFinal());
   }
-  return card("step", title, event.phase, ...bodies);
+  const key = `${event.phase}:${ctx.coordinator.finalStep}:${
+    ctx.coordinator.final?.grand.length ?? 0
+  }`;
+  return card("step", title, key, ...bodies);
 }
 
 /** Every team with its clan and its last upload, the ones without a clan first. */

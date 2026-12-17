@@ -75,6 +75,7 @@
             kind: "frozen",
             title: "The final is being played",
             text: "Uploads are closed. Watch the big screen.",
+            link: { href: "/final", label: "Watch the final" },
           },
         };
       case "results":
@@ -85,6 +86,7 @@
             kind: "frozen",
             title: "The final has been played",
             text: "The results are out.",
+            link: { href: "/final", label: "See the results" },
           },
         };
       default:
@@ -113,6 +115,15 @@
     }
     if (title.textContent !== banner.title) title.textContent = banner.title;
     if (text.textContent !== banner.text) text.textContent = banner.text;
+    // A way on, where the banner has one: to the final's page.
+    let link = el.querySelector("a");
+    if (!banner.link) {
+      link?.remove();
+    } else {
+      if (!link) link = el.appendChild(document.createElement("a"));
+      if (link.getAttribute("href") !== banner.link.href) link.href = banner.link.href;
+      if (link.textContent !== banner.link.label) link.textContent = banner.link.label;
+    }
   }
 
   /** The banner's looks, the same on every page that shows it. */
@@ -157,6 +168,17 @@
     }
     .phase-banner.frozen span {
       color: #f1c4ca;
+    }
+    .phase-banner a {
+      padding: 0.25rem 0.9rem;
+      border: 1px solid currentColor;
+      border-radius: 999px;
+      color: inherit;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .phase-banner a:hover {
+      background: rgba(255, 255, 255, 0.12);
     }`;
   const style = document.createElement("style");
   style.textContent = BANNER_CSS;

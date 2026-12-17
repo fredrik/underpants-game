@@ -74,6 +74,8 @@ export type StoredGrandGame = StoredFinalGame & {
 /** The final as kept in the data directory, in `final.json`. */
 export type FinalState = {
   startedAt: string;
+  /** How long a wave is on the big screen at least, in milliseconds. */
+  waveMs: number;
   entrants: FinalEntrant[];
   waves: StoredWave[];
   /** The best four of the qualifier, best first, once all waves are played. */
@@ -217,7 +219,7 @@ export function grandSeating<T>(four: T[], n: number): T[] {
 /** When the last wave has had its time on the screen, or null if not every wave is played. */
 export function qualifierOverAt(state: FinalState): number | null {
   if (state.waves.length < QUALIFIER_WAVES) return null;
-  return Date.parse(state.waves[state.waves.length - 1].showFrom) + WAVE_MS;
+  return Date.parse(state.waves[state.waves.length - 1].showFrom) + state.waveMs;
 }
 
 /** The final ranking: the grand final's four, then the qualifier's order from fifth place down. */
@@ -316,7 +318,7 @@ export function finalView(
     qualifier: {
       waves: QUALIFIER_WAVES,
       gamesPerWave: 4,
-      waveMs: WAVE_MS,
+      waveMs: state.waveMs,
       shown,
       overAt: overAt === null ? null : new Date(overAt).toISOString(),
       through,
