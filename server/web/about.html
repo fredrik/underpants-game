@@ -319,37 +319,32 @@
           <div>
             <dt>Winning</dt>
             <dd>
-              Most underpants in the burrow after {{ turns }} turns. Carried underpants and gnomes
-              do not count.
+              Most underpants in the burrow after {{ turns }} turns win.
             </dd>
           </div>
           <div>
             <dt>Hauling</dt>
             <dd>
-              A gnome carries up to {{ carryCap }} underpants and deposits them when next to its
-              burrow.
+              A gnome carries up to {{ carryCap }} underpants. Underpants need to be carried back to the burrow.
             </dd>
           </div>
           <div>
             <dt>Fighting</dt>
             <dd>
-              Empty-handed gnomes deal 1 damage per turn to adjacent enemy gnomes, unless picking
-              up. Carrying gnomes do not fight. Gnomes have {{ maxHp }} HP and heal next to their
-              burrow.
+              Gnomes can deal 1 damage per turn to adjacent enemy gnomes. Gnomes that carry or pick up underpants do not fight.
+              Gnomes have {{ maxHp }} HP. They heal next to their burrow.
             </dd>
           </div>
           <div>
             <dt>Knocked out</dt>
             <dd>
-              At 0 HP, a gnome drops what it carries, sleeps for {{ sleepTurns }} turns, then
-              recovers.
+              At 0 HP, a gnome is knocked out. A knocked out gnome drops what it carries and sleeps in their burrow for {{ sleepTurns }} turns, then recovers.
             </dd>
           </div>
           <div>
             <dt>Recruiting</dt>
             <dd>
-              Clans start with {{ startStash }} underpants in their burrow. A new gnome costs
-              {{ recruitCost }}.
+              Clans start with {{ startStash }} underpants in their burrow. A new gnome can be recruited for {{ recruitCost }}.
             </dd>
           </div>
           <div>
