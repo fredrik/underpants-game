@@ -1784,7 +1784,7 @@ Deno.test("the clone command and the team's token have copy buttons", async () =
       assertStringIncludes(html, '<script src="/copy.js" defer></script>', path);
       assertEquals(
         copyable.exec(html)?.[2],
-        "git clone git@github.com:knowit-solutions-cocreate/underpants-game-starter-kit.git our-team",
+        "git clone https://github.com/knowit-solutions-cocreate/underpants-game-starter-kit.git our-team",
         path,
       );
     }
