@@ -39,7 +39,7 @@ The clan is a central brain: it gets one call per turn and returns orders for al
 4. **Knocked out:** any gnome at 0 HP or less drops all its underpants (or its giant underpants) on its tile, leaves the map, and sleeps in its burrow for 20 turns.
 5. **Carry:** a gnome carries at most 2 underpants, the carry cap. Three things happen, in this order.
    - **Pick up:** an empty-handed gnome that ordered `pickup` on a tile with giant underpants picks up one of them. Otherwise, a gnome carrying fewer than 2 that ordered `pickup` on a tile with underpants picks up one underpants, so filling up from empty takes two turns. A gnome carrying giant underpants carries nothing else, and a gnome carrying underpants cannot pick up giant underpants.
-   - **Steal:** an empty-handed gnome that ordered `pickup` next to an enemy burrow, on a tile with no underpants, starts stealing and trips that burrow's alarm. A gnome whose theft is due this turn takes one underpants from that clan's stash and is now carrying it (see "Stealing from a burrow").
+   - **Steal:** an empty-handed gnome that ordered `pickup` next to an enemy burrow, on a tile with no underpants, starts stealing and trips that burrow's alarm. A gnome whose theft is due this turn takes 5 underpants from that clan's stash and is now carrying them as one giant underpants (see "Stealing from a burrow").
    - **Drop:** a carrying gnome that ordered `drop` drops all its underpants (or its giant underpants) on its tile.
    - **Deliver:** a carrying gnome next to its own burrow adds all its underpants to the stash, becoming empty-handed. Giant underpants add 5. That includes underpants picked up this turn.
 6. **Heal:** every surviving gnome next to its own burrow regains 1 HP, up to 3.
@@ -51,7 +51,7 @@ Every clan's stash is public throughout the game.
 
 ### Giant underpants
 
-Rare, worth 5 underpants, and hard to bring home. One gnome carries them, but it can only move with two of its clan's gnomes next to it. The carrier does not fight; its helpers do, so the convoy is its own escort. Knocking out the carrier drops the giant underpants on the spot for anyone to take. Every clan always sees where every giant underpants is, in view or not.
+Rare, worth 5 underpants, and hard to bring home. One gnome carries them, but it can only move with two of its clan's gnomes next to it. The carrier does not fight; its helpers do, so the convoy is its own escort. Knocking out the carrier drops the giant underpants on the spot for anyone to take. Every clan always sees where every giant underpants is, in view or not. Besides the 4 a game that come with the laundry, a burglar makes one each time it steals from a burrow (see "Stealing from a burrow").
 
 ### Stealing from a burrow
 
@@ -60,9 +60,10 @@ A clan can steal underpants from another clan's stash, but it takes time and eve
 - **Starting:** an empty-handed gnome next to an enemy burrow, on a tile with no underpants, starts stealing by ordering `pickup`. Underpants on its tile come first: there, `pickup` picks them up as usual.
 - **The alarm:** the moment a theft starts, a red light goes on in the burrow. Every clan sees it in its state, and the big screen shows it. It stays on while any theft from that burrow is under way.
 - **No way back:** a theft takes 3 to 5 turns, drawn at random when it starts and told to nobody, the burglar's clan included. Until then the burglar is stuck: it stays put whatever it is ordered, and it is not a fighter. Only being knocked out stops it, and then it gets nothing.
-- **The take:** when the theft is due, in the Carry step, the burglar takes one underpants from the stash and carries it like any other. If the stash is empty by then, it gets nothing. If more thefts from one burrow are due than the stash holds, the theft that started first goes first, then the clan in the lower seat, then the lower id.
+- **The take:** when the theft is due, in the Carry step, the burglar takes 5 underpants from the stash and carries them as one giant underpants. If the stash holds fewer than 5 by then, it gets nothing: a small stash is not worth robbing. If the stash cannot cover every theft due from it, the theft that started first goes first, then the clan in the lower seat, then the lower id.
+- **Why 5:** the nearest enemy burrow is a walk of about 30 turns each way, so a heist keeps its gnomes away for 60 turns or more. One underpants would never pay for that; 5 does, if the heist gets home.
 - **The defence is a fight:** a burglar deals no damage, and every defender next to it hits it once a turn, before the Carry step. With 3 HP it is knocked out by its third hit, so a defender who is next to it for the last three turns of the theft stops it. After the alarm, that leaves the defenders one turn to arrive on a 3-turn theft and three turns on a 5-turn one, and nobody knows which it is. To get through, burglars bring their own fighters to keep the defenders off, or come when nobody is home.
-- **Getting away:** a burglar with its underpants is a carrier, so it does not fight on the long walk home. Knocked out, it drops the underpants on its tile. If that tile is next to the burrow it stole from, a defender can pick them up and deliver them in the same turn.
+- **Getting away:** the stolen giant underpants follow the giant underpants rules. The carrier does not fight and moves only with two of its clan beside it, so a heist needs a crew of three, and every clan sees where it is all the way home. Knocked out, the carrier drops the giant underpants on its tile for anyone to take. If that tile is next to the burrow they came from, a defender can pick them up and deliver them in the same turn.
 - **Crowding:** burglars on the 8 tiles next to a burrow also take tiles that waking and recruited gnomes need. While all 8 are taken, the clan cannot wake or recruit gnomes.
 
 ### What a clan knows
@@ -115,13 +116,13 @@ A game lasts 300 turns. The score is the number of underpants in the stash at th
 | Starting gnomes | 3 |
 | Starting stash | 6 underpants |
 | Recruit cost | 3 underpants |
-| Giant underpants | 4 per game, worth 5, carrier needs 2 helpers |
+| Giant underpants | 4 per game from the laundry, worth 5, carrier needs 2 helpers |
 | Max HP | 3 |
 | Carry cap | 2 underpants |
 | Burrow healing | 1 HP / turn |
 | Sleep after a knockout | 20 turns |
 | Vision | 6 tiles |
-| Theft | 3–5 turns for one underpants, random |
+| Theft | 3–5 turns, random, for one giant underpants (5 from the stash) |
 | Time budget | 500 ms on turn 1, then 50 ms/turn (3 s total bank) |
 
 ## Rounds
