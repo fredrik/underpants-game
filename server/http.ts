@@ -35,6 +35,7 @@ import { loggedInEmail, renderWelcome } from "./welcome.ts";
 import { renderAbout } from "./about.ts";
 import { type AdminAccess, renderAdmin } from "./admin.ts";
 import { pageFooter, withFooter } from "./footer.ts";
+import { withFinalLink } from "./menu.ts";
 import { renderYourTeam, type YourTeamNote } from "./your_team.ts";
 import { renderTeams } from "./teams.ts";
 import {
@@ -389,8 +390,11 @@ export function createServerHandler(
       team: team ? store.teamName(team) : null,
       organizer: email !== null && adminEmails.has(email),
     });
-    if (footer === "") return html(body, extra, status);
-    const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+    // Once uploads freeze for the final, the menu links to the final's page.
+    if (footer === "" && !coordinator.frozen) return html(body, extra, status);
+    let text = typeof body === "string" ? body : new TextDecoder().decode(body);
+    if (coordinator.frozen) text = withFinalLink(text);
+    if (footer === "") return html(text, extra, status);
     return html(withFooter(text, footer), { ...extra, "cache-control": "no-store" }, status);
   }
 

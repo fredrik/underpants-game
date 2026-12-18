@@ -1908,6 +1908,26 @@ Deno.test("every page's gnome links to the root, and the menus keep one order", 
     assertEquals(menu(pages.welcome), marked(1));
     assertEquals(menu(pages.yourTeam), marked(2));
     assertEquals(menu(pages.teams), marked(3));
+    assertEquals(menu(pages.lobby), marked(4));
+
+    // Once uploads freeze for the final, every menu links to the final's page after Live.
+    const freeze = await fetch(`${srv.base}/api/admin/freeze`, {
+      method: "POST",
+      headers: { ...ADMIN, "content-type": "application/json" },
+      body: JSON.stringify({ frozen: true }),
+    });
+    assertEquals(freeze.status, 200);
+    await freeze.body?.cancel();
+    const withFinal = (current: number) => {
+      const items = marked(current);
+      items.splice(5, 0, "Final /final");
+      return items;
+    };
+    assertEquals(menu(await page("/about")), withFinal(0));
+    assertEquals(menu(await page("/welcome")), withFinal(1));
+    assertEquals(menu(await page("/team")), withFinal(2));
+    assertEquals(menu(await page("/teams")), withFinal(3));
+    assertEquals(menu(await page("/live")), withFinal(4));
 
     // The cards at the foot of a page come in the same order.
     const cards = (html: string) => {

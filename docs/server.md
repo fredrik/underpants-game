@@ -597,7 +597,7 @@ The public server sits behind a reverse proxy, not part of this repo, that asks 
 
 `GET /about` (`server/web/about.html`, filled in by `server/about.ts`) is the page to read before any of that: what the game is, how rounds and the rankings work, and the rules in short. The lobby's "New here?" line and the welcome page link to it.
 
-**One menu, one order.** The about page, the welcome page and the Your Team page carry the same menu in the same order: About, Welcome, Your Team, Live, API, with the page itself marked. The cards at the foot of a page follow that order too. The root page, `GET /` (`server/web/root.html`), is the way into the site: a list of the same links in the same order, with the API quickstart between Live and API, each with a line on what it is. On every page the gnome in the top left links to it. No page has a log-out link.
+**One menu, one order.** The about page, the welcome page, the Your Team page, the Teams page and the Live page carry the same menu in the same order: About, Welcome, Your Team, Teams, Live, API, with the page itself marked. Once uploads freeze for the final, the server adds Final after Live, linking to `/final`, and Final takes Live's green. The cards at the foot of a page follow that order too. The root page, `GET /` (`server/web/root.html`), is the way into the site: a list of the same links in the same order, with the API quickstart between Live and API, each with a line on what it is. On every page the gnome in the top left links to it. No page has a log-out link.
 
 The root page is the game's own, not the proxy's, so that the list and the menu are kept in step in one place and the site is the same on a laptop as on the public server. The rankings are at `/live`, not at `/`, on both.
 

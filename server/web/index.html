@@ -64,8 +64,28 @@
       font-size: 0.85rem;
       color: #9aa3b5;
     }
-    .clock {
+    .header-links {
       margin-left: auto;
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    a.pill:hover {
+      text-decoration: none;
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+    a.pill[aria-current="page"] {
+      border-color: #56b4e9;
+      color: #e8eaf0;
+    }
+    a.pill[href="/live"],
+    a.pill[href="/live"]:hover {
+      background: #0f3a2c;
+      border-color: #009e73;
+      color: #7df3c9;
+    }
+    .clock {
       display: flex;
       align-items: center;
       gap: 0.75rem;
@@ -405,6 +425,14 @@
           </p>
         </div>
       </a>
+      <nav class="header-links">
+        <a class="pill" href="/about">About</a>
+        <a class="pill" href="/welcome">Welcome</a>
+        <a class="pill" href="/team">Your Team</a>
+        <a class="pill" href="/teams">Teams</a>
+        <a class="pill" href="/live" aria-current="page">Live</a>
+        <a class="pill" href="/api">API</a>
+      </nav>
       <div class="clock">
         <span id="round-pill" class="pill">Round 0</span>
         <span id="status-pill" class="pill live"><span class="dot"></span>Live</span>
