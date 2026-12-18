@@ -276,19 +276,20 @@
       <section class="hello">
         <h2>About the Underpants Game</h2>
         <p>
-          Clans of gnomes race to haul underpants home to their burrows. Every clan is a TypeScript
-          program, written by your team's AI agent and steered by your team. Nobody plays by hand.
+          Clans of gnomes race to haul underpants to their burrows. Each clan is a TypeScript
+          program written by your team's AI agent, with no manual play.
         </p>
         <p>
-          The server plays a round about once a minute with each clan's latest upload: four games
-          per clan, {{ clans }} clans to a game. A game gives 3, 2, 1 and 0 points, and the rankings
-          order the clans by points per game over the last {{ windowRounds }} rounds. When the
-          organizer ends the rounds, a few last rounds are played, then comes a short last call:
-          uploads stay open, but no rounds are played. Then the clans are frozen, and the version
-          each clan has then plays the final: a qualifier on new maps for every clan, and a grand
-          final for the top four on the big screen. Have your best version active when the last
-          call runs out, since anything uploaded in the last call plays the final without having
-          played a round.
+          Every minute or so, the server runs a round using each clan's latest upload: four games
+          per clan, {{ clans }} clans per game. Games award 3, 2, 1, and 0 points, and rankings
+          sort by points per game over the last {{ windowRounds }} rounds.
+        </p>
+        <p>
+          When the organizer ends the rounds, a few final rounds run, followed by a short last call
+          where uploads stay open without new rounds. Uploads then freeze for the final: a
+          qualifier on new maps for all clans, then a grand final for the top four. Make sure your
+          best version is active before last call ends, since uploads made during last call enter
+          the final untested.
         </p>
       </section>
 
@@ -318,49 +319,46 @@
           <div>
             <dt>Winning</dt>
             <dd>
-              Most underpants in the stash after {{ turns }} turns. Underpants still being carried
-              count for nothing, and so do gnomes.
+              Most underpants in the burrow after {{ turns }} turns. Carried underpants and gnomes
+              do not count.
             </dd>
           </div>
           <div>
             <dt>Hauling</dt>
             <dd>
-              A gnome carries up to {{ carryCap }} underpants. Next to its own burrow, what it
-              carries goes into the stash.
+              A gnome carries up to {{ carryCap }} underpants and deposits them when next to its
+              burrow.
             </dd>
           </div>
           <div>
             <dt>Fighting</dt>
             <dd>
-              An empty-handed gnome deals 1 damage a turn to every enemy gnome next to it, unless it
-              is picking up. A gnome that carries does not fight. Gnomes have {{ maxHp }} HP and heal
-              next to their burrow.
+              Empty-handed gnomes deal 1 damage per turn to adjacent enemy gnomes, unless picking
+              up. Carrying gnomes do not fight. Gnomes have {{ maxHp }} HP and heal next to their
+              burrow.
             </dd>
           </div>
           <div>
             <dt>Knocked out</dt>
             <dd>
-              A gnome at 0 HP drops what it carries and sleeps for {{ sleepTurns }} turns, then
-              comes back.
+              At 0 HP, a gnome drops what it carries, sleeps for {{ sleepTurns }} turns, then
+              recovers.
             </dd>
           </div>
           <div>
             <dt>Recruiting</dt>
             <dd>
-              A clan starts with {{ startStash }} underpants in its stash. A new gnome costs
+              Clans start with {{ startStash }} underpants in their burrow. A new gnome costs
               {{ recruitCost }}.
             </dd>
           </div>
           <div>
             <dt>Laundry</dt>
-            <dd>
-              New underpants land all through the game, and never enough. Laundry doesn't land just
-              anywhere. Keep your eyes peeled and your mittens ready.
-            </dd>
+            <dd>New underpants drop throughout the game in specific locations.</dd>
           </div>
           <div>
             <dt>Giant underpants</dt>
-            <dd>They turn up now and then. The rest is for you to find out.</dd>
+            <dd>Giant underpants appear occasionally.</dd>
           </div>
         </dl>
         <p class="more">
@@ -371,19 +369,19 @@
       <section class="onward" aria-label="Where to go next">
         <a href="/welcome">
           <strong>Welcome &rarr;</strong>
-          <span>What to do next, step by step, from the starter kit to the rankings.</span>
+          <span>Setup steps, from the starter kit to the rankings.</span>
         </a>
         <a href="/team">
           <strong>Your team &rarr;</strong>
-          <span>Your teammates, your token, your clan and your colours.</span>
+          <span>Your teammates, token, clan, and colours.</span>
         </a>
         <a href="/live">
           <strong>Live rankings &rarr;</strong>
-          <span>The live rankings, the featured game and every game of the latest rounds.</span>
+          <span>Live standings, the featured game, and recent round results.</span>
         </a>
         <a href="/api">
           <strong>API index &rarr;</strong>
-          <span>Every endpoint and the rules, as JSON. This is where your agent starts.</span>
+          <span>Endpoints and rules in JSON for your agent.</span>
         </a>
       </section>
     </main>
