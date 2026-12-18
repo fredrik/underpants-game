@@ -372,6 +372,98 @@
       border-radius: 3px;
       vertical-align: -0.12rem;
     }
+
+    /* Every upload: one line each, everything about it when opened. */
+    details.upload + details.upload {
+      border-top: 1px solid #222836;
+    }
+    details.upload summary {
+      display: grid;
+      grid-template-columns: 0.8rem 10.5rem minmax(8rem, 1fr) minmax(8rem, 1fr) minmax(8rem, 1.2fr);
+      gap: 0.4rem 1rem;
+      align-items: baseline;
+      padding: 0.55rem 1.15rem;
+      font-weight: 400;
+      color: #e8eaf0;
+      font-variant-numeric: tabular-nums;
+    }
+    details.upload summary:hover {
+      background: #1c2130;
+    }
+    details.upload[open] summary {
+      margin: 0;
+      background: #1c2130;
+    }
+    details.upload summary .caret {
+      color: #6f7889;
+      transition: transform 0.1s;
+    }
+    details.upload[open] summary .caret {
+      transform: rotate(90deg);
+    }
+    details.upload summary .when {
+      white-space: nowrap;
+    }
+    .upload-body {
+      padding: 0.8rem 1.15rem 1rem;
+      background: #141821;
+    }
+    .upload-body dl {
+      display: grid;
+      grid-template-columns: 9rem 1fr;
+      gap: 0.35rem 1rem;
+      margin: 0;
+    }
+    .upload-body dt {
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #8a93a6;
+      padding-top: 0.15rem;
+    }
+    .upload-body dd {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .upload-body .label {
+      margin: 0.9rem 0 0.35rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #8a93a6;
+    }
+    .upload-body pre {
+      margin: 0;
+      max-height: 20rem;
+      overflow: auto;
+      padding: 0.6rem 0.8rem;
+      border-radius: 6px;
+      background: #0f1218;
+      font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #d6dde8;
+    }
+    .tag {
+      display: inline-block;
+      padding: 0 0.45rem;
+      border-radius: 999px;
+      border: 1px solid #333b4c;
+      color: #9aa3b5;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .tag.live {
+      border-color: #009e73;
+      color: #7df3c9;
+    }
+    @media (max-width: 700px) {
+      details.upload summary {
+        grid-template-columns: 0.8rem 1fr 1fr;
+      }
+    }
     </style>
     <script src="/admin.js" defer></script>
   </head>

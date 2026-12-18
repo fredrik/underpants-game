@@ -4284,3 +4284,58 @@ Deno.test("the final's page and its scripts are served, with a rehearsal that ne
     await srv.close();
   }
 });
+
+Deno.test("the organizer sees every upload, with all that is known about it", async () => {
+  const srv = await startTestServer({ teams: [], clans: false });
+  try {
+    await srv.store.registerConfiguredTeam({ name: "gnomads", token: "tok-gnomads" });
+    await (await createClan(srv.base, "tok-gnomads", "Laundry Lords", STARTER_SOURCE, [
+      "model-a",
+    ])).body?.cancel();
+    const second = await fetch(`${srv.base}/api/clan`, {
+      method: "PUT",
+      headers: {
+        authorization: "Bearer tok-gnomads",
+        "x-models": "model-b, model-c",
+        "user-agent": "gnome-agent/1.0",
+      },
+      body: STARTER_SOURCE + "\n// v2\n",
+    });
+    assertEquals(second.status, 200);
+    await second.body?.cancel();
+
+    // Not without the token.
+    const closed = await fetch(`${srv.base}/admin/uploads`);
+    assertEquals(closed.status, 401);
+    assertEquals((await closed.text()).includes("Laundry Lords"), false);
+
+    const login = await adminForm(srv.base, { action: "login", token: "admin-secret" });
+    const cookie = { cookie: login.headers.get("set-cookie")!.split(";")[0] };
+    await login.body?.cancel();
+
+    const day = await adminPage(srv.base, cookie);
+    assertStringIncludes(day.html, '<a href="/admin/uploads">Every upload</a>');
+
+    const res = await fetch(`${srv.base}/admin/uploads`, { headers: cookie });
+    assertEquals(res.status, 200);
+    const html = await res.text();
+    assertStringIncludes(html, "2 uploads of 1 clan by 1 team");
+    assert(
+      html.indexOf("Laundry Lords</a> v2") < html.indexOf("Laundry Lords</a> v1"),
+      "newest first",
+    );
+    assertStringIncludes(html, '<span class="tag live">active</span>');
+    assertStringIncludes(html, "<code>model-b</code> <code>model-c</code>");
+    assertStringIncludes(html, "<code>gnome-agent/1.0</code>");
+    assertStringIncludes(html, "(created the clan)");
+    assertStringIncludes(html, "SHA-256");
+    assertStringIncludes(html, "Orders on turn 1 of the preflight");
+    assertEquals(/tok-|admin-secret/.test(html), false, "no token on the page");
+
+    const posted = await fetch(`${srv.base}/admin/uploads`, { method: "POST", headers: cookie });
+    assertEquals(posted.status, 405);
+    await posted.body?.cancel();
+  } finally {
+    await srv.close();
+  }
+});

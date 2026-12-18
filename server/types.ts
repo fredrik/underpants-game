@@ -91,6 +91,15 @@ export type SubmissionMeta = {
 export type StoredSubmission = SubmissionMeta & {
   /** File name inside the clan's directory, never exposed over HTTP. */
   file: string;
+  /** The User-Agent the upload came with, for the organizer only. Missing in uploads from before it. */
+  userAgent?: string;
+};
+
+/** One upload as the organizer sees it on the admin page's list of uploads. */
+export type AdminUpload = SubmissionMeta & {
+  clan: ClanRef & { status: ClanStatus; activeVersion: number };
+  team: { id: string; name: string; members: { email: string; name: string }[] };
+  userAgent: string | null;
 };
 
 /** A clan as the server keeps it, in `clans/<id>/meta.json`. */

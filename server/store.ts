@@ -20,6 +20,7 @@ import type { FinalState } from "./final.ts";
 import { firstEventState, parseEventState } from "./phase.ts";
 import { memberNames, normalizeEmail, Players, teamNameFrom } from "./players.ts";
 import type {
+  AdminUpload,
   ArchiveEntry,
   ClanRef,
   ClanRoundSummary,
@@ -750,6 +751,7 @@ export class ServerStore {
     source: string,
     preflight: PreflightResult,
     models: string[],
+    userAgent?: string | null,
   ): Promise<{ clan: ClanRef; submission: SubmissionMeta } | "active" | "taken" | "no-team"> {
     if (!this.isLiveTeam(teamId)) return "no-team";
     if (this.activeClanOf(teamId) !== null) return "active";
@@ -769,7 +771,7 @@ export class ServerStore {
     };
     this.#clans.set(clan.id, clan);
     this.#slugs.set(slug, clan.id);
-    const submission = await this.#addVersion(clan, source, preflight, models);
+    const submission = await this.#addVersion(clan, source, preflight, models, userAgent);
     return { clan: clanRef(clan), submission };
   }
 
@@ -808,6 +810,7 @@ export class ServerStore {
     source: string,
     preflight: PreflightResult,
     models: string[],
+    userAgent?: string | null,
   ): Promise<SubmissionMeta> {
     const version = (clan.history[clan.history.length - 1]?.version ?? 0) + 1;
     const file = `v${version}.ts`;
@@ -820,6 +823,7 @@ export class ServerStore {
       models,
       file,
       preflight,
+      ...(userAgent ? { userAgent: userAgent.slice(0, 512) } : {}),
     };
     clan.history.push(record);
     clan.activeVersion = version;
@@ -833,10 +837,38 @@ export class ServerStore {
     source: string,
     preflight: PreflightResult,
     models: string[],
+    userAgent?: string | null,
   ): Promise<SubmissionMeta> {
     const clan = this.#clans.get(clanId);
     if (!clan) throw new Error(`unknown clan ${clanId}`);
-    return await this.#addVersion(clan, source, preflight, models);
+    return await this.#addVersion(clan, source, preflight, models, userAgent);
+  }
+
+  /**
+   * Every upload every clan has had, retired and abandoned clans included,
+   * newest first: for the organizer's list of uploads.
+   */
+  allUploads(): AdminUpload[] {
+    const uploads: AdminUpload[] = [];
+    for (const clan of this.#clans.values()) {
+      const team = this.teamView(clan.team);
+      for (const sub of clan.history) {
+        uploads.push({
+          ...publicMeta(sub),
+          clan: { ...clanRef(clan), status: clan.status, activeVersion: clan.activeVersion },
+          team: {
+            id: clan.team,
+            name: this.teamName(clan.team),
+            members: (team?.members ?? []).map((m) => ({ email: m.email, name: m.name })),
+          },
+          userAgent: sub.userAgent ?? null,
+        });
+      }
+    }
+    return uploads.sort((a, b) =>
+      b.uploadedAt.localeCompare(a.uploadedAt) || a.clan.id.localeCompare(b.clan.id) ||
+      b.version - a.version
+    );
   }
 
   /** A clan's active version and every version it has had (never file paths). */

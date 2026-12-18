@@ -206,6 +206,7 @@ The event goes through six phases, always in this order: rounds, last rounds, la
 - It shows the phase and one button for the next step, with the numbers that step takes. It shows what is running: the round or wave in play, the rounds left, the countdown.
 - In the final the steps are: start the final, then, when the qualifier has shown itself to its end, play grand final game one, show its result, and so on through game four, and show the results. Starting the final and discarding it ask for a tick in a box first.
 - It lists every team with its active clan, its latest version and when that was uploaded, and marks a team that has no clan, so the organizer can see who is not ready before the clans are frozen.
+- **Every upload:** `/admin/uploads`, linked from the teams, lists every version of every clan, retired ones included, newest first: when, the team, the clan and version, and the models. Opening one shows all that is known about it: the exact time, the team's id and its members now, the clan's ids and status, the size and SHA-256, the User-Agent it was sent with, and the preflight's result, carry cap, ignored orders and turn-1 orders. Who in a team sent an upload is not known, since the team's agents share its token, and uploads that fail the preflight are not kept, so they are not listed. New uploads appear at the top without a reload.
 
 ## For the teams
 

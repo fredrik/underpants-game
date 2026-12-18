@@ -2,7 +2,8 @@
 // tick every second, and every two seconds the page is fetched again and its
 // cards are swapped for the new ones. A card with a field being typed in is
 // left alone, unless the event has moved to another phase and the card no
-// longer applies.
+// longer applies. On the list of uploads, new uploads are added at the top,
+// and an upload held open is left alone.
 
 function tick() {
   for (const el of document.querySelectorAll("[data-until]")) {
@@ -46,6 +47,46 @@ async function refresh() {
     }
   }
   tick();
+}
+
+async function refreshUploads() {
+  let res;
+  try {
+    res = await fetch("/admin/uploads", { headers: { accept: "text/html" }, cache: "no-store" });
+  } catch {
+    return;
+  }
+  if (res.status === 401 || res.status === 403) {
+    location.reload();
+    return;
+  }
+  if (!res.ok) return;
+  const fresh = new DOMParser().parseFromString(await res.text(), "text/html");
+  const list = document.querySelector("#uploads .uploads");
+  const nextList = fresh.querySelector("#uploads .uploads");
+  if (!list || !nextList) return;
+  // New uploads are the newest, so they go on top, in the order given.
+  const shown = new Map([...list.children].map((el) => [el.dataset.key, el]));
+  const top = list.firstElementChild;
+  for (const next of nextList.children) {
+    if (!shown.has(next.dataset.key)) list.insertBefore(document.importNode(next, true), top);
+  }
+  // The rest are swapped only while folded, so one being read stays as it is.
+  for (const next of nextList.children) {
+    const now = shown.get(next.dataset.key);
+    if (now && !now.open && now.innerHTML !== next.innerHTML) {
+      now.replaceWith(document.importNode(next, true));
+    }
+  }
+  const summary = document.getElementById("uploads-summary");
+  const nextSummary = fresh.getElementById("uploads-summary");
+  if (summary && nextSummary && summary.innerHTML !== nextSummary.innerHTML) {
+    summary.innerHTML = nextSummary.innerHTML;
+  }
+}
+
+if (document.getElementById("uploads")) {
+  setInterval(refreshUploads, 5000);
 }
 
 if (document.getElementById("status")) {

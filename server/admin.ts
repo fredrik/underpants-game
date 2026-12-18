@@ -20,6 +20,7 @@ import {
 } from "./phase.ts";
 import type { RoundCoordinator } from "./rounds.ts";
 import type { ServerStore } from "./store.ts";
+import type { AdminUpload } from "./types.ts";
 import { escapeHtml, fillMarkers } from "./welcome.ts";
 
 const ADMIN_HTML = new URL("./web/admin.html", import.meta.url);
@@ -480,14 +481,138 @@ function teamsCard(ctx: AdminContext, now: number): string {
             ${rows.join("\n            ")}
           </tbody>
         </table>`;
-  return card("teams", "Teams", "teams", body(`<p>${summary}</p>`), table);
+  return card(
+    "teams",
+    "Teams",
+    "teams",
+    body(`<p>${summary} <a href="/admin/uploads">Every upload</a>.</p>`),
+    table,
+  );
+}
+
+function dateAndClock(iso: string): string {
+  return new Date(iso).toLocaleString("sv-SE", { timeZone: "Europe/Stockholm" });
+}
+
+function kib(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+/** One row of a list of facts, left out when there is nothing to say. */
+function fact(label: string, value: string | null | undefined): string {
+  return value === null || value === undefined || value === ""
+    ? ""
+    : `<dt>${label}</dt><dd>${value}</dd>`;
+}
+
+/** One upload: a line to scan, and everything known about it when opened. */
+function uploadRow(u: AdminUpload, now: number): string {
+  const p = u.preflight;
+  const models = u.models.length === 0
+    ? `<span class="muted">not said</span>`
+    : u.models.map((m) => `<code>${e(m)}</code>`).join(" ");
+  const clanState = u.clan.status !== "active"
+    ? ` <span class="tag">${e(u.clan.status)}</span>`
+    : u.clan.activeVersion === u.version
+    ? ` <span class="tag live">active</span>`
+    : "";
+  const members = u.team.members.length === 0
+    ? `<span class="muted">nobody</span>`
+    : u.team.members.map((m) => `${e(m.name)} <span class="muted">${e(m.email)}</span>`)
+      .join("<br>");
+  const ignored = p.ignoredOrders
+    ? `${p.ignoredOrders.unknownGnome} to unknown gnomes, ${p.ignoredOrders.invalidAction} invalid`
+    : null;
+  const orders = p.orders === undefined
+    ? ""
+    : `<p class="label">Orders on turn 1 of the preflight</p><pre>${
+      e(JSON.stringify(p.orders, null, 2))
+    }</pre>`;
+  const key = `${u.clan.id}:${u.version}`;
+  return `<details class="upload" data-key="${e(key)}">
+          <summary>
+            <span class="caret" aria-hidden="true">▸</span>
+            <span class="when"><span>${clock(u.uploadedAt)}</span> <span class="muted">${
+    ago(u.uploadedAt, now)
+  }</span></span>
+            <span class="who">${e(u.team.name)}</span>
+            <span class="what"><a href="/clans/${encodeURIComponent(u.clan.slug)}">${
+    e(u.clan.name)
+  }</a> v${u.version}${clanState}</span>
+            <span class="models">${models}</span>
+          </summary>
+          <div class="upload-body">
+            <dl>
+              ${
+    fact("Uploaded", `${dateAndClock(u.uploadedAt)} <span class="muted">${e(u.uploadedAt)}</span>`)
+  }
+              ${fact("Team", `${e(u.team.name)} <span class="muted">${e(u.team.id)}</span>`)}
+              ${fact("Members now", members)}
+              ${
+    fact(
+      "Clan",
+      `${e(u.clan.name)} <span class="muted">${e(u.clan.slug)} · ${e(u.clan.id)}</span>`,
+    )
+  }
+              ${fact("Clan status", `${e(u.clan.status)}, playing v${u.clan.activeVersion}`)}
+              ${fact("Version", `v${u.version}${u.version === 1 ? " (created the clan)" : ""}`)}
+              ${fact("Models", models)}
+              ${
+    fact(
+      "Sent with",
+      u.userAgent ? `<code>${e(u.userAgent)}</code>` : `<span class="muted">not recorded</span>`,
+    )
+  }
+              ${fact("Size", `${kib(u.bytes)} <span class="muted">${u.bytes} bytes</span>`)}
+              ${fact("SHA-256", `<code>${e(u.sha256)}</code>`)}
+              ${fact("Preflight", `${p.ok ? "passed" : "failed"}, ${e(p.status)}, ${p.ms} ms`)}
+              ${fact("Carry cap", p.carryCap === undefined ? null : String(p.carryCap))}
+              ${fact("Ignored orders", ignored)}
+              ${fact("Error", p.error ? `<code>${e(p.error)}</code>` : null)}
+              ${fact("Hint", p.hint ? e(p.hint) : null)}
+            </dl>
+            ${orders}
+          </div>
+        </details>`;
+}
+
+/** Every upload of every clan, newest first. */
+function uploadsCard(ctx: AdminContext, now: number): string {
+  const uploads = ctx.store.allUploads();
+  const clans = new Set(uploads.map((u) => u.clan.id)).size;
+  const teams = new Set(uploads.map((u) => u.team.id)).size;
+  const summary = uploads.length === 0
+    ? "No uploads yet."
+    : `${uploads.length} ${uploads.length === 1 ? "upload" : "uploads"} of ${clans} ${
+      clans === 1 ? "clan" : "clans"
+    } by ${teams} ${teams === 1 ? "team" : "teams"}. Open one to see all that is known about it.`;
+  return `<section class="card" id="uploads" data-key="uploads">
+        <div class="card-head"><h2>Uploads</h2></div>
+        <div class="card-body"><p id="uploads-summary">${summary}</p>
+        <p class="muted">Only uploads that passed the preflight are kept. Who in a team sent one is not known: the team's agents all use the team's token.</p></div>
+        <div class="uploads">
+        ${uploads.map((u) => uploadRow(u, now)).join("\n        ")}
+        </div>
+      </section>`;
 }
 
 /** The whole page, as the person asking may see it. */
-export async function renderAdmin(ctx: AdminContext): Promise<string> {
+export async function renderAdmin(
+  ctx: AdminContext,
+  view: "day" | "uploads" = "day",
+): Promise<string> {
   const template = await Deno.readTextFile(ADMIN_HTML);
   const now = ctx.now ?? Date.now();
   const problem = ctx.problem ? `<p class="note" role="alert">${e(ctx.problem)}</p>` : "";
+  if (ctx.access === "organizer" && view === "uploads") {
+    return fillMarkers(template, {
+      title: "Every upload",
+      lead:
+        `<p>Every version every clan has had, newest first, retired clans included. <a href="/admin">Back to running the day</a>.</p>`,
+      problem,
+      cards: uploadsCard(ctx, now),
+    });
+  }
   if (ctx.access === "organizer") {
     return fillMarkers(template, {
       title: "Run the day",

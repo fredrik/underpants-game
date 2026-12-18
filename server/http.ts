@@ -898,7 +898,14 @@ export function createServerHandler(
 
     return await preflightSource(team, body.source, { id: "", name: name! }, async (preflight) => {
       if (!preflight.ok) return preflightFailed(preflight, undefined);
-      const made = await store.createClan(team, name!, body.source as string, preflight, models);
+      const made = await store.createClan(
+        team,
+        name!,
+        body.source as string,
+        preflight,
+        models,
+        req.headers.get("user-agent"),
+      );
       if (made === "active") {
         return apiError(409, "your team already has an active clan", "Upload with PUT /api/clan.");
       }
@@ -956,7 +963,13 @@ export function createServerHandler(
       // The clan may have been retired while the preflight ran.
       const still = store.activeClanOf(team);
       if (!still || still.id !== active!.id) return noClan(team);
-      const submission = await store.saveSubmission(active!.id, read.text, preflight, models!);
+      const submission = await store.saveSubmission(
+        active!.id,
+        read.text,
+        preflight,
+        models!,
+        req.headers.get("user-agent"),
+      );
       const plays = playsFrom();
       return json({
         clan: still,
@@ -1098,7 +1111,7 @@ export function createServerHandler(
   async function adminPage(
     req: Request,
     access: AdminAccess,
-    extra: { problem?: string | null; status?: number } = {},
+    extra: { problem?: string | null; status?: number; view?: "day" | "uploads" } = {},
   ): Promise<Response> {
     const body = await renderAdmin({
       access,
@@ -1106,7 +1119,7 @@ export function createServerHandler(
       coordinator,
       intervalMs: options.intervalMs ?? 0,
       problem: extra.problem ?? null,
-    });
+    }, extra.view);
     const status = extra.status ??
       (access === "organizer" ? 200 : access === "ask-token" ? 401 : 403);
     return page(req, body, {
@@ -1693,6 +1706,11 @@ export function createServerHandler(
       }
       if (method !== "POST") return apiError(405, "method not allowed");
       return await handleAdminPost(req);
+    }
+    // Every upload, for the organizer. The token's cookie is sent here too (Path=/admin).
+    if (pathname === "/admin/uploads") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return await adminPage(req, await adminAccess(req), { view: "uploads" });
     }
     if (pathname === "/admin.js" && (method === "GET" || method === "HEAD")) {
       return new Response(await Deno.readFile(ADMIN_JS), {
