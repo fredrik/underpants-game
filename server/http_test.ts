@@ -1708,7 +1708,7 @@ Deno.test("the welcome page says how a team gets going on this server", async ()
 });
 
 Deno.test("every page has a footer saying who is logged in and, behind the proxy, their team", async () => {
-  const PAGES = ["/", "/live", "/welcome", "/about", "/team", "/teams"];
+  const PAGES = ["/", "/live", "/welcome", "/about", "/team", "/teams", "/quickstart"];
   const srv = await startTestServer({ teams: [], behindProxy: true });
   try {
     for (const path of PAGES) {
@@ -1812,7 +1812,7 @@ Deno.test("the root page is at / and lists the pages in the menu's order, the lo
     const root = await rootRes.text();
     assertEquals(
       [...root.matchAll(/<li>\s*<a href="([^"]+)">/g)].map((m) => m[1]),
-      ["/about", "/welcome", "/team", "/teams", "/live", "/api"],
+      ["/about", "/welcome", "/team", "/teams", "/live", "/quickstart", "/api"],
     );
     // It is a list of links and no more: the rankings are not on it.
     assertEquals(root.includes("<h2>Rankings</h2>"), false);
@@ -1836,6 +1836,31 @@ Deno.test("the root page is at / and lists the pages in the menu's order, the lo
       assertEquals(post.status, 405);
       await post.body?.cancel();
     }
+  } finally {
+    await srv.close();
+  }
+});
+
+Deno.test("the API quickstart has a page of its own, and the lobby links to it", async () => {
+  const srv = await startTestServer({ clans: false });
+  try {
+    for (const path of ["/quickstart", "/quickstart/"]) {
+      const res = await fetch(`${srv.base}${path}`);
+      assertEquals(res.status, 200, path);
+      assertStringIncludes(res.headers.get("content-type")!, "text/html");
+      const html = await res.text();
+      assertStringIncludes(html, "API Quickstart");
+      assertStringIncludes(html, "/api/clan/check");
+      assert(/<a class="brand" href="\/">\s*<span class="gnome-badge"/.test(html), path);
+    }
+    const lobby = await (await fetch(`${srv.base}/live`)).text();
+    assertStringIncludes(lobby, '<a href="/quickstart">');
+    assertEquals(lobby.includes("/api/clan/check"), false);
+    const api = await (await fetch(`${srv.base}/api`)).json();
+    assertStringIncludes(api.endpoints.quickstartPage, "GET /quickstart");
+    const post = await fetch(`${srv.base}/quickstart`, { method: "POST" });
+    assertEquals(post.status, 405);
+    await post.body?.cancel();
   } finally {
     await srv.close();
   }

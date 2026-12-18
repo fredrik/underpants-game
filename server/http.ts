@@ -52,6 +52,7 @@ import type { ClanProfile, ClanRoundDetail, GameSummary, RankingsSnapshot } from
 
 const ROOT_HTML = new URL("./web/root.html", import.meta.url);
 const LOBBY_HTML = new URL("./web/index.html", import.meta.url);
+const QUICKSTART_HTML = new URL("./web/quickstart.html", import.meta.url);
 const CLAN_PAGE_HTML = new URL("./web/clan.html", import.meta.url);
 const COPY_JS = new URL("./web/copy.js", import.meta.url);
 const KIT_PICKER_JS = new URL("./web/kit-picker.js", import.meta.url);
@@ -638,6 +639,7 @@ export function createServerHandler(
         teamsPage:
           "GET /teams  (every team on the server, oldest first: its colours, its members, its clan and its place in the rankings)",
         aboutPage: "GET /about  (the game and its rules in short, for people)",
+        quickstartPage: "GET /quickstart  (the API calls a team's agent makes, in order, as curl)",
         finalRanking:
           "GET /api/final  (the final ranking, once the final has been played and its results shown; the final's games are in no API)",
         health:
@@ -1771,6 +1773,12 @@ export function createServerHandler(
         // Nothing on it runs a script or loads anything but the gnome sprite.
         "content-security-policy": STATIC_PAGE_CSP,
       });
+    }
+
+    // The API quickstart: the calls a team's agent makes, in order, as curl.
+    if (pathname === "/quickstart" || pathname === "/quickstart/") {
+      if (method !== "GET" && method !== "HEAD") return apiError(405, "method not allowed");
+      return page(req, await Deno.readFile(QUICKSTART_HTML));
     }
 
     // The about page: the game and its rules in short, for people.

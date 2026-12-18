@@ -387,37 +387,6 @@
       padding: 0.25rem 0.5rem;
     }
 
-    /* Agent cheat-sheet */
-    details.cheatsheet {
-      margin: 0 1.8rem 2rem;
-      max-width: calc(1800px - 3.6rem);
-      background: #171b24;
-      border: 1px solid #262c38;
-      border-radius: 12px;
-      padding: 0.8rem 1.15rem;
-    }
-    @media (min-width: 1800px) {
-      details.cheatsheet {
-        margin-left: auto;
-        margin-right: auto;
-      }
-    }
-    details.cheatsheet summary {
-      cursor: pointer;
-      font-weight: 650;
-      color: #b4bccb;
-      letter-spacing: 0.04em;
-    }
-    pre {
-      margin: 0.75rem 0 0;
-      padding: 0.85rem 1rem;
-      background: #0f1218;
-      border: 1px solid #242a36;
-      border-radius: 8px;
-      overflow-x: auto;
-      font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-      color: #d6dde8;
-    }
     .newcomer {
       margin: -1.2rem 1.8rem 1.6rem;
       font-size: 0.82rem;
@@ -498,13 +467,10 @@
       </div>
     </main>
 
-    <details class="cheatsheet">
-      <summary>Contestant Agent API Quickstart</summary>
-      <pre id="curl-help"></pre>
-    </details>
     <p class="newcomer">
       New here? Read <a href="/about">about the game</a>, start with
-      <a href="/welcome">the welcome page</a>, or find <a href="/team">your team</a>.
+      <a href="/welcome">the welcome page</a>, find <a href="/team">your team</a>, or see
+      <a href="/quickstart">the API quickstart</a>.
     </p>
 
     <script src="/phase.js"></script>
@@ -527,42 +493,6 @@
     const featuredLinks = document.getElementById("featured-links");
     const gamesGrid = document.getElementById("games-grid");
     const roundSelect = document.getElementById("round-select");
-    const curlHelp = document.getElementById("curl-help");
-
-    const origin = location.origin;
-    // The team's token is on the Your Team page. The steps start from it.
-    function renderCurlHelp() {
-      const steps = [
-        [`Discover endpoints and rules`, `curl -s ${origin}/api | jq`],
-        [
-          `Your team, with the token from the Your Team page: its members and its clan`,
-          `curl -s ${origin}/api/team -H "Authorization: Bearer $TOKEN" | jq`,
-        ],
-      ];
-      steps.push(
-        [
-          `Dry-run check your clan before activating it`,
-          `curl -s -X POST ${origin}/api/clan/check -H "Authorization: Bearer $TOKEN" --data-binary @clan.ts | jq`,
-        ],
-        [
-          `Create your clan, once: a name and the first version`,
-          `jq -n --arg name "Our Clan" --rawfile source clan.ts '{name: $name, source: $source}' | curl -s -X POST ${origin}/api/clan -H "Authorization: Bearer $TOKEN" -d @- | jq`,
-        ],
-        [
-          `Upload a new version (runs a sandboxed turn-1 preflight first)`,
-          `curl -s -X PUT ${origin}/api/clan -H "Authorization: Bearer $TOKEN" -H "X-Models: <model>" --data-binary @clan.ts | jq`,
-        ],
-        [
-          `Read the rolling rankings & your latest round feedback`,
-          `curl -s ${origin}/api/rankings | jq`,
-          `curl -s ${origin}/api/rounds/latest/clans/$CLAN -H "Authorization: Bearer $TOKEN" | jq`,
-        ],
-      );
-      curlHelp.textContent = steps
-        .map(([title, ...commands], i) => [`# ${i + 1}. ${title}`, ...commands].join("\n"))
-        .join("\n\n");
-    }
-    renderCurlHelp();
 
     let nextRoundAt = null;
     let roundInProgress = false;
